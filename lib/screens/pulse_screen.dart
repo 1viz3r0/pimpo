@@ -1,0 +1,1263 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import '../core/app_state.dart';
+import '../core/theme.dart';
+import '../core/widgets.dart';
+
+class PulseScreen extends StatelessWidget {
+  const PulseScreen({super.key, required this.controller});
+
+  final PimpoController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final bool wide = constraints.maxWidth >= 1040;
+        return SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(wide ? 28 : 14, 22, wide ? 28 : 14, 36),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1220),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  _PulseHeader(controller: controller),
+                  const SizedBox(height: 18),
+                  _StoriesStrip(controller: controller),
+                  const SizedBox(height: 18),
+                  if (wide)
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Expanded(child: _PulseMainColumn(controller: controller)),
+                        const SizedBox(width: 22),
+                        SizedBox(width: 320, child: _PulseSidebar(controller: controller)),
+                      ],
+                    )
+                  else ...<Widget>[
+                    _DigestBanner(controller: controller),
+                    const SizedBox(height: 14),
+                    _PulseComposer(controller: controller),
+                    const SizedBox(height: 16),
+                    _FeedList(controller: controller),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _PulseHeader extends StatelessWidget {
+  const _PulseHeader({required this.controller});
+
+  final PimpoController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool digestOn = controller.pulseDigest;
+    return Wrap(
+      spacing: 14,
+      runSpacing: 12,
+      alignment: WrapAlignment.spaceBetween,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: PimpoColors.teal.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                  child: const Icon(Icons.dynamic_feed_rounded, size: 19, color: PimpoColors.mint),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  'Pulse',
+                  style: context.pStyle(size: 24, weight: FontWeight.w800, letterSpacing: -0.4),
+                ),
+              ],
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Neighbourhood updates, carried store-and-forward across the mesh.',
+              style: context.pStyle(size: 12.5, color: context.pMuted),
+            ),
+          ],
+        ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(14, 9, 10, 9),
+          decoration: BoxDecoration(
+            color: context.pCard,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: context.pLine),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(Icons.auto_awesome_rounded, size: 17, color: digestOn ? PimpoColors.mint : context.pMuted),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text('AI Digest', style: context.pStyle(size: 12.5, weight: FontWeight.w700)),
+                  Text(
+                    digestOn ? 'Summarising on-device' : 'Tap to summarise feed',
+                    style: context.pStyle(size: 10.5, color: context.pMuted),
+                  ),
+                ],
+              ),
+              const SizedBox(width: 12),
+              PimpoToggle(value: digestOn, onChanged: controller.setPulseDigest),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+const List<List<Color>> _storyPalettes = <List<Color>>[
+  <Color>[PimpoColors.teal, PimpoColors.mint],
+  <Color>[PimpoColors.coral, PimpoColors.warmCoral],
+  <Color>[PimpoColors.sky, PimpoColors.mint],
+  <Color>[Color(0xFFFFC857), PimpoColors.warmCoral],
+  <Color>[Color(0xFF9B8CFF), PimpoColors.teal],
+];
+
+class _StoriesStrip extends StatelessWidget {
+  const _StoriesStrip({required this.controller});
+
+  final PimpoController controller;
+
+  void _openStory(BuildContext context, PulseStory story) {
+    final List<Color> palette = _storyPalettes[story.accent % _storyPalettes.length];
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) {
+        return Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.all(20),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 460),
+            child: PimpoCard(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Container(
+                        padding: const EdgeInsets.all(2.5),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: LinearGradient(colors: palette),
+                        ),
+                        child: AvatarCircle(name: story.name, size: 44),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(story.name, style: context.pStyle(size: 14, weight: FontWeight.w800)),
+                            Text(
+                              '${story.tag} • ${story.timeLabel}',
+                              style: context.pStyle(size: 11.5, color: context.pMuted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      PimpoIconButton(
+                        icon: Icons.close_rounded,
+                        size: 34,
+                        onTap: () => Navigator.of(dialogContext).pop(),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: <Color>[
+                          palette.first.withValues(alpha: context.pDark ? 0.26 : 0.18),
+                          palette.last.withValues(alpha: context.pDark ? 0.10 : 0.06),
+                        ],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: palette.first.withValues(alpha: 0.32)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(story.title, style: context.pStyle(size: 19, weight: FontWeight.w800)),
+                        const SizedBox(height: 8),
+                        Text(story.text, style: context.pStyle(size: 13.5, height: 1.55)),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: GradientButton(
+                          label: 'Boost to mesh',
+                          icon: Icons.bolt_rounded,
+                          expand: true,
+                          height: 44,
+                          onPressed: () {
+                            Navigator.of(dialogContext).pop();
+                            showPimpoToast(context, 'Story boosted — relayed to neighbours in range.');
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      GradientButton(
+                        label: 'Close',
+                        height: 44,
+                        gradient: LinearGradient(
+                          colors: <Color>[context.pField, context.pField],
+                        ),
+                        foreground: context.pInk,
+                        onPressed: () => Navigator.of(dialogContext).pop(),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 118,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: controller.stories.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 12),
+        itemBuilder: (BuildContext context, int index) {
+          final PulseStory story = controller.stories[index];
+          final List<Color> palette = _storyPalettes[story.accent % _storyPalettes.length];
+          return MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: () => _openStory(context, story),
+              child: Container(
+                width: 128,
+                padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+                decoration: BoxDecoration(
+                  color: context.pCard,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(color: context.pLine),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    GradientRingAvatar(
+                      name: story.name,
+                      size: 44,
+                      ringWidth: 2.5,
+                      ringColors: palette,
+                      palette: palette,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      story.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.pStyle(size: 12, weight: FontWeight.w700),
+                    ),
+                    Text(
+                      story.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.pStyle(size: 10.5, color: context.pMuted),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _PulseMainColumn extends StatelessWidget {
+  const _PulseMainColumn({required this.controller});
+
+  final PimpoController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        _DigestBanner(controller: controller),
+        const SizedBox(height: 14),
+        _PulseComposer(controller: controller),
+        const SizedBox(height: 16),
+        _FeedList(controller: controller),
+      ],
+    );
+  }
+}
+
+class _DigestBanner extends StatelessWidget {
+  const _DigestBanner({required this.controller});
+
+  final PimpoController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool on = controller.pulseDigest;
+    final PulseDigest digest = controller.buildPulseDigest();
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: on
+              ? <Color>[
+                  PimpoColors.teal.withValues(alpha: context.pDark ? 0.20 : 0.22),
+                  PimpoColors.mint.withValues(alpha: context.pDark ? 0.08 : 0.08),
+                ]
+              : <Color>[context.pCard, context.pCard],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: on ? PimpoColors.teal.withValues(alpha: 0.45) : context.pLine,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              gradient: on ? PimpoColors.tealGradient : null,
+              color: on ? null : context.pField,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Icon(
+              Icons.auto_awesome_rounded,
+              size: 18,
+              color: on ? PimpoColors.ink : context.pMuted,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Text(
+                      on ? 'AI DIGEST • ON-DEVICE' : 'AI DIGEST • OFF',
+                      style: context.pStyle(
+                        size: 10.5,
+                        weight: FontWeight.w800,
+                        letterSpacing: 0.9,
+                        color: on ? context.pAccent : context.pMuted,
+                      ),
+                    ),
+                    const Spacer(),
+                    if (on)
+                      PimpoBadge(
+                        label: 'No cloud',
+                        color: PimpoColors.mint,
+                        icon: Icons.lock_rounded,
+                        fontSize: 9.5,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  on ? digest.title : 'Summary paused',
+                  style: context.pStyle(size: 14.5, weight: FontWeight.w800),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  on
+                      ? digest.detail
+                      : 'Switch on AI Digest above to compress stories, posts and replies into a local brief. Nothing leaves this device.',
+                  style: context.pStyle(size: 12.5, color: context.pMuted, height: 1.45),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PulseComposer extends StatefulWidget {
+  const _PulseComposer({required this.controller});
+
+  final PimpoController controller;
+
+  @override
+  State<_PulseComposer> createState() => _PulseComposerState();
+}
+
+class _PulseComposerState extends State<_PulseComposer> {
+  final TextEditingController _text = TextEditingController();
+  int? _voiceSeconds;
+  bool _sending = false;
+  String _location = 'Riverside Market';
+
+  static const List<String> _locations = <String>[
+    'Riverside Market',
+    'Community Hall',
+    'Old Bridge',
+    'Clock Tower',
+    'Hilltop Relay',
+  ];
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  Future<void> _recordVoice() async {
+    final int? seconds = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) => _VoiceNoteSheet(
+        heading: 'Record a voice pulse',
+        subtitle: 'Recorded locally. Carried as a mesh packet, never uploaded.',
+      ),
+    );
+    if (!mounted || seconds == null) return;
+    setState(() => _voiceSeconds = seconds);
+    showPimpoToast(context, 'Voice note attached • ${seconds}s');
+  }
+
+  Future<void> _post() async {
+    if (_sending) return;
+    final String text = _text.text.trim();
+    if (text.isEmpty && _voiceSeconds == null) {
+      showPimpoToast(context, 'Write an update or attach a voice note first.', coral: true);
+      return;
+    }
+    setState(() => _sending = true);
+    await widget.controller.createPulse(
+      text,
+      voiceSeconds: _voiceSeconds,
+      location: '$_location • TTL 5',
+    );
+    if (!mounted) return;
+    _text.clear();
+    setState(() {
+      _sending = false;
+      _voiceSeconds = null;
+    });
+    showPimpoToast(context, 'Pulse sent — queued and relaying to neighbours.');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PimpoCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              AvatarCircle(name: widget.controller.identity.name, size: 40),
+              const SizedBox(width: 12),
+              Expanded(
+                child: TextField(
+                  controller: _text,
+                  minLines: 2,
+                  maxLines: 5,
+                  style: context.pStyle(size: 13.5, height: 1.45),
+                  decoration: InputDecoration(
+                    hintText: 'Share an update with neighbours…',
+                    hintStyle: context.pStyle(size: 13.5, color: context.pMuted),
+                    filled: true,
+                    fillColor: context.pField,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: context.pLine),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide(color: context.pLine),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: const BorderSide(color: PimpoColors.mint, width: 1.4),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (_voiceSeconds != null) ...<Widget>[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+              decoration: BoxDecoration(
+                color: PimpoColors.teal.withValues(alpha: context.pDark ? 0.14 : 0.12),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: PimpoColors.teal.withValues(alpha: 0.4)),
+              ),
+              child: Row(
+                children: <Widget>[
+                  const Icon(Icons.graphic_eq_rounded, size: 18, color: PimpoColors.mint),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Voice note attached • ${_voiceSeconds}s',
+                      style: context.pStyle(size: 12.5, weight: FontWeight.w700),
+                    ),
+                  ),
+                  PimpoIconButton(
+                    icon: Icons.close_rounded,
+                    size: 30,
+                    onTap: () => setState(() => _voiceSeconds = null),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              _ComposerChip(
+                icon: Icons.mic_rounded,
+                label: _voiceSeconds == null ? 'Voice note' : 'Re-record',
+                onTap: _recordVoice,
+              ),
+              _ComposerChip(
+                icon: Icons.location_on_rounded,
+                label: _location,
+                onTap: () {
+                  final int next = (_locations.indexOf(_location) + 1) % _locations.length;
+                  setState(() => _location = _locations[next]);
+                },
+              ),
+              const _ComposerChip(
+                icon: Icons.sensors_rounded,
+                label: 'TTL 5 • mesh',
+              ),
+              GradientButton(
+                label: _sending ? 'Sending…' : 'Post pulse',
+                icon: Icons.send_rounded,
+                height: 40,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                onPressed: _sending ? null : _post,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ComposerChip extends StatelessWidget {
+  const _ComposerChip({required this.icon, required this.label, this.onTap});
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget chip = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+      decoration: BoxDecoration(
+        color: context.pField,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: context.pLine),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(icon, size: 15, color: onTap == null ? context.pMuted : PimpoColors.mint),
+          const SizedBox(width: 6),
+          Text(label, style: context.pStyle(size: 11.5, weight: FontWeight.w600, color: context.pInk)),
+        ],
+      ),
+    );
+    if (onTap == null) return chip;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(onTap: onTap, child: chip),
+    );
+  }
+}
+
+class _VoiceNoteSheet extends StatefulWidget {
+  const _VoiceNoteSheet({required this.heading, required this.subtitle});
+
+  final String heading;
+  final String subtitle;
+
+  @override
+  State<_VoiceNoteSheet> createState() => _VoiceNoteSheetState();
+}
+
+class _VoiceNoteSheetState extends State<_VoiceNoteSheet> {
+  Timer? _timer;
+  int _seconds = 0;
+  bool _recording = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() {
+        if (_seconds < 90) {
+          _seconds += 1;
+        } else {
+          _recording = false;
+          _timer?.cancel();
+        }
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _toggle() {
+    setState(() {
+      _recording = !_recording;
+      if (_recording) {
+        if (_seconds >= 90) _seconds = 0;
+        _timer?.cancel();
+        _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+          if (!mounted) return;
+          setState(() {
+            if (_seconds < 90) {
+              _seconds += 1;
+            } else {
+              _recording = false;
+              _timer?.cancel();
+            }
+          });
+        });
+      } else {
+        _timer?.cancel();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final int shown = _seconds == 0 ? 1 : _seconds;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
+        child: PimpoCard(
+          radius: 24,
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                width: 42,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: context.pLine,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(widget.heading, style: context.pStyle(size: 18, weight: FontWeight.w800)),
+              const SizedBox(height: 4),
+              Text(
+                widget.subtitle,
+                textAlign: TextAlign.center,
+                style: context.pStyle(size: 12, color: context.pMuted),
+              ),
+              const SizedBox(height: 22),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  Container(
+                    width: 10,
+                    height: 10,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: _recording ? PimpoColors.coral : context.pMuted,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    _recording ? 'RECORDING' : 'PAUSED',
+                    style: context.pStyle(
+                      size: 11,
+                      weight: FontWeight.w800,
+                      letterSpacing: 1.0,
+                      color: _recording ? PimpoColors.coral : context.pMuted,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Text(
+                    pimpoDuration(_seconds),
+                    style: context.pStyle(size: 26, weight: FontWeight.w800, letterSpacing: -0.5),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                height: 64,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: List<Widget>.generate(27, (int i) {
+                    final double wave = (math.sin(i * 0.7) * 0.5 + 0.5) * (0.35 + (i % 5) * 0.14);
+                    final double factor = _recording ? wave : 0.22;
+                    return Container(
+                      width: 4,
+                      height: 8 + 44 * factor,
+                      margin: const EdgeInsets.symmetric(horizontal: 2),
+                      decoration: BoxDecoration(
+                        color: (i + _seconds) % 4 == 0
+                            ? PimpoColors.coral
+                            : PimpoColors.mint.withValues(alpha: 0.75),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    );
+                  }),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: GradientButton(
+                      label: _recording ? 'Pause' : 'Resume',
+                      icon: _recording ? Icons.pause_rounded : Icons.mic_rounded,
+                      height: 46,
+                      expand: true,
+                      gradient: LinearGradient(
+                        colors: <Color>[context.pField, context.pField],
+                      ),
+                      foreground: context.pInk,
+                      onPressed: _toggle,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: GradientButton(
+                      label: 'Attach note',
+                      icon: Icons.check_rounded,
+                      height: 46,
+                      expand: true,
+                      onPressed: () => Navigator.of(context).pop(shown),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _FeedList extends StatelessWidget {
+  const _FeedList({required this.controller});
+
+  final PimpoController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    if (controller.pulsePosts.isEmpty) {
+      return const PimpoEmptyState(
+        title: 'No pulses yet',
+        message: 'Share the first update with your mesh. It will be stored and relayed as peers come into range.',
+        icon: Icons.dynamic_feed_rounded,
+      );
+    }
+    return Column(
+      children: <Widget>[
+        for (int i = 0; i < controller.pulsePosts.length; i++) ...<Widget>[
+          _PulsePostCard(controller: controller, post: controller.pulsePosts[i]),
+          if (i != controller.pulsePosts.length - 1) const SizedBox(height: 14),
+        ],
+      ],
+    );
+  }
+}
+
+class _PulsePostCard extends StatefulWidget {
+  const _PulsePostCard({required this.controller, required this.post});
+
+  final PimpoController controller;
+  final PulsePost post;
+
+  @override
+  State<_PulsePostCard> createState() => _PulsePostCardState();
+}
+
+class _PulsePostCardState extends State<_PulsePostCard> {
+  final TextEditingController _comment = TextEditingController();
+  bool _showAllComments = false;
+
+  @override
+  void dispose() {
+    _comment.dispose();
+    super.dispose();
+  }
+
+  void _submitComment() {
+    final String text = _comment.text.trim();
+    if (text.isEmpty) return;
+    widget.controller.addPulseComment(widget.post.id, text);
+    _comment.clear();
+    setState(() => _showAllComments = true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final PulsePost post = widget.post;
+    final bool relayed = post.delivery == DeliveryState.relayed;
+    final List<PulseComment> comments = post.comments;
+    final bool hasMore = comments.length > 2 && !_showAllComments;
+    final List<PulseComment> visible = hasMore ? comments.sublist(comments.length - 2) : comments;
+    return PimpoCard(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              AvatarCircle(name: post.authorName, size: 42),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Wrap(
+                      spacing: 7,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Text(post.authorName, style: context.pStyle(size: 14, weight: FontWeight.w800)),
+                        if (post.humanPosted)
+                          PimpoBadge(
+                            label: 'HUMAN-POSTED',
+                            color: PimpoColors.mint,
+                            icon: Icons.person_rounded,
+                            fontSize: 9,
+                          )
+                        else
+                          PimpoBadge(
+                            label: 'PIMP.BOT',
+                            color: PimpoColors.sky,
+                            icon: Icons.smart_toy_rounded,
+                            fontSize: 9,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Row(
+                      children: <Widget>[
+                        Icon(Icons.place_rounded, size: 13, color: context.pMuted),
+                        const SizedBox(width: 3),
+                        Expanded(
+                          child: Text(
+                            '${post.location.isEmpty ? 'Nearby' : post.location} • ${pimpoAgo(post.createdAt)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.pStyle(size: 11.5, color: context.pMuted),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              PimpoBadge(label: 'TTL ${post.ttl}', color: PimpoColors.teal, fontSize: 9.5),
+            ],
+          ),
+          if (post.text.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 12),
+            Text(post.text, style: context.pStyle(size: 13.5, height: 1.55)),
+          ],
+          if (post.voiceSeconds != null) ...<Widget>[
+            const SizedBox(height: 12),
+            WaveformPlayer(
+              seconds: post.voiceSeconds!,
+              seed: post.voiceSeed,
+              activeColor: PimpoColors.teal,
+              inactiveColor: context.pLine,
+              labelColor: context.pInk,
+              background: context.pField,
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              Icon(
+                relayed ? Icons.check_circle_rounded : Icons.sensors_rounded,
+                size: 14,
+                color: relayed ? PimpoColors.mint : PimpoColors.amber,
+              ),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  relayed
+                      ? 'Relayed to mesh • ${post.hops} hop${post.hops == 1 ? '' : 's'}'
+                      : 'Queued in DTN • will relay when a peer is in range',
+                  style: context.pStyle(
+                    size: 11,
+                    weight: FontWeight.w600,
+                    color: relayed ? context.pAccent : context.pMuted,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(height: 1, color: context.pLine),
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              _PostAction(
+                icon: post.likedByMe ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                label: '${post.likes}',
+                color: post.likedByMe ? PimpoColors.coral : context.pMuted,
+                onTap: () => widget.controller.toggleLike(post.id),
+              ),
+              const SizedBox(width: 4),
+              _PostAction(
+                icon: Icons.chat_bubble_outline_rounded,
+                label: '${post.comments.length}',
+                color: context.pMuted,
+                onTap: () => setState(() => _showAllComments = !_showAllComments),
+              ),
+              const SizedBox(width: 4),
+              _PostAction(
+                icon: Icons.bolt_rounded,
+                label: post.boostedByMe ? 'Boosted • ${post.relays}' : 'Boost • ${post.relays}',
+                color: post.boostedByMe ? PimpoColors.mint : context.pMuted,
+                onTap: () async {
+                  if (post.boostedByMe) {
+                    showPimpoToast(context, 'Already boosted on this device.');
+                    return;
+                  }
+                  await widget.controller.boostPost(post.id);
+                  if (!context.mounted) return;
+                  showPimpoToast(context, 'Boosted — relay priority raised for this pulse.');
+                },
+              ),
+            ],
+          ),
+          if (visible.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+              decoration: BoxDecoration(
+                color: context.pField,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  if (hasMore)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8, bottom: 2),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () => setState(() => _showAllComments = true),
+                          child: Text(
+                            'View all ${comments.length} comments',
+                            style: context.pStyle(size: 11.5, weight: FontWeight.w700, color: context.pAccent),
+                          ),
+                        ),
+                      ),
+                    ),
+                  for (final PulseComment comment in visible)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 7),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          AvatarCircle(name: comment.author, size: 24),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  '${comment.author} • ${pimpoAgo(comment.createdAt)}',
+                                  style: context.pStyle(size: 10.5, weight: FontWeight.w700, color: context.pMuted),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(comment.text, style: context.pStyle(size: 12.5, height: 1.4)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              AvatarCircle(name: widget.controller.identity.name, size: 28),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _comment,
+                  style: context.pStyle(size: 12.5),
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => _submitComment(),
+                  decoration: InputDecoration(
+                    hintText: 'Add a comment…',
+                    hintStyle: context.pStyle(size: 12.5, color: context.pMuted),
+                    isDense: true,
+                    filled: true,
+                    fillColor: context.pField,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(13),
+                      borderSide: BorderSide.none,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              PimpoIconButton(
+                icon: Icons.send_rounded,
+                size: 34,
+                background: PimpoColors.teal.withValues(alpha: 0.16),
+                color: PimpoColors.mint,
+                onTap: _submitComment,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PostAction extends StatelessWidget {
+  const _PostAction({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(icon, size: 17, color: color),
+              const SizedBox(width: 5),
+              Text(label, style: context.pStyle(size: 11.5, weight: FontWeight.w700, color: color)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PulseSidebar extends StatelessWidget {
+  const _PulseSidebar({required this.controller});
+
+  final PimpoController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final int comments = controller.pulsePosts.fold<int>(0, (int s, PulsePost p) => s + p.comments.length);
+    final int voices = controller.pulsePosts.where((PulsePost p) => p.voiceSeconds != null).length;
+    return Column(
+      children: <Widget>[
+        PimpoCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  const Icon(Icons.sensors_rounded, size: 17, color: PimpoColors.mint),
+                  const SizedBox(width: 8),
+                  Text('Mesh pulse', style: context.pStyle(size: 13, weight: FontWeight.w800)),
+                ],
+              ),
+              const SizedBox(height: 14),
+              _SidebarStat(label: 'Peers in range', value: '${controller.activeNodeCount}', icon: Icons.wifi_tethering_rounded),
+              _SidebarStat(label: 'Furthest relay', value: controller.rangeLabel, icon: Icons.cell_tower_rounded),
+              _SidebarStat(label: 'DTN queue', value: '${controller.queuedDtnCount} packet${controller.queuedDtnCount == 1 ? '' : 's'}', icon: Icons.schedule_rounded),
+              _SidebarStat(label: 'Pulse posts', value: '${controller.pulsePosts.length} • $comments replies', icon: Icons.forum_rounded),
+              _SidebarStat(label: 'Voice updates', value: '$voices on mesh', icon: Icons.graphic_eq_rounded),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        PimpoCard(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text('Trending locally', style: context.pStyle(size: 13, weight: FontWeight.w800)),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: const <Widget>[
+                  PimpoBadge(label: '#water', color: PimpoColors.sky, filled: false),
+                  PimpoBadge(label: '#oldbridge', color: PimpoColors.mint, filled: false),
+                  PimpoBadge(label: '#charging', color: PimpoColors.amber, filled: false),
+                  PimpoBadge(label: '#rides', color: PimpoColors.coral, filled: false),
+                  PimpoBadge(label: '#swap', color: PimpoColors.teal, filled: false),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Text(
+                'Pulses stay as human-posted unless pimp.bot drafts them — and drafts always wait for your approval.',
+                style: context.pStyle(size: 11.5, color: context.pMuted, height: 1.45),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+        PimpoCard(
+          gradient: LinearGradient(
+            colors: <Color>[
+              PimpoColors.midnight,
+              PimpoColors.darkCardAlt,
+            ],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+          ),
+          borderColor: PimpoColors.darkBorder,
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  PimpoBot(size: 46),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'pimp.bot tip',
+                          style: context.pStyle(size: 13, weight: FontWeight.w800, color: Colors.white),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Short, specific pulses relay faster and use fewer hops.',
+                          style: context.pStyle(size: 11.5, color: PimpoColors.darkMuted, height: 1.4),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SidebarStat extends StatelessWidget {
+  const _SidebarStat({required this.label, required this.value, required this.icon});
+
+  final String label;
+  final String value;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 11),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              color: context.pField,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, size: 15, color: PimpoColors.mint),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(label, style: context.pStyle(size: 12, color: context.pMuted)),
+          ),
+          Text(value, style: context.pStyle(size: 12, weight: FontWeight.w800)),
+        ],
+      ),
+    );
+  }
+}
