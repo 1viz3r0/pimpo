@@ -1,4 +1,4 @@
-package com.pimpo.mesh
+package com.pimpo.pimpo
 
 import io.flutter.embedding.android.FlutterActivity
 
