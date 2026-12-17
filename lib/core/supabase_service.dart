@@ -21,6 +21,8 @@ class SupabaseService {
     'circle_messages',
     'swaps',
     'sos_alerts',
+    'stories',
+    'rooms',
   ];
 
   static SupabaseClient? _client;
@@ -29,10 +31,21 @@ class SupabaseService {
   static bool _realtimeStarted = false;
   static final List<RealtimeChannel> _channels = <RealtimeChannel>[];
   static SupabaseRowHandler? onRow;
+  static void Function(bool online)? onStatusChanged;
 
   static bool get isInitialized => _initialized;
   static bool get online => _initialized && _online;
   static SupabaseClient? get client => _client;
+
+  static void _setOnline(bool value) {
+    if (_online == value) return;
+    _online = value;
+    try {
+      onStatusChanged?.call(value);
+    } catch (_) {
+      // Status listeners are best-effort.
+    }
+  }
 
   static Future<void> init() async {
     if (_initialized) return;
@@ -40,7 +53,7 @@ class SupabaseService {
       await Supabase.initialize(url: url, anonKey: anonKey);
       _client = Supabase.instance.client;
       _initialized = true;
-      _online = true;
+      _setOnline(true);
     } catch (_) {
       _client = null;
       _initialized = false;
@@ -50,38 +63,55 @@ class SupabaseService {
 
   static bool get _ready => _initialized && _client != null;
 
-  static Future<Map<String, List<Map<String, dynamic>>>> fetchInitialData() async {
-    if (!_ready) return <String, List<Map<String, dynamic>>>{};
+  static Future<bool> pingHealth() async {
+    if (!_ready) return false;
     try {
-      final List<List<Map<String, dynamic>>> results = await Future.wait<List<Map<String, dynamic>>>(
-        <Future<List<Map<String, dynamic>>>>[
-          _select('profiles', order: 'last_seen'),
-          _select('pulse_posts', order: 'created_at'),
-          _select('pulse_comments', order: 'created_at'),
-          _select('circle_messages', order: 'created_at'),
-          _select('swaps', order: 'created_at'),
-          _select('sos_alerts', order: 'created_at'),
-        ],
-      ).timeout(const Duration(seconds: 6));
-      _online = true;
-      return <String, List<Map<String, dynamic>>>{
-        'profiles': results[0],
-        'pulse_posts': results[1],
-        'pulse_comments': results[2],
-        'circle_messages': results[3],
-        'swaps': results[4],
-        'sos_alerts': results[5],
-      };
+      await _client!
+          .from('profiles')
+          .select('id')
+          .limit(1)
+          .timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
     } catch (_) {
-      _online = false;
-      return <String, List<Map<String, dynamic>>>{};
+      _setOnline(false);
+      return false;
     }
   }
 
-  static Future<List<Map<String, dynamic>>> _select(String table, {required String order}) async {
-    final List<dynamic> rows = await _client!
-        .from(table)
-        .select()
+  static Future<Map<String, List<Map<String, dynamic>>>> fetchInitialData() async {
+    if (!_ready) return <String, List<Map<String, dynamic>>>{};
+    final Map<String, List<Map<String, dynamic>>> out = <String, List<Map<String, dynamic>>>{};
+    bool anySuccess = false;
+    await Future.wait<void>(
+      tables.map((String table) async {
+        try {
+          final List<Map<String, dynamic>> rows = await _select(
+            table,
+            order: table == 'profiles' ? 'last_seen' : 'created_at',
+            expiresAfterNow: table == 'stories',
+          ).timeout(const Duration(seconds: 6));
+          out[table] = rows;
+          anySuccess = true;
+        } catch (_) {
+          out[table] = const <Map<String, dynamic>>[];
+        }
+      }),
+    ).timeout(const Duration(seconds: 8), onTimeout: () => <void>[]);
+    _setOnline(anySuccess);
+    return out;
+  }
+
+  static Future<List<Map<String, dynamic>>> _select(
+    String table, {
+    required String order,
+    bool expiresAfterNow = false,
+  }) async {
+    var query = _client!.from(table).select();
+    if (expiresAfterNow) {
+      query = query.gt('expires_at', DateTime.now().toUtc().toIso8601String());
+    }
+    final List<dynamic> rows = await query
         .order(order, ascending: false)
         .limit(500)
         .timeout(const Duration(seconds: 5));
@@ -136,10 +166,10 @@ class SupabaseService {
             fileOptions: const FileOptions(contentType: 'image/jpeg', upsert: true),
           );
       final String publicUrl = _client!.storage.from(mediaBucket).getPublicUrl(path);
-      _online = true;
+      _setOnline(true);
       return publicUrl;
     } catch (_) {
-      _online = false;
+      _setOnline(false);
       return null;
     }
   }
@@ -150,20 +180,44 @@ class SupabaseService {
     required String displayName,
     String bio = '',
     String publicKey = '',
+    double? lat,
+    double? lng,
+    String area = '',
   }) async {
     if (!_ready) return;
     try {
-      await _client!.from('profiles').upsert(<String, dynamic>{
+      final Map<String, dynamic> row = <String, dynamic>{
         'id': id,
         'handle': handle,
         'display_name': displayName,
         'bio': bio,
         'public_key': publicKey,
         'last_seen': DateTime.now().toUtc().toIso8601String(),
-      }).timeout(const Duration(seconds: 5));
-      _online = true;
+      };
+      if (lat != null && lng != null) {
+        row['lat'] = lat;
+        row['lng'] = lng;
+        row['area'] = area;
+      }
+      await _client!.from('profiles').upsert(row).timeout(const Duration(seconds: 5));
+      _setOnline(true);
     } catch (_) {
-      _online = false;
+      _setOnline(false);
+    }
+  }
+
+  static Future<void> updateProfileLocation(String id, double lat, double lng, String area) async {
+    if (!_ready || id.isEmpty) return;
+    try {
+      await _client!.from('profiles').update(<String, dynamic>{
+        'lat': lat,
+        'lng': lng,
+        'area': area,
+        'last_seen': DateTime.now().toUtc().toIso8601String(),
+      }).eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+    } catch (_) {
+      _setOnline(false);
     }
   }
 
@@ -177,6 +231,8 @@ class SupabaseService {
     String location = 'Nearby',
     int likesCount = 0,
     int relaysCount = 0,
+    Map<String, dynamic>? reactions,
+    Map<String, dynamic>? poll,
     DateTime? createdAt,
   }) async {
     if (!_ready) return;
@@ -191,11 +247,13 @@ class SupabaseService {
         'location': location,
         'likes_count': likesCount,
         'relays_count': relaysCount,
+        if (reactions != null) 'reactions': reactions,
+        if (poll != null) 'poll': poll,
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
       }).timeout(const Duration(seconds: 5));
-      _online = true;
+      _setOnline(true);
     } catch (_) {
-      _online = false;
+      _setOnline(false);
     }
   }
 
@@ -206,9 +264,33 @@ class SupabaseService {
         'likes_count': likesCount,
         'relays_count': relaysCount,
       }).eq('id', id).timeout(const Duration(seconds: 5));
-      _online = true;
+      _setOnline(true);
     } catch (_) {
-      _online = false;
+      _setOnline(false);
+    }
+  }
+
+  static Future<void> updatePostReactions(String id, Map<String, dynamic> reactions) async {
+    if (!_ready || id.isEmpty) return;
+    try {
+      await _client!.from('pulse_posts').update(<String, dynamic>{
+        'reactions': reactions,
+      }).eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+    } catch (_) {
+      _setOnline(false);
+    }
+  }
+
+  static Future<void> updatePostPoll(String id, Map<String, dynamic> poll) async {
+    if (!_ready || id.isEmpty) return;
+    try {
+      await _client!.from('pulse_posts').update(<String, dynamic>{
+        'poll': poll,
+      }).eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+    } catch (_) {
+      _setOnline(false);
     }
   }
 
@@ -230,9 +312,92 @@ class SupabaseService {
         'content': content,
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
       }).timeout(const Duration(seconds: 5));
-      _online = true;
+      _setOnline(true);
     } catch (_) {
-      _online = false;
+      _setOnline(false);
+    }
+  }
+
+  static Future<void> insertStory({
+    required String id,
+    required String authorId,
+    required String authorName,
+    required String authorHandle,
+    String caption = '',
+    String mood = '',
+    String? imageUrl,
+    String? photoBase64,
+    int viewsCount = 0,
+    DateTime? createdAt,
+    DateTime? expiresAt,
+  }) async {
+    if (!_ready) return;
+    try {
+      final DateTime created = createdAt ?? DateTime.now();
+      await _client!.from('stories').upsert(<String, dynamic>{
+        'id': id,
+        'author_id': authorId,
+        'author_name': authorName,
+        'author_handle': authorHandle,
+        'caption': caption,
+        'mood': mood,
+        'image_url': imageUrl,
+        if (photoBase64 != null && photoBase64.isNotEmpty) 'photo_base64': photoBase64,
+        'views_count': viewsCount,
+        'created_at': created.toUtc().toIso8601String(),
+        'expires_at': (expiresAt ?? created.add(const Duration(hours: 24))).toUtc().toIso8601String(),
+      }).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+    } catch (_) {
+      _setOnline(false);
+    }
+  }
+
+  static Future<void> incrementStoryViews(String id) async {
+    if (!_ready || id.isEmpty) return;
+    try {
+      final List<Map<String, dynamic>> rows = (await _client!
+              .from('stories')
+              .select('views_count')
+              .eq('id', id)
+              .limit(1)
+              .timeout(const Duration(seconds: 5)))
+          .whereType<Map>()
+          .map((Map row) => Map<String, dynamic>.from(row))
+          .toList();
+      final int current = rows.isEmpty ? 0 : ((rows.first['views_count'] as num?)?.toInt() ?? 0);
+      await _client!.from('stories').update(<String, dynamic>{
+        'views_count': current + 1,
+      }).eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+    } catch (_) {
+      _setOnline(false);
+    }
+  }
+
+  static Future<void> upsertRoom({
+    required String id,
+    required String name,
+    String topic = '',
+    required String createdBy,
+    String kind = 'room',
+    int members = 1,
+    DateTime? createdAt,
+  }) async {
+    if (!_ready || id.isEmpty) return;
+    try {
+      await _client!.from('rooms').upsert(<String, dynamic>{
+        'id': id,
+        'name': name,
+        'topic': topic,
+        'created_by': createdBy,
+        'kind': kind,
+        'members': members,
+        'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
+      }).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+    } catch (_) {
+      _setOnline(false);
     }
   }
 
@@ -258,9 +423,9 @@ class SupabaseService {
         'content': content,
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
       }).timeout(const Duration(seconds: 5));
-      _online = true;
+      _setOnline(true);
     } catch (_) {
-      _online = false;
+      _setOnline(false);
     }
   }
 
@@ -290,9 +455,9 @@ class SupabaseService {
         'status': status,
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
       }).timeout(const Duration(seconds: 5));
-      _online = true;
+      _setOnline(true);
     } catch (_) {
-      _online = false;
+      _setOnline(false);
     }
   }
 
@@ -302,9 +467,9 @@ class SupabaseService {
       await _client!.from('swaps').update(<String, dynamic>{'status': status}).eq('id', id).timeout(
             const Duration(seconds: 5),
           );
-      _online = true;
+      _setOnline(true);
     } catch (_) {
-      _online = false;
+      _setOnline(false);
     }
   }
 
@@ -328,9 +493,9 @@ class SupabaseService {
         'active': active,
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
       }).timeout(const Duration(seconds: 5));
-      _online = true;
+      _setOnline(true);
     } catch (_) {
-      _online = false;
+      _setOnline(false);
     }
   }
 
@@ -340,9 +505,9 @@ class SupabaseService {
       await _client!.from('sos_alerts').update(<String, dynamic>{'active': false}).eq('id', id).timeout(
             const Duration(seconds: 5),
           );
-      _online = true;
+      _setOnline(true);
     } catch (_) {
-      _online = false;
+      _setOnline(false);
     }
   }
 }

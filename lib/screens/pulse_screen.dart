@@ -38,45 +38,63 @@ Widget _photoBroken(BuildContext context) {
   );
 }
 
-class PulseScreen extends StatelessWidget {
+class PulseScreen extends StatefulWidget {
   const PulseScreen({super.key, required this.controller});
 
   final PimpoController controller;
 
   @override
+  State<PulseScreen> createState() => _PulseScreenState();
+}
+
+class _PulseScreenState extends State<PulseScreen> {
+  String _filter = 'All';
+
+  @override
   Widget build(BuildContext context) {
+    final PimpoController controller = widget.controller;
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final bool wide = constraints.maxWidth >= 1040;
-        return SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(wide ? 28 : 14, 22, wide ? 28 : 14, 36),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1220),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  _PulseHeader(controller: controller),
-                  const SizedBox(height: 18),
-                  _StoriesStrip(controller: controller),
-                  const SizedBox(height: 18),
-                  if (wide)
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Expanded(child: _PulseMainColumn(controller: controller)),
-                        const SizedBox(width: 22),
-                        SizedBox(width: 320, child: _PulseSidebar(controller: controller)),
-                      ],
-                    )
-                  else ...<Widget>[
-                    _DigestBanner(controller: controller),
-                    const SizedBox(height: 14),
-                    _PulseComposer(controller: controller),
-                    const SizedBox(height: 16),
-                    _FeedList(controller: controller),
+        return RefreshIndicator(
+          color: PimpoColors.teal,
+          onRefresh: controller.refresh,
+          child: SingleChildScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: EdgeInsets.fromLTRB(wide ? 28 : 14, 22, wide ? 28 : 14, 36),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1220),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    _PulseHeader(controller: controller),
+                    const SizedBox(height: 18),
+                    _StoriesStrip(controller: controller),
+                    const SizedBox(height: 18),
+                    if (wide)
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Expanded(
+                            child: _PulseMainColumn(
+                              controller: controller,
+                              filter: _filter,
+                              onFilter: (String value) => setState(() => _filter = value),
+                            ),
+                          ),
+                          const SizedBox(width: 22),
+                          SizedBox(width: 320, child: _PulseSidebar(controller: controller)),
+                        ],
+                      )
+                    else
+                      _PulseMainColumn(
+                        controller: controller,
+                        filter: _filter,
+                        onFilter: (String value) => setState(() => _filter = value),
+                      ),
                   ],
-                ],
+                ),
               ),
             ),
           ),
@@ -175,8 +193,37 @@ class _StoriesStrip extends StatelessWidget {
 
   final PimpoController controller;
 
+  Future<void> _openAddStory(BuildContext context) async {
+    final _StoryDraft? draft = await showModalBottomSheet<_StoryDraft>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) => const _AddStorySheet(),
+    );
+    if (draft == null) return;
+    String? imageUrl;
+    if (draft.photoBase64 != null && SupabaseService.online) {
+      final Uint8List? bytes = _decodePhotoBytes(draft.photoBase64);
+      if (bytes != null) imageUrl = await SupabaseService.uploadPulsePhoto(bytes);
+    }
+    await controller.createStory(
+      rawCaption: draft.caption,
+      mood: draft.mood,
+      imageUrl: imageUrl,
+      photoBase64: draft.photoBase64,
+    );
+    if (!context.mounted) return;
+    showPimpoToast(context, 'Story live for 24 hours.');
+  }
+
   void _openStory(BuildContext context, PulseStory story) {
+    controller.viewStory(story.id);
     final List<Color> palette = _storyPalettes[story.accent % _storyPalettes.length];
+    final String timeLabel = story.expiresAt == null
+        ? story.timeLabel
+        : pimpoTimeAgo(story.expiresAt!.subtract(const Duration(hours: 24)));
+    final Uint8List? storyBytes = _decodePhotoBytes(story.photoBase64);
+    final String? storyImageUrl = story.imageUrl;
     showDialog<void>(
       context: context,
       builder: (BuildContext dialogContext) {
@@ -208,7 +255,7 @@ class _StoriesStrip extends StatelessWidget {
                           children: <Widget>[
                             Text(story.name, style: context.pStyle(size: 14, weight: FontWeight.w800)),
                             Text(
-                              '${story.tag} • ${story.timeLabel}',
+                              '${story.tag} • $timeLabel${story.views > 0 ? ' • ${story.views} view${story.views == 1 ? '' : 's'}' : ''}',
                               style: context.pStyle(size: 11.5, color: context.pMuted),
                             ),
                           ],
@@ -240,9 +287,40 @@ class _StoriesStrip extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Text(story.title, style: context.pStyle(size: 19, weight: FontWeight.w800)),
-                        const SizedBox(height: 8),
-                        Text(story.text, style: context.pStyle(size: 13.5, height: 1.55)),
+                        if ((storyImageUrl != null && storyImageUrl.trim().isNotEmpty) || storyBytes != null) ...<Widget>[
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(14),
+                            child: (storyImageUrl != null && storyImageUrl.trim().isNotEmpty)
+                                ? Image.network(
+                                    storyImageUrl,
+                                    width: double.infinity,
+                                    height: 190,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, __, ___) => storyBytes != null
+                                        ? Image.memory(
+                                            storyBytes,
+                                            width: double.infinity,
+                                            height: 190,
+                                            fit: BoxFit.cover,
+                                            errorBuilder: (_, __, ___) => _photoBroken(context),
+                                          )
+                                        : _photoBroken(context),
+                                  )
+                                : Image.memory(
+                                    storyBytes!,
+                                    width: double.infinity,
+                                    height: 190,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (_, __, ___) => _photoBroken(context),
+                                  ),
+                          ),
+                          const SizedBox(height: 14),
+                        ],
+                        if (story.title != story.text || story.text.isEmpty)
+                          Text(story.title, style: context.pStyle(size: 19, weight: FontWeight.w800)),
+                        if (story.title != story.text || story.text.isEmpty) const SizedBox(height: 8),
+                        if (story.text.isNotEmpty)
+                          Text(story.text, style: context.pStyle(size: 13.5, height: 1.55)),
                       ],
                     ),
                   ),
@@ -284,14 +362,60 @@ class _StoriesStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final int count = controller.stories.length + 1;
     return SizedBox(
       height: 118,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        itemCount: controller.stories.length,
+        itemCount: count,
         separatorBuilder: (_, __) => const SizedBox(width: 12),
         itemBuilder: (BuildContext context, int index) {
-          final PulseStory story = controller.stories[index];
+          if (index == 0) {
+            return MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => _openAddStory(context),
+                child: Container(
+                  width: 128,
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+                  decoration: BoxDecoration(
+                    color: PimpoColors.teal.withValues(alpha: context.pDark ? 0.18 : 0.12),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: PimpoColors.teal.withValues(alpha: 0.45)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: PimpoColors.teal.withValues(alpha: 0.24),
+                          border: Border.all(color: PimpoColors.teal.withValues(alpha: 0.55), width: 1.5),
+                        ),
+                        child: const Icon(Icons.add_rounded, size: 24, color: PimpoColors.mint),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Add Story',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.pStyle(size: 12, weight: FontWeight.w800),
+                      ),
+                      Text(
+                        '24h • photo',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.pStyle(size: 10.5, color: context.pMuted),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }
+          final PulseStory story = controller.stories[index - 1];
           final List<Color> palette = _storyPalettes[story.accent % _storyPalettes.length];
           return MouseRegion(
             cursor: SystemMouseCursors.click,
@@ -339,10 +463,279 @@ class _StoriesStrip extends StatelessWidget {
   }
 }
 
+class _StoryDraft {
+  const _StoryDraft({required this.caption, required this.mood, this.photoBase64});
+  final String caption;
+  final String mood;
+  final String? photoBase64;
+}
+
+class _AddStorySheet extends StatefulWidget {
+  const _AddStorySheet();
+
+  @override
+  State<_AddStorySheet> createState() => _AddStorySheetState();
+}
+
+class _AddStorySheetState extends State<_AddStorySheet> {
+  final TextEditingController _caption = TextEditingController();
+  String _mood = 'Live';
+  String? _photoBase64;
+  bool _picking = false;
+
+  static const List<String> _moods = <String>['Live', 'Local', 'Alert', 'Offer', 'Mood'];
+
+  @override
+  void dispose() {
+    _caption.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickPhoto() async {
+    if (_picking) return;
+    final ImageSource? source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) {
+        Widget option(IconData icon, String label, String hint, ImageSource source) {
+          return MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => Navigator.of(sheetContext).pop(source),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: context.pField,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: context.pLine),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Icon(icon, size: 18, color: PimpoColors.mint),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(label, style: context.pStyle(size: 13, weight: FontWeight.w700)),
+                          const SizedBox(height: 2),
+                          Text(hint, style: context.pStyle(size: 11, color: context.pMuted)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: PimpoCard(
+              radius: 20,
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 2, 4, 10),
+                    child: Text('Story photo', style: context.pStyle(size: 14, weight: FontWeight.w800)),
+                  ),
+                  option(Icons.photo_camera_rounded, 'Camera', 'Take a new photo now', ImageSource.camera),
+                  const SizedBox(height: 8),
+                  option(Icons.photo_library_rounded, 'Gallery', 'Choose from your photos', ImageSource.gallery),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (!mounted || source == null) return;
+    setState(() => _picking = true);
+    try {
+      final XFile? file = await ImagePicker().pickImage(
+        source: source,
+        maxWidth: 1080,
+        imageQuality: 62,
+      );
+      if (!mounted || file == null) return;
+      final Uint8List bytes = await file.readAsBytes();
+      if (!mounted) return;
+      if (bytes.isEmpty) {
+        showPimpoToast(context, 'That photo could not be read.', coral: true);
+        return;
+      }
+      final String encoded = base64Encode(bytes);
+      if (encoded.length >= 1200 * 1024) {
+        showPimpoToast(context, 'Photo is too large — try another image.', coral: true);
+        return;
+      }
+      setState(() => _photoBase64 = encoded);
+    } catch (_) {
+      if (!mounted) return;
+      showPimpoToast(
+        context,
+        source == ImageSource.camera
+            ? 'Camera unavailable — try Gallery or check camera permission.'
+            : 'Could not open the photo picker.',
+        coral: true,
+      );
+    } finally {
+      if (mounted) setState(() => _picking = false);
+    }
+  }
+
+  void _submit() {
+    final String caption = _caption.text.trim();
+    if (caption.isEmpty && _photoBase64 == null) {
+      showPimpoToast(context, 'Add a caption or photo for your story.', coral: true);
+      return;
+    }
+    Navigator.of(context).pop(
+      _StoryDraft(caption: caption, mood: _mood, photoBase64: _photoBase64),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Uint8List? bytes = _decodePhotoBytes(_photoBase64);
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
+        child: PimpoCard(
+          radius: 24,
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Text('Add Story', style: context.pStyle(size: 17, weight: FontWeight.w800)),
+                  const Spacer(),
+                  PimpoBadge(label: '24h expiry', color: PimpoColors.teal, fontSize: 9.5),
+                  const SizedBox(width: 6),
+                  PimpoIconButton(
+                    icon: Icons.close_rounded,
+                    size: 30,
+                    onTap: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _caption,
+                minLines: 2,
+                maxLines: 4,
+                style: context.pStyle(size: 13.5, height: 1.45),
+                decoration: InputDecoration(
+                  hintText: 'Short caption for neighbours…',
+                  hintStyle: context.pStyle(size: 13.5, color: context.pMuted),
+                  filled: true,
+                  fillColor: context.pField,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: context.pLine),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: context.pLine),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: PimpoColors.mint, width: 1.4),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  for (final String mood in _moods)
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: () => setState(() => _mood = mood),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: _mood == mood
+                                ? PimpoColors.teal.withValues(alpha: 0.18)
+                                : context.pField,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: _mood == mood
+                                  ? PimpoColors.teal.withValues(alpha: 0.55)
+                                  : context.pLine,
+                            ),
+                          ),
+                          child: Text(
+                            mood,
+                            style: context.pStyle(
+                              size: 11.5,
+                              weight: FontWeight.w700,
+                              color: _mood == mood ? context.pAccent : context.pInk,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              if (bytes != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: Image.memory(
+                      bytes,
+                      width: double.infinity,
+                      height: 130,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => _photoBroken(context),
+                    ),
+                  ),
+                ),
+              Row(
+                children: <Widget>[
+                  _ComposerChip(
+                    icon: bytes == null ? Icons.image_rounded : Icons.photo_library_rounded,
+                    label: _picking ? 'Opening…' : (bytes == null ? 'Add photo' : 'Replace photo'),
+                    onTap: _picking ? null : _pickPhoto,
+                  ),
+                  const Spacer(),
+                  GradientButton(
+                    label: 'Share story',
+                    icon: Icons.auto_awesome_rounded,
+                    height: 42,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    onPressed: _submit,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _PulseMainColumn extends StatelessWidget {
-  const _PulseMainColumn({required this.controller});
+  const _PulseMainColumn({required this.controller, required this.filter, required this.onFilter});
 
   final PimpoController controller;
+  final String filter;
+  final ValueChanged<String> onFilter;
 
   @override
   Widget build(BuildContext context) {
@@ -352,8 +745,58 @@ class _PulseMainColumn extends StatelessWidget {
         _DigestBanner(controller: controller),
         const SizedBox(height: 14),
         _PulseComposer(controller: controller),
-        const SizedBox(height: 16),
-        _FeedList(controller: controller),
+        const SizedBox(height: 14),
+        _FeedFilterRow(filter: filter, onChanged: onFilter),
+        const SizedBox(height: 14),
+        _FeedList(controller: controller, filter: filter),
+      ],
+    );
+  }
+}
+
+class _FeedFilterRow extends StatelessWidget {
+  const _FeedFilterRow({required this.filter, required this.onChanged});
+
+  final String filter;
+  final ValueChanged<String> onChanged;
+
+  static const List<String> _filters = <String>['All', 'Photos', 'Polls', 'Nearby'];
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: <Widget>[
+        for (final String option in _filters)
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: () => onChanged(option),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(
+                  color: filter == option
+                      ? PimpoColors.teal.withValues(alpha: context.pDark ? 0.24 : 0.16)
+                      : context.pField,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: filter == option
+                        ? PimpoColors.teal.withValues(alpha: 0.55)
+                        : context.pLine,
+                  ),
+                ),
+                child: Text(
+                  option,
+                  style: context.pStyle(
+                    size: 11.5,
+                    weight: FontWeight.w700,
+                    color: filter == option ? context.pAccent : context.pMuted,
+                  ),
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -462,6 +905,11 @@ class _PulseComposer extends StatefulWidget {
 
 class _PulseComposerState extends State<_PulseComposer> {
   final TextEditingController _text = TextEditingController();
+  final List<TextEditingController> _pollChoices = <TextEditingController>[
+    TextEditingController(),
+    TextEditingController(),
+  ];
+  bool _pollEnabled = false;
   int? _voiceSeconds;
   String? _photoBase64;
   bool _pickingPhoto = false;
@@ -479,6 +927,9 @@ class _PulseComposerState extends State<_PulseComposer> {
   @override
   void dispose() {
     _text.dispose();
+    for (final TextEditingController controller in _pollChoices) {
+      controller.dispose();
+    }
     super.dispose();
   }
 
@@ -622,7 +1073,17 @@ class _PulseComposerState extends State<_PulseComposer> {
   Future<void> _post() async {
     if (_sending) return;
     final String text = _text.text.trim();
-    if (text.isEmpty && _voiceSeconds == null && _photoBase64 == null) {
+    final List<String> pollOptions = _pollEnabled
+        ? _pollChoices
+            .map((TextEditingController c) => c.text.trim())
+            .where((String value) => value.isNotEmpty)
+            .toList()
+        : const <String>[];
+    if (_pollEnabled && pollOptions.length < 2) {
+      showPimpoToast(context, 'Add at least 2 poll choices.', coral: true);
+      return;
+    }
+    if (text.isEmpty && _voiceSeconds == null && _photoBase64 == null && !_pollEnabled) {
       showPimpoToast(context, 'Write an update or attach a voice note or photo first.', coral: true);
       return;
     }
@@ -640,15 +1101,20 @@ class _PulseComposerState extends State<_PulseComposer> {
       location: '$_location • TTL 5',
       photoBase64: _photoBase64,
       imageUrl: imageUrl,
+      pollOptions: pollOptions,
     );
     if (!mounted) return;
     _text.clear();
+    for (final TextEditingController controller in _pollChoices) {
+      controller.clear();
+    }
     setState(() {
       _sending = false;
       _voiceSeconds = null;
       _photoBase64 = null;
+      _pollEnabled = false;
     });
-    showPimpoToast(context, 'Pulse sent — queued, syncing and relaying to neighbours.');
+    showPimpoToast(context, 'Pulse sent — live on Supabase and syncing to neighbours.');
   }
 
   @override
@@ -768,6 +1234,102 @@ class _PulseComposerState extends State<_PulseComposer> {
               ),
             ),
           ],
+          if (_pollEnabled) ...<Widget>[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: context.pField,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: PimpoColors.teal.withValues(alpha: 0.35)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      const Icon(Icons.poll_rounded, size: 16, color: PimpoColors.mint),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text('Live poll', style: context.pStyle(size: 12.5, weight: FontWeight.w800)),
+                      ),
+                      Text(
+                        '${_pollChoices.length}/4 choices',
+                        style: context.pStyle(size: 10.5, color: context.pMuted),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  for (int i = 0; i < _pollChoices.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: TextField(
+                              controller: _pollChoices[i],
+                              style: context.pStyle(size: 12.5),
+                              decoration: InputDecoration(
+                                hintText: 'Choice ${i + 1}',
+                                hintStyle: context.pStyle(size: 12.5, color: context.pMuted),
+                                isDense: true,
+                                filled: true,
+                                fillColor: context.pCard,
+                                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: BorderSide(color: context.pLine),
+                                ),
+                                enabledBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: BorderSide(color: context.pLine),
+                                ),
+                                focusedBorder: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                  borderSide: const BorderSide(color: PimpoColors.mint, width: 1.3),
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (_pollChoices.length > 2) ...<Widget>[
+                            const SizedBox(width: 6),
+                            PimpoIconButton(
+                              icon: Icons.close_rounded,
+                              size: 30,
+                              onTap: () => setState(() {
+                                final TextEditingController removed = _pollChoices.removeAt(i);
+                                removed.dispose();
+                              }),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  if (_pollChoices.length < 4)
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: () => setState(() => _pollChoices.add(TextEditingController())),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              const Icon(Icons.add_rounded, size: 15, color: PimpoColors.mint),
+                              const SizedBox(width: 5),
+                              Text(
+                                'Add choice',
+                                style: context.pStyle(size: 11.5, weight: FontWeight.w700, color: context.pAccent),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
@@ -785,6 +1347,11 @@ class _PulseComposerState extends State<_PulseComposer> {
                 icon: Icons.mic_rounded,
                 label: _voiceSeconds == null ? 'Voice note' : 'Re-record',
                 onTap: _recordVoice,
+              ),
+              _ComposerChip(
+                icon: Icons.poll_rounded,
+                label: _pollEnabled ? 'Poll on' : 'Add Poll',
+                onTap: () => setState(() => _pollEnabled = !_pollEnabled),
               ),
               _ComposerChip(
                 icon: Icons.location_on_rounded,
@@ -1025,24 +1592,45 @@ class _VoiceNoteSheetState extends State<_VoiceNoteSheet> {
 }
 
 class _FeedList extends StatelessWidget {
-  const _FeedList({required this.controller});
+  const _FeedList({required this.controller, required this.filter});
 
   final PimpoController controller;
+  final String filter;
+
+  List<PulsePost> _filteredPosts() {
+    final List<PulsePost> all = controller.pulsePosts;
+    switch (filter) {
+      case 'Photos':
+        return all
+            .where((PulsePost p) =>
+                p.photoBase64 != null || (p.imageUrl != null && p.imageUrl!.trim().isNotEmpty))
+            .toList();
+      case 'Polls':
+        return all.where((PulsePost p) => p.poll != null).toList();
+      case 'Nearby':
+        return all.where(controller.isNearbyPost).toList();
+      default:
+        return all;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    if (controller.pulsePosts.isEmpty) {
-      return const PimpoEmptyState(
-        title: 'No pulses yet',
-        message: 'Share the first update with your mesh. It will be stored and relayed as peers come into range.',
+    final List<PulsePost> posts = _filteredPosts();
+    if (posts.isEmpty) {
+      return PimpoEmptyState(
+        title: filter == 'All' ? 'No pulses yet' : 'No $filter pulses yet',
+        message: filter == 'All'
+            ? 'Share the first update with your neighbourhood. It syncs live to Supabase.'
+            : 'Try another filter or pull down to refresh the live feed.',
         icon: Icons.dynamic_feed_rounded,
       );
     }
     return Column(
       children: <Widget>[
-        for (int i = 0; i < controller.pulsePosts.length; i++) ...<Widget>[
-          _PulsePostCard(controller: controller, post: controller.pulsePosts[i]),
-          if (i != controller.pulsePosts.length - 1) const SizedBox(height: 14),
+        for (int i = 0; i < posts.length; i++) ...<Widget>[
+          _PulsePostCard(controller: controller, post: posts[i]),
+          if (i != posts.length - 1) const SizedBox(height: 14),
         ],
       ],
     );
@@ -1149,6 +1737,10 @@ class _PulsePostCardState extends State<_PulsePostCard> {
             const SizedBox(height: 12),
             Text(post.text, style: context.pStyle(size: 13.5, height: 1.55)),
           ],
+          if (post.poll != null) ...<Widget>[
+            const SizedBox(height: 12),
+            _PostPoll(controller: widget.controller, post: post),
+          ],
           if (hasImage) ...<Widget>[
             const SizedBox(height: 12),
             ClipRRect(
@@ -1213,6 +1805,42 @@ class _PulsePostCardState extends State<_PulsePostCard> {
                   ),
                 ),
               ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final String emoji in PimpoController.quickReactions)
+                MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: () => widget.controller.toggleReaction(post.id, emoji),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: post.myReactions.contains(emoji)
+                            ? PimpoColors.teal.withValues(alpha: context.pDark ? 0.22 : 0.14)
+                            : context.pField,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: post.myReactions.contains(emoji)
+                              ? PimpoColors.teal.withValues(alpha: 0.55)
+                              : context.pLine,
+                        ),
+                      ),
+                      child: Text(
+                        '$emoji ${post.reactions[emoji] ?? 0}',
+                        style: context.pStyle(
+                          size: 12,
+                          weight: FontWeight.w700,
+                          color: post.myReactions.contains(emoji) ? context.pAccent : context.pInk,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
           const SizedBox(height: 10),
@@ -1338,6 +1966,127 @@ class _PulsePostCardState extends State<_PulsePostCard> {
               ),
             ],
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PostPoll extends StatelessWidget {
+  const _PostPoll({required this.controller, required this.post});
+
+  final PimpoController controller;
+  final PulsePost post;
+
+  @override
+  Widget build(BuildContext context) {
+    final PulsePoll poll = post.poll!;
+    final int total = poll.totalVotes;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: context.pField,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: context.pLine),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(Icons.poll_rounded, size: 15, color: PimpoColors.mint),
+              const SizedBox(width: 6),
+              Text(
+                'LIVE POLL',
+                style: context.pStyle(
+                  size: 10,
+                  weight: FontWeight.w800,
+                  letterSpacing: 0.8,
+                  color: context.pAccent,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '$total vote${total == 1 ? '' : 's'}',
+                style: context.pStyle(size: 10.5, weight: FontWeight.w600, color: context.pMuted),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          for (int i = 0; i < poll.options.length; i++)
+            Padding(
+              padding: EdgeInsets.only(bottom: i == poll.options.length - 1 ? 0 : 8),
+              child: LayoutBuilder(
+                builder: (BuildContext context, BoxConstraints constraints) {
+                  final double pct = total == 0 ? 0 : poll.votes[i] / total;
+                  final bool selected = post.myVoteIndex == i;
+                  return MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => controller.votePoll(post.id, i),
+                      child: Container(
+                        height: 38,
+                        decoration: BoxDecoration(
+                          color: context.pCard,
+                          borderRadius: BorderRadius.circular(11),
+                          border: Border.all(
+                            color: selected ? PimpoColors.teal : context.pLine,
+                          ),
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: Stack(
+                          children: <Widget>[
+                            AnimatedContainer(
+                              duration: const Duration(milliseconds: 200),
+                              width: constraints.maxWidth * pct,
+                              decoration: BoxDecoration(
+                                color: PimpoColors.teal.withValues(alpha: selected ? 0.34 : 0.18),
+                              ),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                              child: Row(
+                                children: <Widget>[
+                                  Icon(
+                                    selected
+                                        ? Icons.check_circle_rounded
+                                        : Icons.radio_button_unchecked_rounded,
+                                    size: 14,
+                                    color: selected ? PimpoColors.mint : context.pMuted,
+                                  ),
+                                  const SizedBox(width: 7),
+                                  Expanded(
+                                    child: Text(
+                                      poll.options[i],
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: context.pStyle(
+                                        size: 12.5,
+                                        weight: selected ? FontWeight.w800 : FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '${(pct * 100).round()}%',
+                                    style: context.pStyle(
+                                      size: 11.5,
+                                      weight: FontWeight.w800,
+                                      color: selected ? context.pAccent : context.pInk,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
         ],
       ),
     );

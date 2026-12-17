@@ -45,7 +45,7 @@ class PimpoApp extends StatelessWidget {
       listenable: controller,
       builder: (BuildContext context, Widget? _) {
         return MaterialApp(
-          title: 'pimpo — offline mesh',
+          title: 'pimpo — hyperlocal social',
           debugShowCheckedModeBanner: false,
           theme: _pimpoLight,
           darkTheme: _pimpoDark,
@@ -274,8 +274,11 @@ class _LivePill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final String text =
-        'OFFLINE • Mesh Connected • ${controller.activeNodeCount} Peers • ${controller.rangeLabel}';
+    final bool online = controller.cloudSyncOnline;
+    final String text = online
+        ? 'LIVE • Cloud Sync • ${controller.nearbyActiveUsers.length} Nearby • ${controller.pulsePosts.length} Pulses'
+        : 'OFFLINE • ${controller.activeNodeCount} Nearby • ${controller.pulsePosts.length} Pulses';
+    final Color dotColor = online ? PimpoColors.mint : PimpoColors.amber;
     return Container(
       height: 32,
       padding: const EdgeInsets.symmetric(horizontal: 11),
@@ -292,10 +295,10 @@ class _LivePill extends StatelessWidget {
             height: 8,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: PimpoColors.teal,
+              color: dotColor,
               boxShadow: <BoxShadow>[
                 BoxShadow(
-                  color: PimpoColors.teal.withValues(alpha: 0.6),
+                  color: dotColor.withValues(alpha: 0.6),
                   blurRadius: 8,
                   spreadRadius: 1,
                 ),

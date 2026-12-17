@@ -17,6 +17,7 @@ dependencies:
   mqtt_client: ^10.5.1
   cryptography: ^2.7.0
   image_picker: ^1.1.2
+  geolocator: ^13.0.2
   supabase_flutter: ^2.8.0
 
 dev_dependencies:

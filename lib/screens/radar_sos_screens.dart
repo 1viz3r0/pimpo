@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -17,6 +18,9 @@ Color _transportColor(String transport) {
   if (lower.contains('ble') || lower.contains('bluetooth')) return PimpoColors.teal;
   if (lower.contains('wi-fi') || lower.contains('wifi')) return PimpoColors.sky;
   if (lower.contains('lan') || lower.contains('udp')) return PimpoColors.mint;
+  if (lower.contains('cloud')) return PimpoColors.sky;
+  if (lower.contains('pulse')) return PimpoColors.coral;
+  if (lower.contains('swap')) return PimpoColors.amber;
   return PimpoColors.teal;
 }
 
@@ -28,6 +32,7 @@ class _LiveStatusBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool cloud = controller.cloudSyncOnline;
+    final bool meshMode = controller.offlineMeshMode;
     final bool mesh = controller.offlineMeshActive;
     return Wrap(
       spacing: 8,
@@ -47,7 +52,9 @@ class _LiveStatusBar extends StatelessWidget {
           fontSize: 9.5,
         ),
         PimpoBadge(
-          label: 'Offline Mesh ${mesh ? 'Connected' : 'Offline'}',
+          label: !meshMode
+              ? 'Offline Mesh Dormant'
+              : 'Offline Mesh ${mesh ? 'Connected' : 'Starting'}',
           color: mesh ? PimpoColors.teal : PimpoColors.darkMuted,
           icon: mesh ? Icons.wifi_tethering_rounded : Icons.wifi_tethering_off_rounded,
           filled: mesh,
@@ -87,12 +94,18 @@ class _RadarScreenState extends State<RadarScreen> with SingleTickerProviderStat
   Future<void> _pingMesh() async {
     if (_pinging) return;
     setState(() => _pinging = true);
-    await widget.controller.pingMesh();
+    if (widget.controller.offlineMeshMode) {
+      await widget.controller.pingMesh();
+    } else {
+      await widget.controller.pingCloudHealth();
+    }
     if (!mounted) return;
     setState(() => _pinging = false);
     showPimpoToast(
       context,
-      'Beacon + DTN flush sent • ${widget.controller.activeNodeCount} peers on radar',
+      widget.controller.offlineMeshMode
+          ? 'Beacon + DTN flush sent • ${widget.controller.activeNodeCount} peers on radar'
+          : 'Cloud status refreshed • ${widget.controller.activeNodeCount} live nearby',
     );
   }
 
@@ -100,6 +113,119 @@ class _RadarScreenState extends State<RadarScreen> with SingleTickerProviderStat
     await widget.controller.pingPeer(peer);
     if (!mounted) return;
     showPimpoToast(context, 'Ping sent to ${peer.name} over ${shortTransportLabel(peer.transport)}');
+  }
+
+  void _handleSelect(BuildContext context, String id) {
+    final PimpoController c = widget.controller;
+    setState(() => _selectedPeerId = id);
+    MeshPeer? peer;
+    for (final MeshPeer candidate in c.allPeers) {
+      if (candidate.id == id) {
+        peer = candidate;
+        break;
+      }
+    }
+    if (peer == null) return;
+    final UserProfile? profile = c.liveProfileForPeer(peer);
+    if (profile != null) {
+      unawaited(_showLiveUserSheet(context, profile, peer.distanceKm));
+    }
+  }
+
+  Future<void> _showLiveUserSheet(BuildContext context, UserProfile profile, double distanceKm) async {
+    final bool? goMessage = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) {
+        final String handleLabel = profile.handle.isEmpty
+            ? '@${profile.displayName.toLowerCase().replaceAll(RegExp(r'\s+'), '')}'
+            : '@${profile.handle}';
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: PimpoCard(
+              radius: 22,
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      AvatarCircle(name: profile.displayName, size: 46),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              profile.displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.pStyle(size: 15, weight: FontWeight.w800),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '$handleLabel • ${distanceKm.toStringAsFixed(1)} km away',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.pStyle(size: 11.5, color: context.pMuted),
+                            ),
+                            if (profile.area.isNotEmpty)
+                              Text(
+                                profile.area,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: context.pStyle(size: 11, color: context.pMuted),
+                              ),
+                          ],
+                        ),
+                      ),
+                      PimpoIconButton(
+                        icon: Icons.close_rounded,
+                        size: 32,
+                        onTap: () => Navigator.of(sheetContext).pop(false),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: <Widget>[
+                      const PimpoBadge(
+                        label: 'LIVE NEARBY',
+                        color: PimpoColors.mint,
+                        icon: Icons.circle,
+                        fontSize: 9.5,
+                      ),
+                      if (profile.lastSeen != null)
+                        PimpoBadge(
+                          label: 'Seen ${pimpoAgo(profile.lastSeen!)}',
+                          color: PimpoColors.sky,
+                          fontSize: 9.5,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  GradientButton(
+                    label: 'Message in Circles',
+                    icon: Icons.chat_bubble_rounded,
+                    height: 44,
+                    expand: true,
+                    onPressed: () => Navigator.of(sheetContext).pop(true),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (goMessage == true) {
+      widget.controller.openDirectWithProfile(profile);
+    }
   }
 
   @override
@@ -116,7 +242,13 @@ class _RadarScreenState extends State<RadarScreen> with SingleTickerProviderStat
             const SizedBox(height: 14),
             _RadarTogglesCard(controller: c),
             const SizedBox(height: 14),
-            _RadarPeerCard(peer: selected, onPing: _pingPeer, onClear: () => setState(() => _selectedPeerId = null)),
+            _RadarPeerCard(
+              controller: c,
+              peer: selected,
+              onPing: _pingPeer,
+              onMessage: (UserProfile profile) => c.openDirectWithProfile(profile),
+              onClear: () => setState(() => _selectedPeerId = null),
+            ),
           ],
         );
         return SingleChildScrollView(
@@ -141,7 +273,7 @@ class _RadarScreenState extends State<RadarScreen> with SingleTickerProviderStat
                               peers: peers,
                               sweep: _sweep,
                               selectedId: _selectedPeerId,
-                              onSelect: (String id) => setState(() => _selectedPeerId = id),
+                              onSelect: (String id) => _handleSelect(context, id),
                             ),
                           ),
                         ),
@@ -157,7 +289,7 @@ class _RadarScreenState extends State<RadarScreen> with SingleTickerProviderStat
                         peers: peers,
                         sweep: _sweep,
                         selectedId: _selectedPeerId,
-                        onSelect: (String id) => setState(() => _selectedPeerId = id),
+                        onSelect: (String id) => _handleSelect(context, id),
                       ),
                     ),
                     const SizedBox(height: 14),
@@ -210,7 +342,7 @@ class _RadarHeader extends StatelessWidget {
                 ),
                 const SizedBox(width: 10),
                 PimpoBadge(
-                  label: '${controller.activeNodeCount} PEERS • ${controller.rangeLabel}',
+                  label: '${controller.activeNodeCount} LIVE • ${controller.rangeLabel}',
                   color: PimpoColors.teal,
                   icon: Icons.sensors_rounded,
                   fontSize: 9.5,
@@ -219,7 +351,7 @@ class _RadarHeader extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             Text(
-              'Passive mesh telemetry — see every radio, relay depth and store-and-forward queue.',
+              'Live nearby people, pulses and open swaps — plus optional offline mesh radios.',
               style: context.pStyle(size: 12.5, color: PimpoColors.darkMuted),
             ),
             const SizedBox(height: 10),
@@ -227,8 +359,8 @@ class _RadarHeader extends StatelessWidget {
           ],
         ),
         GradientButton(
-          label: pinging ? 'Pinging…' : 'Ping Mesh',
-          icon: Icons.wifi_tethering_rounded,
+          label: pinging ? 'Refreshing…' : (controller.offlineMeshMode ? 'Ping Mesh' : 'Refresh Live'),
+          icon: controller.offlineMeshMode ? Icons.wifi_tethering_rounded : Icons.refresh_rounded,
           height: 44,
           onPressed: pinging ? null : onPing,
         ),
@@ -389,9 +521,13 @@ class _RadarCard extends StatelessWidget {
               runSpacing: 4,
               alignment: WrapAlignment.center,
               children: <Widget>[
-                _LegendDot(color: PimpoColors.teal, label: 'BLE'),
-                _LegendDot(color: PimpoColors.sky, label: 'Wi-Fi Direct'),
-                _LegendDot(color: PimpoColors.mint, label: 'LAN UDP'),
+                _LegendDot(color: PimpoColors.sky, label: 'Live people'),
+                _LegendDot(color: PimpoColors.coral, label: 'Live Pulse'),
+                _LegendDot(color: PimpoColors.amber, label: 'Open Swap'),
+                if (controller.offlineMeshMode) ...<Widget>[
+                  _LegendDot(color: PimpoColors.teal, label: 'BLE'),
+                  _LegendDot(color: PimpoColors.mint, label: 'LAN UDP'),
+                ],
               ],
             ),
           ),
@@ -635,7 +771,7 @@ class _RadarTelemetryCard extends StatelessWidget {
               const SizedBox(width: 9),
               Expanded(
                 child: Text(
-                  'Mesh telemetry',
+                  'Live telemetry',
                   style: context.pStyle(size: 13.5, weight: FontWeight.w800, color: Colors.white),
                 ),
               ),
@@ -655,16 +791,16 @@ class _RadarTelemetryCard extends StatelessWidget {
                     child: _TelemetryTile(
                       label: 'ACTIVE NODES',
                       value: '${controller.activeNodeCount}',
-                      hint: 'incl. ${controller.engine.peers.length} live radio',
+                      hint: '${controller.engine.peers.length} radio • ${controller.nearbyActiveUsers.length} people',
                       color: PimpoColors.teal,
                     ),
                   ),
                   SizedBox(
                     width: tileWidth,
                     child: _TelemetryTile(
-                      label: 'MESH RANGE',
+                      label: 'LIVE RANGE',
                       value: controller.rangeLabel,
-                      hint: 'furthest peer',
+                      hint: 'furthest nearby',
                       color: PimpoColors.warmCoral,
                     ),
                   ),
@@ -855,25 +991,34 @@ class _RadarTogglesCard extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           _RadarToggleRow(
+            icon: Icons.wifi_tethering_rounded,
+            title: 'Offline Mesh',
+            subtitle: controller.offlineMeshMode
+                ? 'BLE, Wi-Fi Direct and LAN radios active'
+                : 'Dormant — app is online-first over Supabase',
+            value: controller.offlineMeshMode,
+            onChanged: controller.setOfflineMeshMode,
+          ),
+          _RadarToggleRow(
             icon: Icons.sync_alt_rounded,
             title: 'Relay Mode',
             subtitle: 'Forward neighbours’ packets automatically',
-            value: controller.relayMode,
-            onChanged: (bool v) => controller.relayMode = v,
+            value: controller.offlineMeshMode && controller.relayMode,
+            onChanged: controller.offlineMeshMode ? (bool v) => controller.relayMode = v : (bool _) {},
           ),
           _RadarToggleRow(
             icon: Icons.bluetooth_rounded,
             title: 'BLE / Nearby',
             subtitle: 'Bluetooth LE + Wi-Fi Direct discovery',
-            value: controller.bleEnabled,
-            onChanged: (bool v) => controller.bleEnabled = v,
+            value: controller.offlineMeshMode && controller.bleEnabled,
+            onChanged: controller.offlineMeshMode ? (bool v) => controller.bleEnabled = v : (bool _) {},
           ),
           _RadarToggleRow(
             icon: Icons.wifi_rounded,
             title: 'Wi-Fi + LAN',
             subtitle: 'Phone Wi-Fi + LAN UDP 45454 / TCP 45455 relay',
-            value: controller.wifiEnabled,
-            onChanged: (bool v) => controller.wifiEnabled = v,
+            value: controller.offlineMeshMode && controller.wifiEnabled,
+            onChanged: controller.offlineMeshMode ? (bool v) => controller.wifiEnabled = v : (bool _) {},
             last: true,
           ),
         ],
@@ -942,10 +1087,18 @@ class _RadarToggleRow extends StatelessWidget {
 }
 
 class _RadarPeerCard extends StatelessWidget {
-  const _RadarPeerCard({required this.peer, required this.onPing, required this.onClear});
+  const _RadarPeerCard({
+    required this.controller,
+    required this.peer,
+    required this.onPing,
+    required this.onMessage,
+    required this.onClear,
+  });
 
+  final PimpoController controller;
   final MeshPeer? peer;
   final Future<void> Function(MeshPeer peer) onPing;
+  final void Function(UserProfile profile) onMessage;
   final VoidCallback onClear;
 
   @override
@@ -976,12 +1129,12 @@ class _RadarPeerCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    'Tap a node on the radar',
+                    'Tap a blip on the radar',
                     style: context.pStyle(size: 12.5, weight: FontWeight.w800, color: Colors.white),
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    'Inspect transport, signal, relay depth and send a targeted ping.',
+                    'Inspect nearby people, pulses and swaps — message them live or ping a radio peer.',
                     style: context.pStyle(size: 11, color: PimpoColors.darkMuted, height: 1.38),
                   ),
                 ],
@@ -993,6 +1146,17 @@ class _RadarPeerCard extends StatelessWidget {
     }
     final MeshPeer p = peer!;
     final Color color = _transportColor(p.transport);
+    final UserProfile? profile = controller.liveProfileForPeer(p);
+    final PulsePost? pulse = controller.pulseForRadarPeer(p);
+    final SwapListing? swap = controller.swapForRadarPeer(p);
+    final bool isLivePerson = profile != null;
+    final bool isPulse = pulse != null;
+    final bool isSwap = swap != null;
+    final bool isCloud = isLivePerson || isPulse || isSwap;
+    final String? handle = profile == null || profile.handle.isEmpty ? null : '@${profile.handle}';
+    final String subtitle = profile != null
+        ? '${handle ?? profile.displayName} • ${p.distanceKm.toStringAsFixed(1)} km away'
+        : '${p.location} • ${p.distanceKm.toStringAsFixed(1)} km';
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
@@ -1013,14 +1177,14 @@ class _RadarPeerCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      p.name,
+                      isLivePerson ? profile.displayName : p.name,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: context.pStyle(size: 14, weight: FontWeight.w800, color: Colors.white),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${p.location} • ${p.distanceKm.toStringAsFixed(1)} km',
+                      subtitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: context.pStyle(size: 11, color: PimpoColors.darkMuted),
@@ -1036,20 +1200,71 @@ class _RadarPeerCard extends StatelessWidget {
               ),
             ],
           ),
+          if (isLivePerson && profile.bio.trim().isNotEmpty) ...<Widget>[
+            const SizedBox(height: 10),
+            Text(
+              profile.bio.trim(),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: context.pStyle(size: 11.5, color: PimpoColors.darkMuted, height: 1.4),
+            ),
+          ],
+          if (isPulse) ...<Widget>[
+            const SizedBox(height: 10),
+            Text(
+              pulse.text,
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: context.pStyle(size: 11.5, color: Colors.white, height: 1.42),
+            ),
+          ],
+          if (isSwap) ...<Widget>[
+            const SizedBox(height: 10),
+            Text(
+              swap.description.isEmpty ? swap.lookingFor : swap.description,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: context.pStyle(size: 11.5, color: Colors.white, height: 1.42),
+            ),
+            if (swap.lookingFor.trim().isNotEmpty) ...<Widget>[
+              const SizedBox(height: 4),
+              Text(
+                'Looking for: ${swap.lookingFor}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.pStyle(size: 10.5, color: PimpoColors.darkMuted),
+              ),
+            ],
+          ],
           const SizedBox(height: 12),
           Wrap(
             spacing: 6,
             runSpacing: 6,
             children: <Widget>[
               PimpoBadge(label: shortTransportLabel(p.transport), color: color, fontSize: 9.5),
-              PimpoBadge(label: 'Signal ${p.signal}%', color: PimpoColors.sky, fontSize: 9.5),
-              PimpoBadge(label: 'Relay depth ${p.relayDepth}', color: PimpoColors.teal, fontSize: 9.5),
+              if (!isCloud) ...<Widget>[
+                PimpoBadge(label: 'Signal ${p.signal}%', color: PimpoColors.sky, fontSize: 9.5),
+                PimpoBadge(label: 'Relay depth ${p.relayDepth}', color: PimpoColors.teal, fontSize: 9.5),
+              ],
+              if (isPulse)
+                PimpoBadge(
+                  label: '${pulse.likes} likes • ${pulse.totalReactions} reactions',
+                  color: PimpoColors.coral,
+                  fontSize: 9.5,
+                ),
+              if (isSwap)
+                PimpoBadge(
+                  label: swap.category.label,
+                  color: PimpoColors.amber,
+                  fontSize: 9.5,
+                ),
               PimpoBadge(
-                label: p.demo ? 'Seed peer' : 'Radio live',
-                color: p.demo ? PimpoColors.amber : PimpoColors.mint,
+                label: p.demo ? 'Seed peer' : (isCloud ? 'Live sync' : 'Radio live'),
+                color: p.demo ? PimpoColors.amber : (isCloud ? PimpoColors.sky : PimpoColors.mint),
                 fontSize: 9.5,
               ),
-              if (!p.supportsVoice) PimpoBadge(label: 'No voice', color: PimpoColors.warmCoral, fontSize: 9.5),
+              if (!isCloud && !p.supportsVoice)
+                PimpoBadge(label: 'No voice', color: PimpoColors.warmCoral, fontSize: 9.5),
             ],
           ),
           const SizedBox(height: 11),
@@ -1059,20 +1274,31 @@ class _RadarPeerCard extends StatelessWidget {
               const SizedBox(width: 5),
               Expanded(
                 child: Text(
-                  'Seen ${pimpoAgo(p.lastSeen)} • ${p.relaying ? 'relaying packets' : 'not relaying'} • TTL 5 path',
+                  isCloud
+                      ? 'Seen ${pimpoAgo(p.lastSeen)} • synced live over Supabase'
+                      : 'Seen ${pimpoAgo(p.lastSeen)} • ${p.relaying ? 'relaying packets' : 'not relaying'} • TTL 5 path',
                   style: context.pStyle(size: 10.5, color: PimpoColors.darkMuted),
                 ),
               ),
             ],
           ),
           const SizedBox(height: 12),
-          GradientButton(
-            label: 'Ping ${p.name.split(' ').first}',
-            icon: Icons.sensors_rounded,
-            height: 42,
-            expand: true,
-            onPressed: () => onPing(p),
-          ),
+          if (isLivePerson)
+            GradientButton(
+              label: 'Message ${profile.displayName.split(' ').first}',
+              icon: Icons.chat_bubble_rounded,
+              height: 42,
+              expand: true,
+              onPressed: () => onMessage(profile),
+            )
+          else
+            GradientButton(
+              label: isCloud ? 'Ping ${p.name.split(' ').first}' : 'Ping ${p.name.split(' ').first}',
+              icon: Icons.sensors_rounded,
+              height: 42,
+              expand: true,
+              onPressed: () => onPing(p),
+            ),
         ],
       ),
     );

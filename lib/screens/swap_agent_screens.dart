@@ -1530,30 +1530,13 @@ class _AgentSidebar extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 13),
-              const _BriefItem(
-                icon: Icons.water_drop_rounded,
-                color: PimpoColors.sky,
-                title: 'Water',
-                detail: 'Tanker at Riverside Market until 6 PM. Spare jerrycans at Community Hall.',
-              ),
-              const _BriefItem(
-                icon: Icons.bolt_rounded,
-                color: PimpoColors.amber,
-                title: 'Power',
-                detail: 'Charging desk opens 4 PM with 12 sockets. Sector 2 & 3 supply restored.',
-              ),
-              const _BriefItem(
-                icon: Icons.directions_car_rounded,
-                color: PimpoColors.coral,
-                title: 'Rides',
-                detail: 'Seats to Sector 9 at 5:30 PM from the clock tower and 6:00 PM from Swap.',
-              ),
-              const _BriefItem(
-                icon: Icons.shield_rounded,
-                color: PimpoColors.mint,
-                title: 'Safety',
-                detail: 'All quiet on Market Lane. Night patrol walks Mill Road at 7 PM.',
-              ),
+              for (final BriefingLine line in controller.buildDailyBriefing())
+                _BriefItem(
+                  icon: _briefIcon(line.tone),
+                  color: _briefColor(line.tone),
+                  title: line.title,
+                  detail: line.detail,
+                ),
               const SizedBox(height: 4),
               Container(
                 width: double.infinity,
@@ -1564,11 +1547,15 @@ class _AgentSidebar extends StatelessWidget {
                 ),
                 child: Row(
                   children: <Widget>[
-                    const Icon(Icons.sensors_rounded, size: 15, color: PimpoColors.mint),
+                    Icon(
+                      controller.cloudSyncOnline ? Icons.cloud_done_rounded : Icons.cloud_off_rounded,
+                      size: 15,
+                      color: controller.cloudSyncOnline ? PimpoColors.mint : PimpoColors.amber,
+                    ),
                     const SizedBox(width: 7),
                     Expanded(
                       child: Text(
-                        '${controller.activeNodeCount} peers • ${controller.rangeLabel} range • ${controller.queuedDtnCount} DTN queued',
+                        '${controller.activeNodeCount} live nearby • ${controller.pulsePosts.length} pulses • ${controller.openSwaps.length} swaps • ${controller.cloudSyncOnline ? 'cloud connected' : 'offline queue'}',
                         style: context.pStyle(size: 10.5, weight: FontWeight.w700, color: context.pMuted),
                       ),
                     ),
@@ -1592,8 +1579,8 @@ class _AgentSidebar extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 11),
-              const _RuleLine(text: 'Runs fully on this device — zero cloud calls.'),
-              const _RuleLine(text: 'Reads local feed, swaps, Circles and mesh peers.'),
+              const _RuleLine(text: 'Runs on this device over your live Pulse, polls, swaps and nearby people.'),
+              const _RuleLine(text: 'Reads live Supabase sync plus optional offline mesh peers.'),
               const _RuleLine(text: 'Drafts stay pending until Tap to Approve & Send.'),
               const _RuleLine(text: 'SOS and relay switches are always in your hands.'),
               const SizedBox(height: 4),
@@ -1621,6 +1608,22 @@ class _AgentSidebar extends StatelessWidget {
     );
   }
 }
+
+IconData _briefIcon(int tone) => switch (tone) {
+      1 => Icons.poll_rounded,
+      2 => Icons.swap_horiz_rounded,
+      3 => Icons.people_alt_rounded,
+      4 => Icons.warning_amber_rounded,
+      _ => Icons.dynamic_feed_rounded,
+    };
+
+Color _briefColor(int tone) => switch (tone) {
+      1 => PimpoColors.sky,
+      2 => PimpoColors.amber,
+      3 => PimpoColors.mint,
+      4 => PimpoColors.coral,
+      _ => PimpoColors.teal,
+    };
 
 class _BriefItem extends StatelessWidget {
   const _BriefItem({required this.icon, required this.color, required this.title, required this.detail});

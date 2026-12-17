@@ -146,7 +146,7 @@ class _CirclesScreenState extends State<CirclesScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Rooms, direct chats and verified broadcasts — delivered store-and-forward.',
+                        'Live rooms, direct chats and verified broadcasts — synced online, queued if offline.',
                         style: context.pStyle(size: 12.5, color: context.pMuted),
                       ),
                     ],
@@ -257,6 +257,7 @@ class _ThreadList extends StatelessWidget {
       2 => 'Broadcast desks',
       _ => 'Neighbour rooms',
     };
+    final bool isRooms = controller.circleTab == 0;
     return Container(
       decoration: BoxDecoration(
         color: context.pCard,
@@ -277,13 +278,44 @@ class _ThreadList extends StatelessWidget {
                       Text(label, style: context.pStyle(size: 13, weight: FontWeight.w800)),
                       const SizedBox(height: 2),
                       Text(
-                        '${threads.length} active • DTN receipts on',
+                        '${threads.length} active • ${controller.cloudSyncOnline ? 'live sync on' : 'queued sync'}',
                         style: context.pStyle(size: 11, color: context.pMuted),
                       ),
                     ],
                   ),
                 ),
-                const Icon(Icons.lock_rounded, size: 15, color: PimpoColors.mint),
+                if (isRooms)
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: () => _openNewRoomSheet(context),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: PimpoColors.teal.withValues(alpha: context.pDark ? 0.2 : 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: PimpoColors.teal.withValues(alpha: 0.4)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            const Icon(Icons.add_rounded, size: 13, color: PimpoColors.mint),
+                            const SizedBox(width: 4),
+                            Text(
+                              'New Room',
+                              style: context.pStyle(
+                                size: 10.5,
+                                weight: FontWeight.w800,
+                                color: context.pAccent,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  const Icon(Icons.lock_rounded, size: 15, color: PimpoColors.mint),
               ],
             ),
           ),
@@ -294,7 +326,7 @@ class _ThreadList extends StatelessWidget {
                     padding: EdgeInsets.all(14),
                     child: PimpoEmptyState(
                       title: 'Nothing here yet',
-                      message: 'Messages from peers will appear as soon as they reach the mesh.',
+                      message: 'Start a room or message a neighbour — messages sync live.',
                       icon: Icons.forum_rounded,
                     ),
                   )
@@ -304,9 +336,13 @@ class _ThreadList extends StatelessWidget {
                     separatorBuilder: (_, __) => const SizedBox(height: 6),
                     itemBuilder: (BuildContext context, int index) {
                       final CircleThread thread = threads[index];
+                      final bool online = thread.kind == CircleKind.direct &&
+                          thread.peerId != null &&
+                          controller.isUserOnline(thread.peerId!);
                       return _ThreadTile(
                         thread: thread,
                         selected: thread.id == activeId,
+                        online: online,
                         onTap: () => onSelect(thread.id),
                       );
                     },
@@ -316,13 +352,156 @@ class _ThreadList extends StatelessWidget {
       ),
     );
   }
+
+  Future<void> _openNewRoomSheet(BuildContext context) async {
+    final _NewRoomDraft? draft = await showModalBottomSheet<_NewRoomDraft>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) => const _NewRoomSheet(),
+    );
+    if (draft == null || draft.name.trim().isEmpty) return;
+    final CircleThread? thread = await controller.createRoom(draft.name, topic: draft.topic);
+    if (thread == null || !context.mounted) return;
+    onSelect(thread.id);
+    showPimpoToast(context, 'Room “${thread.title}” created — live on Supabase.');
+  }
+}
+
+class _NewRoomDraft {
+  const _NewRoomDraft(this.name, this.topic);
+
+  final String name;
+  final String topic;
+}
+
+class _NewRoomSheet extends StatefulWidget {
+  const _NewRoomSheet();
+
+  @override
+  State<_NewRoomSheet> createState() => _NewRoomSheetState();
+}
+
+class _NewRoomSheetState extends State<_NewRoomSheet> {
+  final TextEditingController _name = TextEditingController();
+  final TextEditingController _topic = TextEditingController();
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _topic.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final String room = _name.text.trim();
+    if (room.isEmpty) {
+      showPimpoToast(context, 'Give the room a short name.', coral: true);
+      return;
+    }
+    Navigator.of(context).pop(_NewRoomDraft(room, _topic.text.trim()));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
+        child: PimpoCard(
+          radius: 24,
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Text('New Room', style: context.pStyle(size: 17, weight: FontWeight.w800)),
+                  const Spacer(),
+                  PimpoIconButton(
+                    icon: Icons.close_rounded,
+                    size: 30,
+                    onTap: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _name,
+                autofocus: true,
+                style: context.pStyle(size: 13.5),
+                decoration: InputDecoration(
+                  hintText: 'Room name (e.g. Terrace Garden)',
+                  hintStyle: context.pStyle(size: 13.5, color: context.pMuted),
+                  filled: true,
+                  fillColor: context.pField,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: context.pLine),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: context.pLine),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: PimpoColors.mint, width: 1.4),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _topic,
+                style: context.pStyle(size: 13.5),
+                decoration: InputDecoration(
+                  hintText: 'Topic (optional)',
+                  hintStyle: context.pStyle(size: 13.5, color: context.pMuted),
+                  filled: true,
+                  fillColor: context.pField,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: context.pLine),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(color: context.pLine),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(color: PimpoColors.mint, width: 1.4),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              GradientButton(
+                label: 'Create Room',
+                icon: Icons.add_comment_rounded,
+                height: 44,
+                expand: true,
+                onPressed: _submit,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _ThreadTile extends StatelessWidget {
-  const _ThreadTile({required this.thread, required this.selected, required this.onTap});
+  const _ThreadTile({
+    required this.thread,
+    required this.selected,
+    required this.onTap,
+    this.online = false,
+  });
 
   final CircleThread thread;
   final bool selected;
+  final bool online;
   final VoidCallback onTap;
 
   @override
@@ -378,6 +557,20 @@ class _ThreadTile extends StatelessWidget {
                       child: Icon(kindIcon, size: 12, color: accent),
                     ),
                   ),
+                  if (online)
+                    Positioned(
+                      right: -1,
+                      top: -1,
+                      child: Container(
+                        width: 11,
+                        height: 11,
+                        decoration: BoxDecoration(
+                          color: PimpoColors.mint,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: context.pCard, width: 2),
+                        ),
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(width: 10),

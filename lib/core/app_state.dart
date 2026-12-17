@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'crypto_bridge.dart';
@@ -20,6 +21,9 @@ class UserProfile {
     this.bio = '',
     this.publicKey = '',
     this.lastSeen,
+    this.lat,
+    this.lng,
+    this.area = '',
   });
 
   final String id;
@@ -28,6 +32,9 @@ class UserProfile {
   String bio;
   String publicKey;
   DateTime? lastSeen;
+  double? lat;
+  double? lng;
+  String area;
 }
 
 enum DeliveryState { queued, relayed }
@@ -41,6 +48,14 @@ class PulseStory {
     required this.text,
     required this.timeLabel,
     required this.accent,
+    this.authorId = '',
+    this.authorHandle = '',
+    this.imageUrl,
+    this.photoBase64,
+    this.views = 0,
+    this.expiresAt,
+    this.mood = '',
+    this.demo = false,
   });
 
   final String id;
@@ -50,6 +65,64 @@ class PulseStory {
   final String text;
   final String timeLabel;
   final int accent;
+  final String authorId;
+  final String authorHandle;
+  final String? imageUrl;
+  final String? photoBase64;
+  final int views;
+  final DateTime? expiresAt;
+  final String mood;
+  final bool demo;
+}
+
+class PulsePoll {
+  PulsePoll({
+    required this.options,
+    required this.votes,
+    this.myVoteIndex,
+  });
+
+  final List<String> options;
+  final List<int> votes;
+  int? myVoteIndex;
+
+  int get totalVotes => votes.fold<int>(0, (int sum, int v) => sum + v);
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'options': options,
+        'votes': votes,
+      };
+
+  static PulsePoll? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final List<String> options = <String>[];
+    final List<int> votes = <int>[];
+    final Object? rawOptions = raw['options'];
+    final Object? rawVotes = raw['votes'];
+    if (rawOptions is List) {
+      for (final Object? option in rawOptions) {
+        options.add(option?.toString() ?? '');
+      }
+    }
+    if (rawVotes is List) {
+      for (final Object? vote in rawVotes) {
+        votes.add(vote is num ? vote.toInt() : int.tryParse(vote?.toString() ?? '') ?? 0);
+      }
+    }
+    if (options.length < 2) return null;
+    while (votes.length < options.length) {
+      votes.add(0);
+    }
+    if (votes.length > options.length) votes.removeRange(options.length, votes.length);
+    return PulsePoll(options: options, votes: votes);
+  }
+}
+
+class BriefingLine {
+  const BriefingLine(this.title, this.detail, this.tone);
+  final String title;
+  final String detail;
+  final int tone;
 }
 
 class PulseComment {
@@ -83,7 +156,13 @@ class PulsePost {
     this.photoBase64,
     this.imageUrl,
     this.authorHandle = '',
-  }) : comments = comments ?? <PulseComment>[];
+    Map<String, int>? reactions,
+    Set<String>? myReactions,
+    this.poll,
+    this.myVoteIndex,
+  })  : comments = comments ?? <PulseComment>[],
+        reactions = reactions ?? <String, int>{},
+        myReactions = myReactions ?? <String>{};
 
   final String id;
   final String authorName;
@@ -105,6 +184,12 @@ class PulsePost {
   final List<PulseComment> comments;
   DeliveryState delivery;
   int hops;
+  final Map<String, int> reactions;
+  final Set<String> myReactions;
+  PulsePoll? poll;
+  int? myVoteIndex;
+
+  int get totalReactions => reactions.values.fold<int>(0, (int sum, int v) => sum + v);
 }
 
 class PulseDigest {
@@ -351,7 +436,10 @@ class PimpoController extends ChangeNotifier {
   static const String _kCircles = 'pimpo_circles_v1';
   static const String _kSwaps = 'pimpo_swaps_v1';
   static const String _kSos = 'pimpo_sos_v1';
+  static const String _kStories = 'pimpo_stories_v1';
   static const String _kShowDemo = 'pimpo_show_demo';
+  static const String _kOfflineMesh = 'pimpo_offline_mesh';
+  static const String _kLocation = 'pimpo_location_v1';
 
   final SharedPreferences prefs;
   late MeshIdentity identity;
@@ -361,6 +449,7 @@ class PimpoController extends ChangeNotifier {
   bool _disposed = false;
   Timer? _tickTimer;
   Timer? _agentTimer;
+  Timer? _healthTimer;
   final List<Timer> _sosTimers = <Timer>[];
   final Map<String, Timer> _deliveryTimers = <String, Timer>{};
   final Map<String, void Function(int hops, String transport)> _deliveryWaiters =
@@ -381,14 +470,19 @@ class PimpoController extends ChangeNotifier {
     'pulse-lora',
   };
   static const Set<String> _demoThreadIds = <String>{
-    'room-community',
     'room-relief',
     'room-market',
     'direct-meera',
     'direct-kabir',
     'direct-zoya',
-    'bc-alerts',
     'bc-civic',
+  };
+  static const Set<String> _demoStoryIds = <String>{
+    'story-water',
+    'story-road',
+    'story-hall',
+    'story-ride',
+    'story-lora',
   };
   static const Set<String> _demoSwapIds = <String>{
     'swap-drill',
@@ -403,6 +497,10 @@ class PimpoController extends ChangeNotifier {
   // Profile
   String handle = '';
   bool showDemo = false;
+  bool offlineMeshMode = false;
+  double? myLat;
+  double? myLng;
+  String myArea = '';
   bool _ollamaChecked = false;
   bool ollamaAvailable = false;
   String? _ollamaModel;
@@ -456,7 +554,7 @@ class PimpoController extends ChangeNotifier {
   String get handleLabel => handle.isEmpty ? '' : '@$handle';
   bool get hasCustomProfile => handle.isNotEmpty;
   bool get internetActive => engine.internetActive;
-  bool get offlineMeshActive => engine.meshActive;
+  bool get offlineMeshActive => offlineMeshMode && engine.meshActive;
   bool get cloudSyncOnline => SupabaseService.online;
   List<SosLogEntry> get visibleSosLogs =>
       showDemo ? List<SosLogEntry>.unmodifiable(sosLogs) : sosLogs.where((SosLogEntry e) => !e.demo).toList();
@@ -468,6 +566,8 @@ class PimpoController extends ChangeNotifier {
   Future<void> init() async {
     themeMode = prefs.getString('pimpo_theme_mode') == 'dark' ? ThemeMode.dark : ThemeMode.light;
     showDemo = prefs.getBool(_kShowDemo) ?? false;
+    offlineMeshMode = prefs.getBool(_kOfflineMesh) ?? false;
+    _loadStoredLocation();
     identity = await MeshIdentity.loadOrCreate(prefs);
     crypto = await LocalSoftwareCryptoBridge.loadOrCreate(prefs, preferredNodeId: identity.id);
     if (crypto.nodeId != identity.id) {
@@ -488,10 +588,10 @@ class PimpoController extends ChangeNotifier {
       onDelivered: _onPacketDelivered,
       onChanged: _onEngineChanged,
     );
-    _seedStories();
     _seedHuddles();
     _seedAgent();
     _seedDemoPeers();
+    _restoreStories();
     _restorePulse();
     _restoreCircles();
     _restoreSwaps();
@@ -499,35 +599,78 @@ class PimpoController extends ChangeNotifier {
       _seedSosLogs();
       _persistSos();
     }
+    _seedCoreRooms();
     _applyDemoContent();
     profiles[identity.id] = UserProfile(
       id: identity.id,
       handle: handle,
       displayName: identity.name,
       publicKey: crypto.publicKey,
+      lastSeen: DateTime.now(),
+      lat: myLat,
+      lng: myLng,
+      area: myArea,
     );
+    SupabaseService.onStatusChanged = (bool online) {
+      if (!_disposed) _notify();
+    };
     _tickTimer = Timer.periodic(const Duration(seconds: 1), _onTick);
+    _healthTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      unawaited(SupabaseService.pingHealth());
+    });
+    unawaited(SupabaseService.pingHealth());
     await _syncFromCloud();
     if (!_disposed && hasCustomProfile) {
       unawaited(_syncProfileToCloud());
     }
+    Timer(const Duration(milliseconds: 800), () {
+      if (!_disposed) unawaited(_requestLocationAndSync());
+    });
   }
 
   void _applyDemoContent() {
     pulsePosts.removeWhere((PulsePost p) => _demoPulseIds.contains(p.id));
     threads.removeWhere((CircleThread t) => _demoThreadIds.contains(t.id));
     swapListings.removeWhere((SwapListing l) => _demoSwapIds.contains(l.id));
+    stories.removeWhere((PulseStory s) => s.demo || _demoStoryIds.contains(s.id));
     if (showDemo) {
+      _seedStories();
       _seedPulse();
       _seedCircles();
       _seedSwaps();
     }
+    _seedCoreRooms();
     _activeThreadByTab.removeWhere((int _, String id) => threadById(id) == null);
     for (final int tab in <int>[0, 1, 2]) {
       if (_activeThreadByTab[tab] != null) continue;
       final List<CircleThread> list = threadsForTab(tab);
       if (list.isNotEmpty) _activeThreadByTab[tab] = list.first.id;
     }
+  }
+
+  void _seedCoreRooms() {
+    void ensure(String id, String title, String subtitle, CircleKind kind, int members) {
+      final CircleThread? existing = threadById(id);
+      if (existing != null) {
+        if (existing.messages.isEmpty && existing.subtitle.contains('Cloud sync')) {
+          existing.subtitle = subtitle;
+        }
+        return;
+      }
+      threads.add(
+        CircleThread(
+          id: id,
+          title: title,
+          subtitle: subtitle,
+          kind: kind,
+          members: members,
+        ),
+      );
+    }
+
+    ensure('room-community', 'Community Square', 'Local room • live', CircleKind.room, 1);
+    ensure('room-campus', 'Campus Circle', 'Campus room • live', CircleKind.room, 1);
+    ensure('bc-alerts', 'Riverside Alerts', 'Broadcast • live alerts', CircleKind.broadcast, 1);
   }
 
   // ---------------------------------------------------------------------------
@@ -557,6 +700,12 @@ class PimpoController extends ChangeNotifier {
     for (final Map<String, dynamic> row in data['sos_alerts'] ?? const <Map<String, dynamic>>[]) {
       if (_ingestCloudSos(row)) changed = true;
     }
+    for (final Map<String, dynamic> row in data['stories'] ?? const <Map<String, dynamic>>[]) {
+      if (_upsertCloudStory(row)) changed = true;
+    }
+    for (final Map<String, dynamic> row in data['rooms'] ?? const <Map<String, dynamic>>[]) {
+      if (_upsertCloudRoom(row)) changed = true;
+    }
     SupabaseService.subscribeRealtime(handler: _handleCloudRow);
     if (changed) {
       _persistAll();
@@ -580,6 +729,10 @@ class PimpoController extends ChangeNotifier {
         changed = _upsertCloudSwap(row);
       case 'sos_alerts':
         changed = _ingestCloudSos(row);
+      case 'stories':
+        changed = _upsertCloudStory(row);
+      case 'rooms':
+        changed = _upsertCloudRoom(row);
     }
     if (changed) {
       _persistAll();
@@ -603,6 +756,8 @@ class PimpoController extends ChangeNotifier {
     final String id = _str(row['id']).trim();
     if (id.isEmpty) return false;
     final String displayName = _str(row['display_name'], 'Neighbour').trim();
+    final double? lat = _doubleOrNull(row['lat']);
+    final double? lng = _doubleOrNull(row['lng']);
     final UserProfile profile = UserProfile(
       id: id,
       handle: _sanitizeHandle(_str(row['handle'])),
@@ -610,9 +765,19 @@ class PimpoController extends ChangeNotifier {
       bio: _str(row['bio']),
       publicKey: _str(row['public_key']),
       lastSeen: row['last_seen'] == null ? null : _cloudDate(row['last_seen']),
+      lat: lat,
+      lng: lng,
+      area: _str(row['area']).trim(),
     );
     profiles[id] = profile;
-    if (id == identity.id) return false;
+    if (id == identity.id) {
+      if (lat != null && lng != null) {
+        myLat = lat;
+        myLng = lng;
+      }
+      if (profile.area.isNotEmpty) myArea = profile.area;
+      return false;
+    }
     if (profile.handle.isEmpty && profile.displayName.isEmpty) return false;
     _ensureCloudDirectThread(profile);
     return true;
@@ -640,12 +805,25 @@ class PimpoController extends ChangeNotifier {
     _activeThreadByTab.putIfAbsent(1, () => created.id);
   }
 
+  Map<String, int> _parseReactions(Object? raw) {
+    final Map<String, int> result = <String, int>{};
+    if (raw is! Map) return result;
+    raw.forEach((Object? key, Object? value) {
+      final String emoji = key.toString();
+      final int count = value is num ? value.toInt() : int.tryParse(value?.toString() ?? '') ?? 0;
+      if (emoji.isNotEmpty && count > 0) result[emoji] = count;
+    });
+    return result;
+  }
+
   bool _upsertCloudPost(Map<String, dynamic> row) {
     final String id = _str(row['id']).trim();
     if (id.isEmpty) return false;
     final int likes = _intOrNull(row['likes_count']) ?? 0;
     final int relays = _intOrNull(row['relays_count']) ?? 0;
     final String imageUrl = _str(row['image_url']).trim();
+    final Map<String, int> reactions = _parseReactions(row['reactions']);
+    final PulsePoll? poll = PulsePoll.fromJson(row['poll']);
     final PulsePost? existing = postById(id);
     if (existing != null) {
       bool changed = false;
@@ -660,6 +838,37 @@ class PimpoController extends ChangeNotifier {
       if (imageUrl.isNotEmpty && existing.imageUrl != imageUrl) {
         existing.imageUrl = imageUrl;
         changed = true;
+      }
+      if (reactions.isNotEmpty) {
+        for (final MapEntry<String, int> entry in reactions.entries) {
+          final int local = existing.reactions[entry.key] ?? 0;
+          final int adjusted = local > entry.value && existing.myReactions.contains(entry.key)
+              ? local
+              : entry.value;
+          if (local != adjusted) {
+            existing.reactions[entry.key] = adjusted;
+            changed = true;
+          }
+        }
+        existing.reactions.removeWhere((String key, int value) => value <= 0);
+      }
+      if (poll != null) {
+        final List<int> nextVotes = poll.votes;
+        final List<String> nextOptions = poll.options;
+        final List<int> currentVotes = existing.poll?.votes ?? const <int>[];
+        final bool same = existing.poll != null &&
+            existing.poll!.options.length == nextOptions.length &&
+            existing.poll!.options.join('|') == nextOptions.join('|') &&
+            currentVotes.length == nextVotes.length &&
+            List<bool>.generate(currentVotes.length, (int i) => currentVotes[i] == nextVotes[i]).every((bool e) => e);
+        if (!same) {
+          existing.poll = PulsePoll(
+            options: nextOptions,
+            votes: nextVotes,
+            myVoteIndex: existing.myVoteIndex,
+          );
+          changed = true;
+        }
       }
       return changed;
     }
@@ -680,8 +889,111 @@ class PimpoController extends ChangeNotifier {
         delivery: DeliveryState.relayed,
         hops: 1,
         imageUrl: imageUrl.isEmpty ? null : imageUrl,
+        reactions: reactions,
+        poll: poll,
       ),
     );
+    return true;
+  }
+
+  bool _upsertCloudStory(Map<String, dynamic> row) {
+    final String id = _str(row['id']).trim();
+    if (id.isEmpty) return false;
+    final DateTime now = DateTime.now();
+    final DateTime? expiresAt = row['expires_at'] == null ? null : _cloudDate(row['expires_at']);
+    if (expiresAt != null && !expiresAt.isAfter(now)) {
+      final int before = stories.length;
+      stories.removeWhere((PulseStory s) => s.id == id);
+      return stories.length != before;
+    }
+    final String caption = _str(row['caption']).trim();
+    final String mood = _str(row['mood']).trim();
+    final String imageUrl = _str(row['image_url']).trim();
+    final String photoBase64 = _str(row['photo_base64']).trim();
+    final int views = _intOrNull(row['views_count']) ?? 0;
+    final String authorName = _str(row['author_name'], 'Neighbour');
+    final String authorHandle = _sanitizeHandle(_str(row['author_handle']));
+    final DateTime createdAt = row['created_at'] == null ? now : _cloudDate(row['created_at']);
+    final int index = stories.indexWhere((PulseStory s) => s.id == id);
+    if (index >= 0) {
+      final PulseStory old = stories[index];
+      if (old.views != views) {
+        stories[index] = PulseStory(
+          id: old.id,
+          name: old.name,
+          tag: old.tag,
+          title: old.title,
+          text: old.text,
+          timeLabel: old.timeLabel,
+          accent: old.accent,
+          authorId: old.authorId,
+          authorHandle: old.authorHandle,
+          imageUrl: old.imageUrl ?? (imageUrl.isEmpty ? null : imageUrl),
+          photoBase64: old.photoBase64 ?? (photoBase64.isEmpty ? null : photoBase64),
+          views: views,
+          expiresAt: old.expiresAt ?? expiresAt,
+          mood: old.mood,
+        );
+        return true;
+      }
+      return false;
+    }
+    final String title = caption.isEmpty
+        ? (imageUrl.isNotEmpty || photoBase64.isNotEmpty ? 'Photo story' : 'Story')
+        : (caption.length > 42 ? '${caption.substring(0, 42)}…' : caption);
+    stories.insert(
+      0,
+      PulseStory(
+        id: id,
+        name: authorName,
+        tag: mood.isNotEmpty ? mood : 'Live story',
+        title: title,
+        text: caption,
+        timeLabel: pimpoTimeAgo(createdAt),
+        accent: id.hashCode.abs() % 5,
+        authorId: _str(row['author_id']),
+        authorHandle: authorHandle,
+        imageUrl: imageUrl.isEmpty ? null : imageUrl,
+        photoBase64: photoBase64.isEmpty ? null : photoBase64,
+        views: views,
+        expiresAt: expiresAt ?? createdAt.add(const Duration(hours: 24)),
+        mood: mood,
+      ),
+    );
+    return true;
+  }
+
+  bool _upsertCloudRoom(Map<String, dynamic> row) {
+    final String id = _str(row['id']).trim();
+    if (id.isEmpty) return false;
+    final String name = _str(row['name'], 'Room').trim();
+    final String topic = _str(row['topic']).trim();
+    final String kindRaw = _str(row['kind'], 'room');
+    final CircleKind kind = kindRaw == 'broadcast' ? CircleKind.broadcast : CircleKind.room;
+    final int members = _intOrNull(row['members']) ?? 1;
+    final CircleThread? existing = threadById(id);
+    if (existing != null) {
+      bool changed = false;
+      final String subtitle = topic.isEmpty ? existing.subtitle : topic;
+      if (name.isNotEmpty && existing.title != name) {
+        existing.title = name;
+        changed = true;
+      }
+      if (subtitle.isNotEmpty && existing.subtitle != subtitle) {
+        existing.subtitle = subtitle;
+        changed = true;
+      }
+      return changed;
+    }
+    final CircleThread created = CircleThread(
+      id: id,
+      title: name.isEmpty ? _defaultRoomTitle(id, 'Room') : name,
+      subtitle: topic.isEmpty ? 'Live room • cloud' : topic,
+      kind: kind,
+      members: members,
+    );
+    threads.add(created);
+    _activeThreadByTab.putIfAbsent(kind == CircleKind.broadcast ? 2 : 0, () => created.id);
     return true;
   }
 
@@ -871,8 +1183,107 @@ class PimpoController extends ChangeNotifier {
       handle: handle,
       displayName: identity.name,
       publicKey: crypto.publicKey,
+      lat: myLat,
+      lng: myLng,
+      area: myArea,
     );
     if (!_disposed) _notify();
+  }
+
+  void _loadStoredLocation() {
+    final String? raw = prefs.getString(_kLocation);
+    if (raw == null) return;
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      myLat = _doubleOrNull(decoded['lat']);
+      myLng = _doubleOrNull(decoded['lng']);
+      myArea = _str(decoded['area']).trim();
+    } catch (_) {
+      // Ignore corrupt saved location.
+    }
+  }
+
+  Future<void> _saveStoredLocation() async {
+    try {
+      await prefs.setString(
+        _kLocation,
+        jsonEncode(<String, dynamic>{'lat': myLat, 'lng': myLng, 'area': myArea}),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _requestLocationAndSync() async {
+    if (_disposed || Platform.isLinux) return;
+    try {
+      final bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) return;
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) {
+        return;
+      }
+      final Position position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.low,
+          timeLimit: Duration(seconds: 8),
+        ),
+      );
+      if (_disposed) return;
+      final double lat = double.parse(position.latitude.toStringAsFixed(3));
+      final double lng = double.parse(position.longitude.toStringAsFixed(3));
+      myLat = lat;
+      myLng = lng;
+      if (myArea.isEmpty) myArea = 'Local area';
+      final UserProfile? own = profiles[identity.id];
+      profiles[identity.id] = UserProfile(
+        id: identity.id,
+        handle: handle,
+        displayName: identity.name,
+        bio: own?.bio ?? '',
+        publicKey: crypto.publicKey,
+        lastSeen: DateTime.now(),
+        lat: lat,
+        lng: lng,
+        area: myArea,
+      );
+      await _saveStoredLocation();
+      unawaited(SupabaseService.updateProfileLocation(identity.id, lat, lng, myArea));
+      if (hasCustomProfile) unawaited(_syncProfileToCloud());
+      if (!_disposed) _notify();
+    } catch (_) {
+      // Location is optional; ignore permission, timeout and platform errors.
+    }
+  }
+
+  Future<void> refresh() async {
+    await SupabaseService.pingHealth();
+    await _syncFromCloud();
+    if (!_disposed) _notify();
+  }
+
+  Future<bool> pingCloudHealth() async {
+    final bool online = await SupabaseService.pingHealth();
+    if (!_disposed) _notify();
+    return online;
+  }
+
+  void setOfflineMeshMode(bool value) {
+    if (offlineMeshMode == value) return;
+    offlineMeshMode = value;
+    unawaited(prefs.setBool(_kOfflineMesh, value));
+    if (value) {
+      bleEnabled = true;
+      wifiEnabled = true;
+      startMesh();
+    } else {
+      bleEnabled = false;
+      wifiEnabled = false;
+      relayMode = false;
+    }
+    _notify();
   }
 
   String _directRoomId(String a, String b) {
@@ -945,6 +1356,10 @@ class PimpoController extends ChangeNotifier {
       handle: cleanHandle,
       displayName: finalName,
       publicKey: crypto.publicKey,
+      lastSeen: DateTime.now(),
+      lat: myLat,
+      lng: myLng,
+      area: myArea,
     );
     unawaited(_syncProfileToCloud());
     final MeshPacket profilePacket = MeshPacket.create(
@@ -993,6 +1408,10 @@ class PimpoController extends ChangeNotifier {
           'photoBase64': p.photoBase64,
           'imageUrl': p.imageUrl,
           'authorHandle': p.authorHandle,
+          'reactions': p.reactions,
+          'myReactions': p.myReactions.toList(),
+          'poll': p.poll?.toJson(),
+          'myVoteIndex': p.myVoteIndex,
           'comments': p.comments
               .map((PulseComment c) => <String, dynamic>{
                     'id': c.id,
@@ -1036,6 +1455,14 @@ class PimpoController extends ChangeNotifier {
           }
         }
         final String? photo = _str(map['photoBase64']).isEmpty ? null : _str(map['photoBase64']);
+        final Map<String, int> reactions = _parseReactions(map['reactions']);
+        final Set<String> myReactions = <String>{};
+        final Object? rawMyReactions = map['myReactions'];
+        if (rawMyReactions is List) {
+          for (final Object? emoji in rawMyReactions) {
+            if (emoji != null) myReactions.add(emoji.toString());
+          }
+        }
         pulsePosts.add(
           PulsePost(
             id: _str(map['id'], newMeshId('pulse')),
@@ -1058,6 +1485,76 @@ class PimpoController extends ChangeNotifier {
             photoBase64: photo,
             imageUrl: _str(map['imageUrl']).isEmpty ? null : _str(map['imageUrl']),
             authorHandle: _str(map['authorHandle']),
+            reactions: reactions,
+            myReactions: myReactions,
+            poll: PulsePoll.fromJson(map['poll']),
+            myVoteIndex: _intOrNull(map['myVoteIndex']),
+          ),
+        );
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _persistStories() {
+    try {
+      final List<Map<String, dynamic>> data = stories
+          .where((PulseStory s) => !s.demo)
+          .map((PulseStory s) => <String, dynamic>{
+                'id': s.id,
+                'name': s.name,
+                'tag': s.tag,
+                'title': s.title,
+                'text': s.text,
+                'timeLabel': s.timeLabel,
+                'accent': s.accent,
+                'authorId': s.authorId,
+                'authorHandle': s.authorHandle,
+                'imageUrl': s.imageUrl,
+                'photoBase64': s.photoBase64,
+                'views': s.views,
+                'expiresAt': s.expiresAt?.millisecondsSinceEpoch,
+                'mood': s.mood,
+              })
+          .toList();
+      unawaited(prefs.setString(_kStories, jsonEncode(data)));
+    } catch (_) {
+      // Best-effort persistence.
+    }
+  }
+
+  bool _restoreStories() {
+    final String? raw = prefs.getString(_kStories);
+    if (raw == null) return false;
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! List) return false;
+      final DateTime now = DateTime.now();
+      for (final Object? entry in decoded) {
+        if (entry is! Map) continue;
+        final Map<String, dynamic> map = Map<String, dynamic>.from(entry);
+        final int? expiresMs = _intOrNull(map['expiresAt']);
+        if (expiresMs != null && !DateTime.fromMillisecondsSinceEpoch(expiresMs).isAfter(now)) continue;
+        final String id = _str(map['id']);
+        if (id.isEmpty || stories.any((PulseStory s) => s.id == id)) continue;
+        stories.add(
+          PulseStory(
+            id: id,
+            name: _str(map['name'], 'Neighbour'),
+            tag: _str(map['tag'], 'Live story'),
+            title: _str(map['title'], 'Story'),
+            text: _str(map['text']),
+            timeLabel: _str(map['timeLabel'], 'now'),
+            accent: _intOrNull(map['accent']) ?? 0,
+            authorId: _str(map['authorId']),
+            authorHandle: _str(map['authorHandle']),
+            imageUrl: _str(map['imageUrl']).isEmpty ? null : _str(map['imageUrl']),
+            photoBase64: _str(map['photoBase64']).isEmpty ? null : _str(map['photoBase64']),
+            views: _intOrNull(map['views']) ?? 0,
+            expiresAt: expiresMs == null ? null : DateTime.fromMillisecondsSinceEpoch(expiresMs),
+            mood: _str(map['mood']),
           ),
         );
       }
@@ -1338,6 +1835,7 @@ class PimpoController extends ChangeNotifier {
   }
 
   void _persistAll() {
+    _persistStories();
     _persistPulse();
     _persistCircles();
     _persistSwaps();
@@ -1345,6 +1843,7 @@ class PimpoController extends ChangeNotifier {
   }
 
   void startMesh() {
+    if (!offlineMeshMode) return;
     if (_engineStarted || _disposed) return;
     _engineStarted = true;
     unawaited(engine.start());
@@ -1353,7 +1852,9 @@ class PimpoController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    SupabaseService.onStatusChanged = null;
     _tickTimer?.cancel();
+    _healthTimer?.cancel();
     _agentTimer?.cancel();
     for (final Timer timer in _sosTimers) {
       timer.cancel();
@@ -1373,6 +1874,13 @@ class PimpoController extends ChangeNotifier {
     bool needsRebuild = hasActiveSos;
     final DateTime current = DateTime.now();
     bool circlesChanged = false;
+    bool storiesChanged = false;
+    final int storiesBefore = stories.length;
+    stories.removeWhere((PulseStory s) => s.expiresAt != null && !s.expiresAt!.isAfter(current));
+    if (stories.length != storiesBefore) {
+      needsRebuild = true;
+      storiesChanged = true;
+    }
     for (final CircleThread thread in threads) {
       final int before = thread.messages.length;
       thread.messages.removeWhere((CircleMessage m) => m.expiresAt != null && !m.expiresAt!.isAfter(current));
@@ -1383,6 +1891,7 @@ class PimpoController extends ChangeNotifier {
       if (thread.messages.any((CircleMessage m) => m.expiresAt != null)) needsRebuild = true;
     }
     if (circlesChanged) _persistCircles();
+    if (storiesChanged) _persistStories();
     if (needsRebuild) _notify();
   }
 
@@ -1796,7 +2305,7 @@ class PimpoController extends ChangeNotifier {
           ),
         ],
       ),
-    ]);
+    ].where((CircleThread t) => threadById(t.id) == null));
     _activeThreadByTab[0] = 'room-community';
     _activeThreadByTab[1] = 'direct-meera';
     _activeThreadByTab[2] = 'bc-alerts';
@@ -2156,15 +2665,23 @@ class PimpoController extends ChangeNotifier {
     int ttl = 5,
     String? photoBase64,
     String? imageUrl,
+    List<String>? pollOptions,
   }) async {
     final String text = rawText.trim();
     final String? photo = (photoBase64 == null || photoBase64.trim().isEmpty) ? null : photoBase64.trim();
     final String? remoteImage = (imageUrl == null || imageUrl.trim().isEmpty) ? null : imageUrl.trim();
-    if (text.isEmpty && voiceSeconds == null && photo == null && remoteImage == null) return;
+    final List<String> cleanPoll = (pollOptions ?? const <String>[])
+        .map((String o) => o.trim())
+        .where((String o) => o.isNotEmpty)
+        .toList();
+    final bool hasPoll = cleanPoll.length >= 2;
+    if (text.isEmpty && voiceSeconds == null && photo == null && remoteImage == null && !hasPoll) return;
     final String body = text.isEmpty
-        ? ((photo != null || remoteImage != null)
-            ? 'Photo update from ${identity.name}'
-            : 'Voice update from ${identity.name}')
+        ? (hasPoll
+            ? 'Poll • ${cleanPoll.first}'
+            : ((photo != null || remoteImage != null)
+                ? 'Photo update from ${identity.name}'
+                : 'Voice update from ${identity.name}'))
         : text;
     final DateTime now = DateTime.now();
     final String loc = location.trim().isEmpty ? 'Nearby' : location.trim();
@@ -2183,8 +2700,15 @@ class PimpoController extends ChangeNotifier {
         'humanPosted': true,
         if (photo != null) 'photoBase64': photo,
         if (remoteImage != null) 'imageUrl': remoteImage,
+        if (hasPoll) 'poll': <String, dynamic>{
+          'options': cleanPoll,
+          'votes': List<int>.filled(cleanPoll.length, 0),
+        },
       },
     );
+    final PulsePoll? poll = hasPoll
+        ? PulsePoll(options: cleanPoll, votes: List<int>.filled(cleanPoll.length, 0))
+        : null;
     final PulsePost post = PulsePost(
       id: 'pulse-${packet.id}',
       authorName: identity.name,
@@ -2201,6 +2725,7 @@ class PimpoController extends ChangeNotifier {
       photoBase64: photo,
       imageUrl: remoteImage,
       authorHandle: handle,
+      poll: poll,
     );
     pulsePosts.insert(0, post);
     _persistPulse();
@@ -2216,6 +2741,8 @@ class PimpoController extends ChangeNotifier {
         location: loc,
         likesCount: post.likes,
         relaysCount: post.relays,
+        reactions: post.reactions.isEmpty ? null : Map<String, dynamic>.from(post.reactions),
+        poll: poll?.toJson(),
         createdAt: now,
       ),
     );
@@ -2348,17 +2875,268 @@ class PimpoController extends ChangeNotifier {
     unawaited(engine.sendPacket(packet));
   }
 
+  static const List<String> quickReactions = <String>['🔥', '❤️', '🙌', '⚡'];
+
+  void toggleReaction(String postId, String emoji) {
+    final PulsePost? post = postById(postId);
+    if (post == null) return;
+    final bool active = post.myReactions.contains(emoji);
+    if (active) {
+      post.myReactions.remove(emoji);
+      final int next = (post.reactions[emoji] ?? 1) - 1;
+      if (next <= 0) {
+        post.reactions.remove(emoji);
+      } else {
+        post.reactions[emoji] = next;
+      }
+    } else {
+      post.myReactions.add(emoji);
+      post.reactions[emoji] = (post.reactions[emoji] ?? 0) + 1;
+    }
+    _persistPulse();
+    _notify();
+    unawaited(
+      SupabaseService.updatePostReactions(post.id, Map<String, dynamic>.from(post.reactions)),
+    );
+  }
+
+  void votePoll(String postId, int index) {
+    final PulsePost? post = postById(postId);
+    final PulsePoll? poll = post?.poll;
+    if (post == null || poll == null) return;
+    if (index < 0 || index >= poll.options.length) return;
+    final int? previous = post.myVoteIndex;
+    if (previous == index) return;
+    if (previous != null && previous >= 0 && previous < poll.votes.length && poll.votes[previous] > 0) {
+      poll.votes[previous] -= 1;
+    }
+    poll.votes[index] += 1;
+    poll.myVoteIndex = index;
+    post.myVoteIndex = index;
+    _persistPulse();
+    _notify();
+    unawaited(SupabaseService.updatePostPoll(post.id, poll.toJson()));
+  }
+
+  Future<void> createStory({
+    required String rawCaption,
+    String mood = '',
+    String? imageUrl,
+    String? photoBase64,
+  }) async {
+    final String caption = rawCaption.trim();
+    final String? remote = (imageUrl == null || imageUrl.trim().isEmpty) ? null : imageUrl.trim();
+    final String? inline = (photoBase64 == null || photoBase64.trim().isEmpty) ? null : photoBase64.trim();
+    if (caption.isEmpty && remote == null && inline == null) return;
+    final DateTime now = DateTime.now();
+    final String id = newMeshId('story');
+    final String cleanMood = mood.trim();
+    final String title = caption.isEmpty
+        ? 'Photo story'
+        : (caption.length > 42 ? '${caption.substring(0, 42)}…' : caption);
+    final PulseStory story = PulseStory(
+      id: id,
+      name: identity.name,
+      tag: cleanMood.isEmpty ? 'Live story' : cleanMood,
+      title: title,
+      text: caption,
+      timeLabel: 'just now',
+      accent: id.hashCode.abs() % 5,
+      authorId: identity.id,
+      authorHandle: handle,
+      imageUrl: remote,
+      photoBase64: inline,
+      views: 0,
+      expiresAt: now.add(const Duration(hours: 24)),
+      mood: cleanMood,
+    );
+    stories.insert(0, story);
+    _persistStories();
+    _notify();
+    unawaited(
+      SupabaseService.insertStory(
+        id: id,
+        authorId: identity.id,
+        authorName: identity.name,
+        authorHandle: handle,
+        caption: caption,
+        mood: cleanMood,
+        imageUrl: remote,
+        photoBase64: inline,
+        viewsCount: 0,
+        createdAt: now,
+        expiresAt: story.expiresAt,
+      ),
+    );
+  }
+
+  void viewStory(String storyId) {
+    final int index = stories.indexWhere((PulseStory s) => s.id == storyId);
+    if (index < 0) return;
+    final PulseStory old = stories[index];
+    if (old.authorId == identity.id) return;
+    stories[index] = PulseStory(
+      id: old.id,
+      name: old.name,
+      tag: old.tag,
+      title: old.title,
+      text: old.text,
+      timeLabel: old.timeLabel,
+      accent: old.accent,
+      authorId: old.authorId,
+      authorHandle: old.authorHandle,
+      imageUrl: old.imageUrl,
+      photoBase64: old.photoBase64,
+      views: old.views + 1,
+      expiresAt: old.expiresAt,
+      mood: old.mood,
+      demo: old.demo,
+    );
+    _persistStories();
+    _notify();
+    if (!old.demo) unawaited(SupabaseService.incrementStoryViews(old.id));
+  }
+
+  bool isNearbyPost(PulsePost post) {
+    if (post.authorId == identity.id) return true;
+    final UserProfile? profile = profiles[post.authorId];
+    if (myLat != null && myLng != null && profile != null) {
+      final double? d = _profileDistanceKm(profile);
+      if (d != null) return d <= 5.0;
+    }
+    if (profile != null &&
+        profile.lastSeen != null &&
+        DateTime.now().difference(profile.lastSeen!) <= const Duration(hours: 24)) {
+      return true;
+    }
+    if (myArea.isNotEmpty && post.location.toLowerCase().contains(myArea.toLowerCase())) return true;
+    return post.location.toLowerCase().contains('nearby');
+  }
+
+  PulsePost? get topReactedPost {
+    if (pulsePosts.isEmpty) return null;
+    final List<PulsePost> sorted = List<PulsePost>.of(pulsePosts)
+      ..sort((PulsePost a, PulsePost b) {
+        final int scoreA = a.likes + a.totalReactions * 3 + a.comments.length;
+        final int scoreB = b.likes + b.totalReactions * 3 + b.comments.length;
+        return scoreB.compareTo(scoreA);
+      });
+    return sorted.first;
+  }
+
+  List<PulsePost> get activePollPosts {
+    final List<PulsePost> polls = pulsePosts.where((PulsePost p) => p.poll != null).toList()
+      ..sort((PulsePost a, PulsePost b) => b.poll!.totalVotes.compareTo(a.poll!.totalVotes));
+    return polls;
+  }
+
+  List<UserProfile> get nearbyActiveUsers {
+    final DateTime now = DateTime.now();
+    final List<UserProfile> list = profiles.values
+        .where((UserProfile p) =>
+            p.id != identity.id &&
+            p.lastSeen != null &&
+            now.difference(p.lastSeen!) <= const Duration(hours: 24))
+        .toList();
+    if (myLat != null && myLng != null) {
+      list.sort((UserProfile a, UserProfile b) {
+        final double da = _profileDistanceKm(a) ?? double.infinity;
+        final double db = _profileDistanceKm(b) ?? double.infinity;
+        return da.compareTo(db);
+      });
+    } else {
+      list.sort((UserProfile a, UserProfile b) => b.lastSeen!.compareTo(a.lastSeen!));
+    }
+    return list;
+  }
+
+  List<SosLogEntry> get activeAlertLogs {
+    final DateTime now = DateTime.now();
+    return sosLogs
+        .where((SosLogEntry e) =>
+            !e.demo &&
+            now.difference(e.time) <= const Duration(hours: 24) &&
+            !e.message.toLowerCase().contains('stood down'))
+        .toList();
+  }
+
+  List<SwapListing> get openSwaps {
+    final DateTime now = DateTime.now();
+    return swapListings
+        .where((SwapListing l) =>
+            !l.requestedByMe &&
+            now.difference(l.createdAt) <= const Duration(days: 7))
+        .toList();
+  }
+
+  double? _profileDistanceKm(UserProfile profile) {
+    if (myLat == null || myLng == null || profile.lat == null || profile.lng == null) return null;
+    return haversineKm(myLat!, myLng!, profile.lat!, profile.lng!);
+  }
+
+  double _fallbackDistanceKm(String seed, {double min = 0.4, double max = 2.4}) {
+    final int hash = seed.codeUnits.fold<int>(0, (int a, int b) => (a * 31 + b) & 0x7fffffff);
+    return min + (hash % 1000) / 1000 * (max - min);
+  }
+
+  double _seedAngle(String seed) {
+    final int hash = seed.codeUnits.fold<int>(7, (int a, int b) => (a * 33 + b) & 0x7fffffff);
+    return (hash % 360) * math.pi / 180;
+  }
+
   PulseDigest buildPulseDigest() {
     final int voices = pulsePosts.where((PulsePost p) => p.voiceSeconds != null).length;
     final int comments = pulsePosts.fold<int>(0, (int sum, PulsePost p) => sum + p.comments.length);
-    final PulsePost? lead = pulsePosts.isEmpty ? null : pulsePosts.first;
+    final PulsePost? lead = topReactedPost;
+    final int polls = activePollPosts.length;
+    final int swaps = openSwaps.length;
+    final int activeUsers = nearbyActiveUsers.length;
+    final int alerts = activeAlertLogs.length;
     final String title = lead == null
-        ? 'Quiet on the mesh right now'
-        : '${pulsePosts.length} updates • ${comments + voices} neighbour replies';
+        ? 'Quiet on the live feed right now'
+        : '${pulsePosts.length} pulses • ${comments + voices} replies • $activeUsers nearby';
     final String detail = lead == null
-        ? 'Post an update or voice note — it will be relayed store-and-forward to peers in range.'
-        : 'Top right now from ${lead.authorName}: ${lead.text}';
+        ? 'Post an update, photo, poll or story — it syncs live to neighbours.'
+        : 'Top: ${lead.authorName} — ${lead.text} • $polls poll${polls == 1 ? '' : 's'} • $swaps open swap${swaps == 1 ? '' : 's'} • $alerts alert${alerts == 1 ? '' : 's'}';
     return PulseDigest(title, detail, lead == null ? 0 : (lead.voiceSeconds != null ? 1 : 0));
+  }
+
+  List<BriefingLine> buildDailyBriefing() {
+    final PulsePost? top = topReactedPost;
+    final String topDetail = top == null
+        ? 'Quiet on Pulse — share the first live update.'
+        : '${top.authorName}: ${top.text} (${top.likes} likes • ${top.totalReactions} reactions)';
+    final List<PulsePost> polls = activePollPosts;
+    String pollDetail = 'No live polls yet — add one from the Pulse composer.';
+    if (polls.isNotEmpty) {
+      final PulsePoll poll = polls.first.poll!;
+      int leadIndex = 0;
+      for (int i = 1; i < poll.votes.length; i++) {
+        if (poll.votes[i] > poll.votes[leadIndex]) leadIndex = i;
+      }
+      pollDetail =
+          '${polls.first.authorName}: ${poll.options[leadIndex]} leading with ${poll.votes[leadIndex]}/${poll.totalVotes} votes'
+          '${polls.length > 1 ? ' • ${polls.length - 1} more poll${polls.length == 2 ? '' : 's'}' : ''}';
+    }
+    final List<SwapListing> swaps = openSwaps;
+    final String swapDetail = swaps.isEmpty
+        ? 'No open swaps right now — post one in Swap.'
+        : '${swaps.length} open • ${swaps.first.title} by ${swaps.first.ownerName} (${swaps.first.distanceKm.toStringAsFixed(1)} km)';
+    final List<UserProfile> users = nearbyActiveUsers;
+    final String nearbyDetail = users.isEmpty
+        ? 'No neighbours active in the last 24h — check back soon.'
+        : '${users.length} active nearby • ${users.take(3).map((UserProfile u) => u.handle.isEmpty ? u.displayName : '@${u.handle}').join(', ')}';
+    final List<SosLogEntry> alerts = activeAlertLogs;
+    final String alertDetail = alerts.isEmpty
+        ? 'No active local alerts in the last 24h.'
+        : '${alerts.length} active • ${alerts.first.sender}: ${alerts.first.message}';
+    return <BriefingLine>[
+      BriefingLine('Top Pulse', topDetail, 0),
+      BriefingLine('Live Polls', pollDetail, 1),
+      BriefingLine('Open Swaps', swapDetail, 2),
+      BriefingLine('Active Nearby', nearbyDetail, 3),
+      BriefingLine('Local Alerts', alertDetail, 0),
+    ];
   }
 
   // ---------------------------------------------------------------------------
@@ -2457,6 +3235,60 @@ class PimpoController extends ChangeNotifier {
     _activeThreadByTab[tab] = id;
     thread.unread = 0;
     _notify();
+  }
+
+  Future<CircleThread?> createRoom(String rawName, {String topic = ''}) async {
+    final String name = rawName.trim();
+    if (name.isEmpty) return null;
+    String slug = name
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9]+'), '-')
+        .replaceAll(RegExp(r'^-+|-+$'), '');
+    if (slug.length > 24) slug = slug.substring(0, 24);
+    if (slug.isEmpty) slug = 'custom';
+    final DateTime now = DateTime.now();
+    final String id = 'room-$slug-${now.millisecondsSinceEpoch.toRadixString(36)}';
+    final String cleanTopic = topic.trim();
+    final CircleThread thread = CircleThread(
+      id: id,
+      title: name,
+      subtitle: cleanTopic.isEmpty ? 'User-created room • live' : cleanTopic,
+      kind: CircleKind.room,
+      members: 1,
+    );
+    threads.add(thread);
+    selectCircleThread(id);
+    _persistCircles();
+    _notify();
+    unawaited(
+      SupabaseService.upsertRoom(
+        id: id,
+        name: name,
+        topic: cleanTopic,
+        createdBy: identity.id,
+        kind: 'room',
+        members: 1,
+        createdAt: now,
+      ),
+    );
+    return thread;
+  }
+
+  CircleThread openDirectWithProfile(UserProfile profile) {
+    profiles[profile.id] = profile;
+    _ensureCloudDirectThread(profile);
+    CircleThread? thread;
+    for (final CircleThread t in threads) {
+      if (t.kind == CircleKind.direct && t.peerId == profile.id) {
+        thread = t;
+        break;
+      }
+    }
+    thread ??= _ensureDirectThread(profile.id, profile.displayName, 'Cloud', 0.0);
+    selectCircleThread(thread.id);
+    tabIndex = 1;
+    _notify();
+    return thread;
   }
 
   CircleMessage? circleMessageById(String id) {
@@ -3254,45 +4086,104 @@ class PimpoController extends ChangeNotifier {
 
   String _localAgentAnswer(String prompt) {
     final String l = prompt.toLowerCase();
-    if (l.contains('sos') || l.contains('emergency') || l.contains('medical') || l.contains('injured')) {
-      return 'If this is urgent, hold the SOS button for 3 seconds. SOS packets use TTL 7 and priority-flood every radio, overriding relay sleep.';
-    }
-    if (l.contains('water') || l.contains('tanker') || l.contains('drink')) {
-      return 'Nearest clean water: tanker at Riverside Market clock tower, 0.4 km, until 6 PM (Meera). Community Hall has spare jerrycans and hot food until 8 PM.';
-    }
-    if (l.contains('power') || l.contains('charging') || l.contains('electric') || l.contains('light')) {
-      return 'Community Hall charging desk opens at 4 PM with 12 sockets. Sector 2 and 3 supply is back with a boil notice; Hilltop LoRa battery sits at 78%.';
-    }
-    if (l.contains('ride') || l.contains('sector 9') || l.contains('lift')) {
-      return 'Two rides nearby: Arjun has seats to Sector 9 at 5:30 PM from the clock tower, and Imran posted a shared ride at 6:00 PM (Swap, 0.9 km).';
-    }
-    if (l.contains('charger') || l.contains('usb')) {
-      return 'No USB-C charger is listed on the mesh yet. Community Square is the right room to ask.';
-    }
-    if (l.contains('swap') || l.contains('trade') || l.contains('lend')) {
-      return 'Active swaps: cordless drill (Zoya, 0.4 km), organic tomatoes (Kabir, 0.6 km), sourdough loaf (Fatima, 0.8 km).';
-    }
-    if (l.contains('road') || l.contains('bridge') || l.contains('route')) {
-      return 'Old Bridge lane is clear for cycles and scooters. Mill Road stays dark until the 7 PM patrol — use the market route.';
-    }
     final List<String> tokens = l
         .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
         .split(RegExp(r'\s+'))
-        .where((String t) => t.length > 3)
+        .where((String t) => t.length > 3 && !<String>{'what', 'where', 'which', 'there', 'right', 'about', 'near', 'nearby', 'find', 'want', 'need', 'have', 'does', 'anyone'}.contains(t))
         .toList();
+    if (l.contains('sos') || l.contains('emergency') || l.contains('medical') || l.contains('injured') || l.contains('alert')) {
+      final List<SosLogEntry> alerts = activeAlertLogs;
+      if (alerts.isNotEmpty) {
+        return 'Active local alert${alerts.length == 1 ? '' : 's'} (${alerts.length}): ${alerts.take(2).map((SosLogEntry e) => '${e.sender} — ${e.message}').join(' • ')}. If this is urgent, hold the SOS button for 3 seconds.';
+      }
+      return 'No active local alerts right now. If this is urgent, hold the SOS button for 3 seconds — SOS uses TTL 7 and priority-floods every transport.';
+    }
+    if (l.contains('briefing') || l.contains('digest') || l.contains('summary') || l.contains('today')) {
+      return buildDailyBriefing().map((BriefingLine b) => '• ${b.title}: ${b.detail}').join('\n');
+    }
+    if (l.contains('poll') || l.contains('vote')) {
+      final List<PulsePost> polls = activePollPosts;
+      if (polls.isEmpty) return 'No live polls on Pulse yet. Toggle Add Poll in the Pulse composer to start one.';
+      return polls.take(2).map((PulsePost p) {
+        final PulsePoll poll = p.poll!;
+        int lead = 0;
+        for (int i = 1; i < poll.votes.length; i++) {
+          if (poll.votes[i] > poll.votes[lead]) lead = i;
+        }
+        final int total = poll.totalVotes;
+        final int pct = total == 0 ? 0 : (poll.votes[lead] * 100 / total).round();
+        return 'Live poll by ${p.authorName}: ${p.text} — ${poll.options[lead]} leads $pct% ($total vote${total == 1 ? '' : 's'}).';
+      }).join('\n');
+    }
+    if (l.contains('active nearby') ||
+        l.contains('nearby user') ||
+        l.contains('nearby neighbour') ||
+        l.contains('who is nearby') ||
+        l.contains("who's nearby") ||
+        l.contains('online now') ||
+        l.contains('active user') ||
+        l.contains('who is online')) {
+      final List<UserProfile> users = nearbyActiveUsers;
+      if (users.isEmpty) return 'No neighbours active in the last 24h yet. Check Radar as people come online.';
+      final String names = users.take(4).map((UserProfile u) {
+        final double? d = _profileDistanceKm(u);
+        final String label = u.handle.isEmpty ? u.displayName : '@${u.handle}';
+        return d == null ? label : '$label (${d.toStringAsFixed(1)} km)';
+      }).join(', ');
+      return '${users.length} neighbours active in the last 24h: $names.';
+    }
+    if (l.contains('top') || l.contains('trending') || l.contains('pulse') || l.contains('update') || l.contains('feed')) {
+      final PulsePost? top = topReactedPost;
+      if (top != null) {
+        return 'Top Pulse right now: ${top.authorName} — ${top.text} (${top.likes} likes, ${top.totalReactions} reactions, ${top.comments.length} replies).';
+      }
+    }
     for (final PulsePost post in pulsePosts) {
-      final String haystack = '${post.text} ${post.location} ${post.authorName}'.toLowerCase();
+      final String haystack = '${post.text} ${post.location} ${post.authorName} ${post.authorHandle}'.toLowerCase();
       if (tokens.any(haystack.contains)) {
         return 'From ${post.authorName} on Pulse (${pimpoTimeAgo(post.createdAt)}): ${post.text}';
       }
     }
-    for (final SwapListing listing in swapListings) {
-      final String haystack = '${listing.title} ${listing.description} ${listing.category.label}'.toLowerCase();
+    final List<SwapListing> swaps = openSwaps;
+    for (final SwapListing listing in swaps) {
+      final String haystack =
+          '${listing.title} ${listing.description} ${listing.lookingFor} ${listing.category.label} ${listing.ownerName}'.toLowerCase();
       if (tokens.any(haystack.contains)) {
-        return 'Swap match: ${listing.title} by ${listing.ownerName}, ${listing.distanceKm.toStringAsFixed(1)} km away at ${listing.location}.';
+        final double? ownerDistance = _profileDistanceOfOwner(listing.ownerId);
+        final double km = ownerDistance ?? listing.distanceKm;
+        return 'Swap match: ${listing.title} by ${listing.ownerName}, ${km.toStringAsFixed(1)} km away at ${listing.location}.';
       }
     }
-    return 'Nothing exact on the local mesh yet. I can prepare a mesh draft for a neighbour room if you want to ask around.';
+    if (l.contains('swap') || l.contains('trade') || l.contains('lend')) {
+      if (swaps.isEmpty) return 'No open swaps right now. Post one in Swap to offer or request something nearby.';
+      return 'Open swaps: ${swaps.take(3).map((SwapListing s) => '${s.title} (${s.ownerName}, ${s.distanceKm.toStringAsFixed(1)} km)').join(' • ')}.';
+    }
+    if (l.contains('water') || l.contains('tanker') || l.contains('drink')) {
+      return 'No live water update matched right now. Check Pulse or ask in Community Square.';
+    }
+    if (l.contains('power') || l.contains('charging') || l.contains('electric') || l.contains('light')) {
+      return 'No live power update matched right now. Check Pulse or ask in Community Square.';
+    }
+    if (l.contains('ride') || l.contains('sector 9') || l.contains('lift')) {
+      return 'No live ride post matched right now. Check Swap for shared rides or ask in Community Square.';
+    }
+    if (l.contains('charger') || l.contains('usb')) {
+      return 'No USB-C charger is listed live yet. Community Square is the right room to ask.';
+    }
+    if (l.contains('road') || l.contains('bridge') || l.contains('route')) {
+      return 'No live road update matched right now. Check the Local Alerts room or Pulse for the latest.';
+    }
+    final PulsePost? top = topReactedPost;
+    if (top != null) {
+      return 'No exact live match. Top Pulse right now — ${top.authorName}: ${top.text}';
+    }
+    return 'Nothing live matched yet. I can prepare a post or message draft to ask neighbours.';
+  }
+
+  double? _profileDistanceOfOwner(String ownerId) {
+    final UserProfile? profile = profiles[ownerId];
+    if (profile == null) return null;
+    return _profileDistanceKm(profile);
   }
 
   String _draftTextFromPrompt(String prompt) {
@@ -3549,12 +4440,101 @@ class PimpoController extends ChangeNotifier {
     _notify();
   }
 
+  List<MeshPeer> get _cloudRadarPeers {
+    final DateTime now = DateTime.now();
+    final List<MeshPeer> list = <MeshPeer>[];
+    for (final UserProfile profile in profiles.values) {
+      if (profile.id == identity.id) continue;
+      final DateTime? lastSeen = profile.lastSeen;
+      if (lastSeen == null || now.difference(lastSeen) > const Duration(hours: 24)) continue;
+      final double distance = _profileDistanceKm(profile) ?? _fallbackDistanceKm('user-${profile.id}');
+      final String display = profile.displayName.trim().isEmpty
+          ? (profile.handle.isEmpty ? 'Neighbour' : '@${profile.handle}')
+          : profile.displayName.trim();
+      list.add(
+        MeshPeer(
+          id: profile.id,
+          name: display,
+          transport: 'Cloud live',
+          location: profile.area.isEmpty
+              ? (profile.handle.isEmpty ? 'Nearby' : '@${profile.handle}')
+              : profile.area,
+          distanceKm: distance,
+          angleRadians: _seedAngle(profile.id),
+          signal: 86,
+          relayDepth: 1,
+          lastSeen: lastSeen,
+          relaying: false,
+          demo: false,
+        ),
+      );
+    }
+    int pulseCount = 0;
+    for (final PulsePost post in pulsePosts) {
+      if (pulseCount >= 12) break;
+      if (now.difference(post.createdAt) > const Duration(hours: 24)) continue;
+      final UserProfile? author = profiles[post.authorId];
+      final double? real = post.authorId == identity.id
+          ? null
+          : (author != null ? _profileDistanceKm(author) : null);
+      final double distance = real ??
+          _fallbackDistanceKm('pulse-${post.id}', min: post.authorId == identity.id ? 0.2 : 0.5, max: post.authorId == identity.id ? 0.4 : 2.2);
+      list.add(
+        MeshPeer(
+          id: 'pulse:${post.id}',
+          name: post.authorName,
+          transport: 'Live Pulse',
+          location: post.location.isEmpty ? 'Nearby' : post.location,
+          distanceKm: distance,
+          angleRadians: _seedAngle('pulse-${post.id}'),
+          signal: 82,
+          relayDepth: 1,
+          lastSeen: post.createdAt,
+          relaying: false,
+          demo: false,
+        ),
+      );
+      pulseCount += 1;
+    }
+    int swapCount = 0;
+    for (final SwapListing listing in openSwaps) {
+      if (swapCount >= 12) break;
+      if (listing.mine) continue;
+      final UserProfile? owner = profiles[listing.ownerId];
+      final double? real = owner != null ? _profileDistanceKm(owner) : null;
+      final double distance = real ??
+          (listing.distanceKm > 0
+              ? listing.distanceKm
+              : _fallbackDistanceKm('swap-${listing.id}'));
+      list.add(
+        MeshPeer(
+          id: 'swap:${listing.id}',
+          name: listing.title,
+          transport: 'Open Swap',
+          location: listing.location.isEmpty ? 'Nearby' : listing.location,
+          distanceKm: distance,
+          angleRadians: _seedAngle('swap-${listing.id}'),
+          signal: 78,
+          relayDepth: 1,
+          lastSeen: listing.createdAt,
+          relaying: false,
+          demo: false,
+        ),
+      );
+      swapCount += 1;
+    }
+    return list;
+  }
+
   List<MeshPeer> get allPeers {
     final Map<String, MeshPeer> merged = <String, MeshPeer>{};
     if (showDemo) {
       for (final MeshPeer peer in demoPeers) {
         merged[peer.id] = peer;
       }
+    }
+    for (final MeshPeer peer in _cloudRadarPeers) {
+      merged[peer.id] = peer;
     }
     for (final MeshPeer peer in engine.peers) {
       merged[peer.id] = peer;
@@ -3563,6 +4543,34 @@ class PimpoController extends ChangeNotifier {
       ..sort((MeshPeer a, MeshPeer b) => a.distanceKm.compareTo(b.distanceKm));
     return list;
   }
+
+  UserProfile? liveProfileForPeer(MeshPeer peer) {
+    if (peer.transport != 'Cloud live') return null;
+    final UserProfile? profile = profiles[peer.id];
+    if (profile == null || profile.id == identity.id) return null;
+    return profile;
+  }
+
+  bool isUserOnline(String userId) {
+    if (userId.isEmpty) return false;
+    if (userId == identity.id) return true;
+    final UserProfile? profile = profiles[userId];
+    final DateTime? lastSeen = profile?.lastSeen;
+    if (lastSeen == null) return false;
+    return DateTime.now().difference(lastSeen) <= const Duration(minutes: 5);
+  }
+
+  PulsePost? pulseForRadarPeer(MeshPeer peer) {
+    if (!peer.id.startsWith('pulse:')) return null;
+    return postById(peer.id.substring(6));
+  }
+
+  SwapListing? swapForRadarPeer(MeshPeer peer) {
+    if (!peer.id.startsWith('swap:')) return null;
+    return swapListingById(peer.id.substring(5));
+  }
+
+  double? distanceToProfile(UserProfile profile) => _profileDistanceKm(profile);
 
   MeshPeer? peerById(String id) {
     for (final MeshPeer peer in allPeers) {
@@ -3605,8 +4613,11 @@ class PimpoController extends ChangeNotifier {
   }
 
   Future<void> pingPeer(MeshPeer peer) async {
-    if (peer.demo) {
-      await Future<void>.delayed(const Duration(milliseconds: 420));
+    if (peer.demo ||
+        peer.transport.startsWith('Cloud') ||
+        peer.transport.startsWith('Live') ||
+        peer.transport.startsWith('Open')) {
+      await Future<void>.delayed(const Duration(milliseconds: 380));
       if (!_disposed) _notify();
       return;
     }
@@ -3658,11 +4669,29 @@ String pimpoTimeAgo(DateTime time) {
   return '${diff.inDays}d ago';
 }
 
+double haversineKm(double lat1, double lng1, double lat2, double lng2) {
+  const double earthRadiusKm = 6371.0;
+  final double dLat = (lat2 - lat1) * math.pi / 180.0;
+  final double dLng = (lng2 - lng1) * math.pi / 180.0;
+  final double a = math.sin(dLat / 2) * math.sin(dLat / 2) +
+      math.cos(lat1 * math.pi / 180.0) *
+          math.cos(lat2 * math.pi / 180.0) *
+          math.sin(dLng / 2) *
+          math.sin(dLng / 2);
+  final double c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a));
+  return earthRadiusKm * c;
+}
+
 String _str(Object? value, [String fallback = '']) => value == null ? fallback : value.toString();
 
 int? _intOrNull(Object? value) {
   if (value is num) return value.toInt();
   return int.tryParse(value?.toString() ?? '');
+}
+
+double? _doubleOrNull(Object? value) {
+  if (value is num) return value.toDouble();
+  return double.tryParse(value?.toString() ?? '');
 }
 
 bool _bool(Object? value, [bool fallback = false]) {
