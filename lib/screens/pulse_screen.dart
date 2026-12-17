@@ -48,7 +48,7 @@ class PulseScreen extends StatefulWidget {
 }
 
 class _PulseScreenState extends State<PulseScreen> {
-  String _filter = 'All';
+  String _filter = 'For You';
 
   @override
   Widget build(BuildContext context) {
@@ -135,14 +135,14 @@ class _PulseHeader extends StatelessWidget {
                 ),
                 const SizedBox(width: 10),
                 Text(
-                  'Pulse',
+                  'Home',
                   style: context.pStyle(size: 24, weight: FontWeight.w800, letterSpacing: -0.4),
                 ),
               ],
             ),
             const SizedBox(height: 4),
             Text(
-              'Neighbourhood updates, carried store-and-forward across the mesh.',
+              'See what is happening around you.',
               style: context.pStyle(size: 12.5, color: context.pMuted),
             ),
           ],
@@ -329,7 +329,7 @@ class _StoriesStrip extends StatelessWidget {
                     children: <Widget>[
                       Expanded(
                         child: GradientButton(
-                          label: 'Boost to mesh',
+                          label: 'Share Story',
                           icon: Icons.bolt_rounded,
                           expand: true,
                           height: 44,
@@ -760,7 +760,7 @@ class _FeedFilterRow extends StatelessWidget {
   final String filter;
   final ValueChanged<String> onChanged;
 
-  static const List<String> _filters = <String>['All', 'Photos', 'Polls', 'Nearby'];
+  static const List<String> _filters = <String>['For You', 'All', 'Photos'];
 
   @override
   Widget build(BuildContext context) {
@@ -939,8 +939,8 @@ class _PulseComposerState extends State<_PulseComposer> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (BuildContext sheetContext) => _VoiceNoteSheet(
-        heading: 'Record a voice pulse',
-        subtitle: 'Recorded locally. Carried as a mesh packet, never uploaded.',
+        heading: 'Record a voice post',
+        subtitle: 'Recorded locally and shared with your post.',
       ),
     );
     if (!mounted || seconds == null) return;
@@ -1042,9 +1042,7 @@ class _PulseComposerState extends State<_PulseComposer> {
           context,
           cloudOnline
               ? 'Photo is too large — try another image.'
-              : (Platform.isLinux
-                  ? 'Pick a smaller image — offline photo must stay under 75 KB for mesh relay.'
-                  : 'Photo is over 75 KB after compression — try another image.'),
+              : 'Pick a smaller image — offline photos must stay under 75 KB.',
           coral: true,
         );
         return;
@@ -1052,7 +1050,7 @@ class _PulseComposerState extends State<_PulseComposer> {
       setState(() => _photoBase64 = encoded);
       showPimpoToast(
         context,
-        cloudOnline ? 'Photo attached • will upload to cloud and relay over mesh.' : 'Photo attached • relaying inline over mesh.',
+        cloudOnline ? 'Photo attached — it will upload when you post.' : 'Photo attached.',
       );
     } catch (_) {
       if (!mounted) return;
@@ -1098,7 +1096,7 @@ class _PulseComposerState extends State<_PulseComposer> {
     await widget.controller.createPulse(
       text,
       voiceSeconds: _voiceSeconds,
-      location: '$_location • TTL 5',
+      location: _location,
       photoBase64: _photoBase64,
       imageUrl: imageUrl,
       pollOptions: pollOptions,
@@ -1220,8 +1218,8 @@ class _PulseComposerState extends State<_PulseComposer> {
                   Expanded(
                     child: Text(
                       _photoBase64 != null && SupabaseService.online
-                          ? 'Photo attached • cloud upload + mesh inline'
-                          : 'Photo attached • inline mesh upload',
+                          ? 'Photo attached — ready to upload'
+                          : 'Photo attached',
                       style: context.pStyle(size: 12.5, weight: FontWeight.w700),
                     ),
                   ),
@@ -1362,8 +1360,8 @@ class _PulseComposerState extends State<_PulseComposer> {
                 },
               ),
               const _ComposerChip(
-                icon: Icons.sensors_rounded,
-                label: 'TTL 5 • mesh',
+                icon: Icons.photo_rounded,
+                label: 'Add photo',
               ),
               GradientButton(
                 label: _sending ? 'Sending…' : 'Post pulse',
@@ -1605,10 +1603,15 @@ class _FeedList extends StatelessWidget {
             .where((PulsePost p) =>
                 p.photoBase64 != null || (p.imageUrl != null && p.imageUrl!.trim().isNotEmpty))
             .toList();
-      case 'Polls':
-        return all.where((PulsePost p) => p.poll != null).toList();
-      case 'Nearby':
-        return all.where(controller.isNearbyPost).toList();
+      case 'For You':
+        final List<PulsePost> ranked = List<PulsePost>.of(all)
+          ..sort((PulsePost a, PulsePost b) {
+            final int scoreA = a.likes + a.comments.length * 2 + (a.photoBase64 != null || (a.imageUrl ?? '').isNotEmpty ? 2 : 0);
+            final int scoreB = b.likes + b.comments.length * 2 + (b.photoBase64 != null || (b.imageUrl ?? '').isNotEmpty ? 2 : 0);
+            if (scoreA != scoreB) return scoreB.compareTo(scoreA);
+            return b.createdAt.compareTo(a.createdAt);
+          });
+        return ranked;
       default:
         return all;
     }
@@ -1619,10 +1622,10 @@ class _FeedList extends StatelessWidget {
     final List<PulsePost> posts = _filteredPosts();
     if (posts.isEmpty) {
       return PimpoEmptyState(
-        title: filter == 'All' ? 'No pulses yet' : 'No $filter pulses yet',
-        message: filter == 'All'
-            ? 'Share the first update with your neighbourhood. It syncs live to Supabase.'
-            : 'Try another filter or pull down to refresh the live feed.',
+        title: filter == 'All' || filter == 'For You' ? 'No posts yet' : 'No $filter posts yet',
+        message: filter == 'All' || filter == 'For You'
+            ? 'Share the first update with your community.'
+            : 'Try another filter or pull down to refresh the feed.',
         icon: Icons.dynamic_feed_rounded,
       );
     }
@@ -1730,7 +1733,8 @@ class _PulsePostCardState extends State<_PulsePostCard> {
                 ),
               ),
               const SizedBox(width: 6),
-              PimpoBadge(label: 'TTL ${post.ttl}', color: PimpoColors.teal, fontSize: 9.5),
+              if (post.location.trim().isNotEmpty && post.location.length < 28)
+                PimpoBadge(label: post.location, color: PimpoColors.teal, fontSize: 9.5),
             ],
           ),
           if (post.text.isNotEmpty) ...<Widget>[
@@ -1796,8 +1800,8 @@ class _PulsePostCardState extends State<_PulsePostCard> {
               Expanded(
                 child: Text(
                   relayed
-                      ? 'Relayed to mesh • ${post.hops} hop${post.hops == 1 ? '' : 's'}'
-                      : 'Queued in DTN • will relay when a peer is in range',
+                      ? 'Sent • ${post.hops} hop${post.hops == 1 ? '' : 's'}'
+                      : 'Sending…',
                   style: context.pStyle(
                     size: 11,
                     weight: FontWeight.w600,
@@ -2149,15 +2153,14 @@ class _PulseSidebar extends StatelessWidget {
                 children: <Widget>[
                   const Icon(Icons.sensors_rounded, size: 17, color: PimpoColors.mint),
                   const SizedBox(width: 8),
-                  Text('Mesh pulse', style: context.pStyle(size: 13, weight: FontWeight.w800)),
+                  Text('Community pulse', style: context.pStyle(size: 13, weight: FontWeight.w800)),
                 ],
               ),
               const SizedBox(height: 14),
-              _SidebarStat(label: 'Peers in range', value: '${controller.activeNodeCount}', icon: Icons.wifi_tethering_rounded),
-              _SidebarStat(label: 'Furthest relay', value: controller.rangeLabel, icon: Icons.cell_tower_rounded),
-              _SidebarStat(label: 'DTN queue', value: '${controller.queuedDtnCount} packet${controller.queuedDtnCount == 1 ? '' : 's'}', icon: Icons.schedule_rounded),
+              _SidebarStat(label: 'Active people', value: '${controller.nearbyActiveUsers.length}', icon: Icons.people_alt_rounded),
               _SidebarStat(label: 'Pulse posts', value: '${controller.pulsePosts.length} • $comments replies', icon: Icons.forum_rounded),
-              _SidebarStat(label: 'Voice updates', value: '$voices on mesh', icon: Icons.graphic_eq_rounded),
+              _SidebarStat(label: 'Photo posts', value: '${controller.pulsePosts.where((PulsePost p) => p.photoBase64 != null || (p.imageUrl ?? '').isNotEmpty).length}', icon: Icons.photo_rounded),
+              _SidebarStat(label: 'Voice updates', value: '$voices', icon: Icons.graphic_eq_rounded),
             ],
           ),
         ),

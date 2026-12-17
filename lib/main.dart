@@ -7,13 +7,16 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/app_state.dart';
+import 'core/platform_links.dart';
 import 'core/supabase_service.dart';
 import 'core/theme.dart';
+import 'core/update_checker.dart';
 import 'core/widgets.dart';
+import 'screens/auth_screens.dart';
 import 'screens/circles_huddles_screens.dart';
+import 'screens/contacts_screen.dart';
+import 'screens/profile_screen.dart';
 import 'screens/pulse_screen.dart';
-import 'screens/radar_sos_screens.dart';
-import 'screens/swap_agent_screens.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -45,16 +48,31 @@ class PimpoApp extends StatelessWidget {
       listenable: controller,
       builder: (BuildContext context, Widget? _) {
         return MaterialApp(
-          title: 'pimpo — hyperlocal social',
+          title: 'pimpo — social',
           debugShowCheckedModeBanner: false,
           theme: _pimpoLight,
           darkTheme: _pimpoDark,
           themeMode: controller.themeMode,
           scrollBehavior: const _PimpoScrollBehavior(),
-          home: PimpoShell(controller: controller),
+          home: _homeFor(controller),
         );
       },
     );
+  }
+
+  Widget _homeFor(PimpoController c) {
+    if (!c.isLoggedIn) return AuthScreen(controller: c);
+    if (c.accountSyncing) return const AccountLoadingScreen();
+    switch (c.accountStatus) {
+      case 'pending':
+        return PendingApprovalScreen(controller: c);
+      case 'rejected':
+        return AccessDeniedScreen(controller: c);
+      case 'signed_out':
+        return AuthScreen(controller: c);
+      default:
+        return PimpoShell(controller: c);
+    }
   }
 }
 
@@ -72,24 +90,13 @@ class _PimpoScrollBehavior extends MaterialScrollBehavior {
       };
 }
 
-const List<String> _tabLabels = <String>[
-  'Pulse',
-  'Circles',
-  'Huddles',
-  'Swap',
-  'Agent',
-  'Radar',
-  'SOS',
-];
+const List<String> _tabLabels = <String>['Home', 'Chats', 'Contacts', 'Profile'];
 
 const List<IconData> _tabIcons = <IconData>[
-  Icons.dynamic_feed_rounded,
-  Icons.groups_rounded,
-  Icons.graphic_eq_rounded,
-  Icons.swap_horiz_rounded,
-  Icons.smart_toy_rounded,
-  Icons.radar_rounded,
-  Icons.sos_rounded,
+  Icons.home_rounded,
+  Icons.chat_bubble_rounded,
+  Icons.people_alt_rounded,
+  Icons.person_rounded,
 ];
 
 class PimpoShell extends StatefulWidget {
@@ -102,18 +109,12 @@ class PimpoShell extends StatefulWidget {
 }
 
 class _PimpoShellState extends State<PimpoShell> {
-  bool _profilePromptShown = false;
-
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       widget.controller.startMesh();
-      if (!widget.controller.hasCustomProfile && !_profilePromptShown) {
-        _profilePromptShown = true;
-        unawaited(showProfileDialog(context, widget.controller, firstLaunch: true));
-      }
     });
   }
 
@@ -125,57 +126,43 @@ class _PimpoShellState extends State<PimpoShell> {
       case 1:
         return CirclesScreen(controller: c);
       case 2:
-        return HuddlesScreen(controller: c);
-      case 3:
-        return SwapScreen(controller: c);
-      case 4:
-        return AgentScreen(controller: c);
-      case 5:
-        return RadarScreen(controller: c);
+        return ContactsScreen(controller: c);
       default:
-        return SosScreen(controller: c);
+        return ProfileScreen(controller: c);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final PimpoController c = widget.controller;
-    final bool forcedDark = c.tabIndex == 5 || c.tabIndex == 6;
-    final ThemeData theme = (forcedDark || c.isDarkMode) ? _pimpoDark : _pimpoLight;
-    return Theme(
-      data: theme,
-      child: Builder(
-        builder: (BuildContext context) {
-          return Scaffold(
-            backgroundColor: context.pBg,
-            body: SafeArea(
-              child: LayoutBuilder(
-                builder: (BuildContext context, BoxConstraints constraints) {
-                  final bool rail = constraints.maxWidth >= 800;
-                  return Row(
+    return Scaffold(
+      backgroundColor: context.pBg,
+      body: SafeArea(
+        child: LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final bool rail = constraints.maxWidth >= 800;
+            return Row(
+              children: <Widget>[
+                if (rail) _LeftRail(controller: c),
+                Expanded(
+                  child: Column(
                     children: <Widget>[
-                      if (rail) _LeftRail(controller: c),
+                      _TopBar(controller: c),
+                      if (c.availableUpdate != null) _UpdateBanner(controller: c),
                       Expanded(
-                        child: Column(
-                          children: <Widget>[
-                            _TopBar(controller: c),
-                            Expanded(
-                              child: Container(
-                                color: context.pBg,
-                                child: _screenFor(c.tabIndex),
-                              ),
-                            ),
-                            if (!rail) _BottomNav(controller: c),
-                          ],
+                        child: Container(
+                          color: context.pBg,
+                          child: _screenFor(c.tabIndex),
                         ),
                       ),
+                      if (!rail) _BottomNav(controller: c),
                     ],
-                  );
-                },
-              ),
-            ),
-          );
-        },
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -196,69 +183,25 @@ class _TopBar extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
-          final double width = constraints.maxWidth;
-          final bool singleRow = width >= 660;
-          final bool narrow = width < 320;
-          final Widget logo = PimpoLogo(iconSize: singleRow ? 32 : 28, showWordmark: !narrow);
-          final Widget live = _LivePill(controller: controller);
-          final Widget themeButton = PimpoIconButton(
-            icon: controller.isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-            tooltip: controller.isDarkMode ? 'Switch to light mode' : 'Switch to dark mode',
-            size: 38,
-            background: context.pCard,
-            borderColor: context.pLine,
-            color: context.pInk,
-            onTap: controller.toggleTheme,
-          );
-          final Widget profile = _ProfileChip(
-            controller: controller,
-            compact: !singleRow,
-            showName: !narrow,
-          );
-          final Widget sos = _SosTopButton(
-            active: controller.hasActiveSos,
-            onTap: () => controller.selectTab(6),
-          );
-          if (singleRow) {
-            return Row(
-              children: <Widget>[
-                logo,
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: live,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                themeButton,
-                const SizedBox(width: 8),
-                profile,
-                const SizedBox(width: 10),
-                sos,
-              ],
-            );
-          }
-          return Column(
-            mainAxisSize: MainAxisSize.min,
+          final bool showName = constraints.maxWidth >= 520;
+          final bool showWordmark = constraints.maxWidth >= 300;
+          return Row(
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  logo,
-                  const Spacer(),
-                  themeButton,
-                  const SizedBox(width: 6),
-                  profile,
-                  const SizedBox(width: 8),
-                  sos,
-                ],
+              PimpoLogo(iconSize: 32, showWordmark: showWordmark),
+              const SizedBox(width: 12),
+              Expanded(child: _StatusPill(controller: controller)),
+              const SizedBox(width: 8),
+              PimpoIconButton(
+                icon: controller.isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+                tooltip: controller.isDarkMode ? 'Switch to light mode' : 'Switch to dark mode',
+                size: 38,
+                background: context.pCard,
+                borderColor: context.pLine,
+                color: context.pInk,
+                onTap: controller.toggleTheme,
               ),
-              const SizedBox(height: 8),
-              Row(
-                children: <Widget>[
-                  Expanded(child: live),
-                ],
-              ),
+              const SizedBox(width: 8),
+              _ProfileChip(controller: controller, showName: showName),
             ],
           );
         },
@@ -267,84 +210,77 @@ class _TopBar extends StatelessWidget {
   }
 }
 
-class _LivePill extends StatelessWidget {
-  const _LivePill({required this.controller});
+class _StatusPill extends StatelessWidget {
+  const _StatusPill({required this.controller});
 
   final PimpoController controller;
 
   @override
   Widget build(BuildContext context) {
     final bool online = controller.cloudSyncOnline;
+    final int queued = controller.outboxCount;
     final String text = online
-        ? 'LIVE • Cloud Sync • ${controller.nearbyActiveUsers.length} Nearby • ${controller.pulsePosts.length} Pulses'
-        : 'OFFLINE • ${controller.activeNodeCount} Nearby • ${controller.pulsePosts.length} Pulses';
-    final Color dotColor = online ? PimpoColors.mint : PimpoColors.amber;
-    return Container(
-      height: 32,
-      padding: const EdgeInsets.symmetric(horizontal: 11),
-      decoration: BoxDecoration(
-        color: context.pCard,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: context.pLine),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: dotColor,
-              boxShadow: <BoxShadow>[
-                BoxShadow(
-                  color: dotColor.withValues(alpha: 0.6),
-                  blurRadius: 8,
-                  spreadRadius: 1,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              text,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: context.pStyle(
-                size: 11,
-                weight: FontWeight.w700,
-                color: context.pInk,
-                letterSpacing: 0.1,
+        ? (queued > 0 ? 'Online • $queued waiting to sync' : 'Online')
+        : (queued > 0 ? 'Offline • $queued waiting to sync' : 'Offline');
+    final Color dot = online ? PimpoColors.mint : PimpoColors.amber;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Container(
+        height: 32,
+        padding: const EdgeInsets.symmetric(horizontal: 11),
+        decoration: BoxDecoration(
+          color: context.pCard,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: context.pLine),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: dot,
+                boxShadow: <BoxShadow>[
+                  BoxShadow(color: dot.withValues(alpha: 0.55), blurRadius: 7, spreadRadius: 1),
+                ],
               ),
             ),
-          ),
-        ],
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.pStyle(size: 11, weight: FontWeight.w700, color: context.pInk),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
 class _ProfileChip extends StatelessWidget {
-  const _ProfileChip({required this.controller, required this.compact, required this.showName});
+  const _ProfileChip({required this.controller, required this.showName});
 
   final PimpoController controller;
-  final bool compact;
   final bool showName;
 
   @override
   Widget build(BuildContext context) {
-    final String first = controller.identity.name.split(' ').first;
-    final String subtitle = controller.hasCustomProfile
-        ? controller.handleLabel
-        : 'Mesh ID • ${controller.identity.shortId}';
+    final UserProfile? own = controller.myProfile;
+    final String name = own?.displayName ?? controller.displayName;
+    final String subtitle = controller.handleLabel.isNotEmpty ? controller.handleLabel : (controller.accountEmail.isNotEmpty ? controller.accountEmail : 'Profile');
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => unawaited(showProfileDialog(context, controller)),
+        onTap: () => controller.selectTab(3),
         child: Container(
-          padding: EdgeInsets.fromLTRB(5, 5, compact ? 8 : 12, 5),
+          padding: EdgeInsets.fromLTRB(5, 5, showName ? 12 : 6, 5),
           decoration: BoxDecoration(
             color: context.pCard,
             borderRadius: BorderRadius.circular(22),
@@ -353,24 +289,20 @@ class _ProfileChip extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              AvatarCircle(name: controller.identity.name, size: 26),
+              AvatarCircle(name: name, size: 26, imageBase64: own?.avatarBase64 ?? ''),
               if (showName) ...<Widget>[
-                const SizedBox(width: 6),
-                if (compact)
-                  Text(
-                    first,
-                    style: context.pStyle(size: 11.5, weight: FontWeight.w700),
-                  )
-                else
-                  Column(
+                const SizedBox(width: 7),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 150),
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
                       Text(
-                        controller.identity.name,
+                        name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: context.pStyle(size: 11.5, weight: FontWeight.w700, height: 1.15),
+                        style: context.pStyle(size: 11.5, weight: FontWeight.w800, height: 1.15),
                       ),
                       Text(
                         subtitle,
@@ -380,6 +312,7 @@ class _ProfileChip extends StatelessWidget {
                       ),
                     ],
                   ),
+                ),
               ],
             ],
           ),
@@ -389,334 +322,113 @@ class _ProfileChip extends StatelessWidget {
   }
 }
 
-Future<void> showProfileDialog(
-  BuildContext context,
-  PimpoController controller, {
-  bool firstLaunch = false,
-}) {
-  return showDialog<void>(
-    context: context,
-    barrierDismissible: !firstLaunch,
-    builder: (BuildContext dialogContext) => _ProfileDialog(
-      controller: controller,
-      firstLaunch: firstLaunch,
-    ),
-  );
-}
-
-class _ProfileDialog extends StatefulWidget {
-  const _ProfileDialog({required this.controller, required this.firstLaunch});
+class _UpdateBanner extends StatelessWidget {
+  const _UpdateBanner({required this.controller});
 
   final PimpoController controller;
-  final bool firstLaunch;
 
-  @override
-  State<_ProfileDialog> createState() => _ProfileDialogState();
-}
-
-class _ProfileDialogState extends State<_ProfileDialog> {
-  late final TextEditingController _name;
-  late final TextEditingController _handle;
-  bool _saving = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _name = TextEditingController(text: widget.controller.identity.name);
-    _handle = TextEditingController(text: widget.controller.handle);
+  Future<void> _copyLink(BuildContext context, UpdateInfo info) async {
+    final String link = info.apkUrl.trim().isNotEmpty ? info.apkUrl : info.htmlUrl;
+    await Clipboard.setData(ClipboardData(text: link));
+    if (!context.mounted) return;
+    showPimpoToast(context, 'APK download link copied.');
   }
 
-  @override
-  void dispose() {
-    _name.dispose();
-    _handle.dispose();
-    super.dispose();
-  }
-
-  String _cleanHandle(String raw) {
-    String clean = raw.trim().toLowerCase();
-    while (clean.startsWith('@')) {
-      clean = clean.substring(1);
+  Future<void> _openLink(BuildContext context, UpdateInfo info) async {
+    final String link = info.apkUrl.trim().isNotEmpty ? info.apkUrl : info.htmlUrl;
+    final bool opened = await openExternalUrl(link);
+    if (!context.mounted) return;
+    if (!opened) {
+      await Clipboard.setData(ClipboardData(text: link));
+      if (!context.mounted) return;
+      showPimpoToast(context, 'Could not open browser — link copied instead.', coral: true);
     }
-    clean = clean.replaceAll(RegExp(r'[^a-z0-9_.]'), '');
-    if (clean.length > 24) clean = clean.substring(0, 24);
-    return clean;
-  }
-
-  Future<void> _copyPhrase() async {
-    await Clipboard.setData(ClipboardData(text: widget.controller.crypto.recoveryPhrase));
-    if (!mounted) return;
-    showPimpoToast(context, '12-word recovery phrase copied.');
-  }
-
-  Future<void> _save() async {
-    if (_saving) return;
-    final String cleanHandle = _cleanHandle(_handle.text);
-    if (cleanHandle.isEmpty) {
-      setState(() => _error = 'Choose an @handle with letters, numbers, _ or .');
-      return;
-    }
-    setState(() {
-      _saving = true;
-      _error = null;
-    });
-    await widget.controller.updateProfile(name: _name.text, handle: cleanHandle);
-    if (!mounted) return;
-    showPimpoToast(context, 'Profile saved — signed as ${widget.controller.identity.name}.');
-    Navigator.of(context).pop();
-  }
-
-  InputDecoration _decoration(BuildContext context, String hint, {String? prefixText}) {
-    return InputDecoration(
-      hintText: hint,
-      hintStyle: context.pStyle(size: 12.5, color: context.pMuted),
-      prefixText: prefixText,
-      prefixStyle: context.pStyle(size: 13, weight: FontWeight.w700, color: context.pAccent),
-      filled: true,
-      fillColor: context.pField,
-      isDense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(13),
-        borderSide: BorderSide(color: context.pLine),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(13),
-        borderSide: BorderSide(color: context.pLine),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(13),
-        borderSide: const BorderSide(color: PimpoColors.mint, width: 1.4),
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final PimpoController controller = widget.controller;
-    final double maxHeight = MediaQuery.sizeOf(context).height * 0.88;
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.all(16),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: 460, maxHeight: maxHeight),
-        child: PimpoCard(
-          radius: 24,
-          padding: const EdgeInsets.all(20),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
+    final UpdateInfo info = controller.availableUpdate!;
+    final String notes = info.notes.trim();
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+      padding: const EdgeInsets.fromLTRB(13, 11, 11, 11),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: <Color>[
+            PimpoColors.coral.withValues(alpha: context.pDark ? 0.22 : 0.13),
+            PimpoColors.amber.withValues(alpha: context.pDark ? 0.12 : 0.10),
+          ],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: PimpoColors.coral.withValues(alpha: 0.42)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: PimpoColors.coral.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.system_update_rounded, size: 18, color: PimpoColors.coral),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Container(
-                      width: 36,
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: PimpoColors.teal.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: const Icon(Icons.badge_rounded, size: 19, color: PimpoColors.mint),
+                    Text(
+                      'Update Available • ${info.tagName}',
+                      style: context.pStyle(size: 13, weight: FontWeight.w800, color: PimpoColors.coral),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            widget.firstLaunch ? 'Set up your profile' : 'Mesh profile',
-                            style: context.pStyle(size: 18, weight: FontWeight.w800),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            widget.firstLaunch
-                                ? 'Pick a name and @handle — stored only on this device.'
-                                : 'Edit how neighbours see you on the mesh.',
-                            style: context.pStyle(size: 11.5, color: context.pMuted),
-                          ),
-                        ],
-                      ),
-                    ),
-                    PimpoIconButton(
-                      icon: Icons.close_rounded,
-                      size: 32,
-                      onTap: () => Navigator.of(context).pop(),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Text('Display name', style: context.pStyle(size: 11.5, weight: FontWeight.w800)),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: _name,
-                  style: context.pStyle(size: 13),
-                  textInputAction: TextInputAction.next,
-                  decoration: _decoration(context, 'Your name on the mesh'),
-                ),
-                const SizedBox(height: 12),
-                Text('Handle', style: context.pStyle(size: 11.5, weight: FontWeight.w800)),
-                const SizedBox(height: 6),
-                TextField(
-                  controller: _handle,
-                  style: context.pStyle(size: 13),
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => _save(),
-                  decoration: _decoration(context, 'riverside_addie', prefixText: '@'),
-                ),
-                const SizedBox(height: 14),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: context.pField,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: context.pLine),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          const Icon(Icons.key_rounded, size: 15, color: PimpoColors.mint),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              '12-WORD RECOVERY PHRASE',
-                              style: context.pStyle(
-                                size: 10,
-                                weight: FontWeight.w800,
-                                letterSpacing: 0.8,
-                                color: context.pMuted,
-                              ),
-                            ),
-                          ),
-                          PimpoIconButton(
-                            icon: Icons.copy_rounded,
-                            tooltip: 'Copy recovery phrase',
-                            size: 30,
-                            background: PimpoColors.teal.withValues(alpha: 0.14),
-                            color: PimpoColors.mint,
-                            onTap: _copyPhrase,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: <Widget>[
-                          for (int i = 0; i < controller.crypto.recoveryWords.length; i++)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                              decoration: BoxDecoration(
-                                color: context.pCard,
-                                borderRadius: BorderRadius.circular(9),
-                                border: Border.all(color: context.pLine),
-                              ),
-                              child: Text(
-                                '${i + 1}. ${controller.crypto.recoveryWords[i]}',
-                                style: context.pStyle(size: 11, weight: FontWeight.w600),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
+                    if (notes.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 3),
                       Text(
-                        'Node ${controller.crypto.nodeId} • Ed25519 public key ${controller.crypto.publicKey.substring(0, 12)}…',
+                        notes,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: context.pStyle(size: 10, color: context.pMuted, height: 1.35),
+                        style: context.pStyle(size: 11.5, color: context.pMuted, height: 1.35),
                       ),
                     ],
-                  ),
-                ),
-                if (_error != null) ...<Widget>[
-                  const SizedBox(height: 10),
-                  Text(
-                    _error!,
-                    style: context.pStyle(size: 12, weight: FontWeight.w700, color: PimpoColors.coral),
-                  ),
-                ],
-                const SizedBox(height: 16),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: GradientButton(
-                        label: widget.firstLaunch ? 'Not now' : 'Cancel',
-                        height: 44,
-                        expand: true,
-                        gradient: LinearGradient(colors: <Color>[context.pField, context.pField]),
-                        foreground: context.pInk,
-                        onPressed: _saving ? null : () => Navigator.of(context).pop(),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: GradientButton(
-                        label: _saving ? 'Saving…' : 'Save profile',
-                        icon: Icons.check_rounded,
-                        height: 44,
-                        expand: true,
-                        onPressed: _saving ? null : _save,
-                      ),
-                    ),
                   ],
                 ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SosTopButton extends StatelessWidget {
-  const _SosTopButton({required this.active, required this.onTap});
-
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          height: 36,
-          padding: const EdgeInsets.symmetric(horizontal: 13),
-          decoration: BoxDecoration(
-            gradient: PimpoColors.coralGradient,
-            borderRadius: BorderRadius.circular(12),
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: PimpoColors.coral.withValues(alpha: active ? 0.55 : 0.32),
-                blurRadius: active ? 18 : 12,
-                offset: const Offset(0, 5),
               ),
             ],
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
+          const SizedBox(height: 9),
+          Wrap(
+            spacing: 8,
+            runSpacing: 7,
             children: <Widget>[
-              const Icon(Icons.sos_rounded, size: 17, color: Colors.white),
-              const SizedBox(width: 5),
-              Text(
-                'SOS',
-                style: context.pStyle(
-                  size: 12.5,
-                  weight: FontWeight.w800,
-                  color: Colors.white,
-                  letterSpacing: 0.4,
-                ),
+              GradientButton(
+                label: 'Copy Link',
+                icon: Icons.copy_rounded,
+                height: 36,
+                fontSize: 11.5,
+                padding: const EdgeInsets.symmetric(horizontal: 11),
+                gradient: LinearGradient(colors: <Color>[context.pField, context.pField]),
+                foreground: context.pInk,
+                onPressed: () => _copyLink(context, info),
+              ),
+              GradientButton(
+                label: 'Open APK Download Link',
+                icon: Icons.open_in_new_rounded,
+                height: 36,
+                fontSize: 11.5,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                onPressed: () => _openLink(context, info),
               ),
             ],
           ),
-        ),
+        ],
       ),
     );
   }
@@ -740,17 +452,9 @@ class _LeftRail extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 2, 8, 10),
-            child: Text(
-              'MESH MODULES',
-              style: context.pStyle(
-                size: 10,
-                weight: FontWeight.w800,
-                letterSpacing: 1.1,
-                color: context.pMuted,
-              ),
-            ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(8, 4, 8, 14),
+            child: PimpoLogo(iconSize: 32),
           ),
           Expanded(
             child: ListView(
@@ -761,15 +465,12 @@ class _LeftRail extends StatelessWidget {
                     label: _tabLabels[i],
                     icon: _tabIcons[i],
                     selected: controller.tabIndex == i,
-                    badge: i == 1 && unread > 0
-                        ? '$unread'
-                        : (i == 6 && controller.hasActiveSos ? 'LIVE' : null),
+                    badge: i == 1 && unread > 0 ? '$unread' : null,
                     onTap: () => controller.selectTab(i),
                   ),
               ],
             ),
           ),
-          const SizedBox(height: 10),
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(11),
@@ -778,33 +479,23 @@ class _LeftRail extends StatelessWidget {
               borderRadius: BorderRadius.circular(14),
               border: Border.all(color: context.pLine),
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
               children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    const Icon(Icons.sensors_rounded, size: 14, color: PimpoColors.mint),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        '${controller.activeNodeCount} peers',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.pStyle(size: 11.5, weight: FontWeight.w800),
-                      ),
-                    ),
-                    Text(
-                      controller.rangeLabel,
-                      style: context.pStyle(size: 10.5, weight: FontWeight.w700, color: context.pMuted),
-                    ),
-                  ],
+                Icon(
+                  controller.cloudSyncOnline ? Icons.cloud_done_rounded : Icons.cloud_off_rounded,
+                  size: 15,
+                  color: controller.cloudSyncOnline ? PimpoColors.mint : PimpoColors.amber,
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  '${controller.relayMode ? 'Relay on' : 'Relay off'} • DTN ${controller.queuedDtnCount}',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.pStyle(size: 10.5, color: context.pMuted),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Text(
+                    controller.cloudSyncOnline
+                        ? (controller.outboxCount > 0 ? 'Syncing ${controller.outboxCount} item${controller.outboxCount == 1 ? '' : 's'}…' : 'All caught up')
+                        : 'Offline${controller.outboxCount > 0 ? ' • ${controller.outboxCount} queued' : ''}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.pStyle(size: 10.5, weight: FontWeight.w700, color: context.pMuted),
+                  ),
                 ),
               ],
             ),
@@ -832,9 +523,6 @@ class _RailItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool sos = label == 'SOS';
-    final Gradient gradient = sos ? PimpoColors.coralGradient : PimpoColors.tealGradient;
-    final Color fg = selected ? (sos ? Colors.white : PimpoColors.ink) : context.pInk;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -846,26 +534,21 @@ class _RailItem extends StatelessWidget {
           margin: const EdgeInsets.only(bottom: 6),
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
-            gradient: selected ? gradient : null,
-            color: selected ? null : Colors.transparent,
+            gradient: selected ? PimpoColors.tealGradient : null,
             borderRadius: BorderRadius.circular(14),
             boxShadow: selected
                 ? <BoxShadow>[
                     BoxShadow(
-                      color: (sos ? PimpoColors.coral : PimpoColors.teal).withValues(alpha: 0.28),
-                      blurRadius: 16,
-                      offset: const Offset(0, 7),
+                      color: PimpoColors.teal.withValues(alpha: 0.26),
+                      blurRadius: 15,
+                      offset: const Offset(0, 6),
                     ),
                   ]
                 : null,
           ),
           child: Row(
             children: <Widget>[
-              Icon(
-                icon,
-                size: 20,
-                color: selected ? fg : (sos ? PimpoColors.coral : context.pMuted),
-              ),
+              Icon(icon, size: 20, color: selected ? PimpoColors.ink : context.pMuted),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
@@ -875,7 +558,7 @@ class _RailItem extends StatelessWidget {
                   style: context.pStyle(
                     size: 13,
                     weight: selected ? FontWeight.w800 : FontWeight.w600,
-                    color: selected ? fg : context.pInk,
+                    color: selected ? PimpoColors.ink : context.pInk,
                   ),
                 ),
               ),
@@ -883,9 +566,7 @@ class _RailItem extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
-                    color: selected
-                        ? Colors.white.withValues(alpha: 0.26)
-                        : (sos ? PimpoColors.coral : PimpoColors.teal).withValues(alpha: 0.2),
+                    color: selected ? Colors.white.withValues(alpha: 0.28) : PimpoColors.coral,
                     borderRadius: BorderRadius.circular(8),
                   ),
                   child: Text(
@@ -893,7 +574,7 @@ class _RailItem extends StatelessWidget {
                     style: context.pStyle(
                       size: 9,
                       weight: FontWeight.w800,
-                      color: selected ? fg : (sos ? PimpoColors.coral : context.pAccent),
+                      color: selected ? PimpoColors.ink : Colors.white,
                     ),
                   ),
                 ),
@@ -927,9 +608,7 @@ class _BottomNav extends StatelessWidget {
                 label: _tabLabels[i],
                 icon: _tabIcons[i],
                 selected: controller.tabIndex == i,
-                indicator: i == 1 && unread > 0
-                    ? '$unread'
-                    : (i == 6 && controller.hasActiveSos ? '!' : null),
+                indicator: i == 1 && unread > 0 ? '$unread' : null,
                 onTap: () => controller.selectTab(i),
               ),
             ),
@@ -956,8 +635,7 @@ class _BottomNavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool sos = label == 'SOS';
-    final Color accent = sos ? PimpoColors.coral : context.pAccent;
+    final Color accent = context.pAccent;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -973,20 +651,14 @@ class _BottomNavItem extends StatelessWidget {
                 children: <Widget>[
                   AnimatedContainer(
                     duration: const Duration(milliseconds: 160),
-                    width: 38,
+                    width: 40,
                     height: 28,
                     decoration: BoxDecoration(
-                      color: selected
-                          ? (sos ? PimpoColors.coral : PimpoColors.teal.withValues(alpha: 0.20))
-                          : Colors.transparent,
+                      color: selected ? PimpoColors.teal.withValues(alpha: 0.20) : Colors.transparent,
                       borderRadius: BorderRadius.circular(10),
                     ),
                     alignment: Alignment.center,
-                    child: Icon(
-                      icon,
-                      size: 19,
-                      color: selected ? (sos ? Colors.white : accent) : context.pMuted,
-                    ),
+                    child: Icon(icon, size: 20, color: selected ? accent : context.pMuted),
                   ),
                   if (indicator != null)
                     Positioned(
@@ -996,19 +668,14 @@ class _BottomNavItem extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                         constraints: const BoxConstraints(minWidth: 14),
                         decoration: BoxDecoration(
-                          color: sos ? PimpoColors.coral : PimpoColors.coral,
+                          color: PimpoColors.coral,
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(color: context.pCard, width: 1.5),
                         ),
                         alignment: Alignment.center,
                         child: Text(
                           indicator!,
-                          style: context.pStyle(
-                            size: 8,
-                            weight: FontWeight.w800,
-                            color: Colors.white,
-                            height: 1.1,
-                          ),
+                          style: context.pStyle(size: 8, weight: FontWeight.w800, color: Colors.white, height: 1.1),
                         ),
                       ),
                     ),
@@ -1020,9 +687,9 @@ class _BottomNavItem extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: context.pStyle(
-                  size: 9.5,
+                  size: 10,
                   weight: selected ? FontWeight.w800 : FontWeight.w600,
-                  color: selected ? (sos ? PimpoColors.coral : context.pInk) : context.pMuted,
+                  color: selected ? context.pInk : context.pMuted,
                   height: 1.1,
                 ),
               ),

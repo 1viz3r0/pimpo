@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
@@ -572,14 +574,49 @@ List<Color> pimpoAvatarPalette(String name) {
 }
 
 class AvatarCircle extends StatelessWidget {
-  const AvatarCircle({super.key, required this.name, this.size = 40, this.palette});
+  const AvatarCircle({
+    super.key,
+    required this.name,
+    this.size = 40,
+    this.palette,
+    this.imageBase64 = '',
+  });
 
   final String name;
   final double size;
   final List<Color>? palette;
+  final String imageBase64;
+
+  Uint8List? _decodeAvatar() {
+    final String raw = imageBase64.trim();
+    if (raw.isEmpty) return null;
+    try {
+      final Uint8List bytes = base64Decode(raw);
+      return bytes.isEmpty ? null : bytes;
+    } catch (_) {
+      return null;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final Uint8List? bytes = _decodeAvatar();
+    if (bytes != null) {
+      return ClipOval(
+        child: Image.memory(
+          bytes,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+          errorBuilder: (_, __, ___) => _initialsAvatar(context),
+        ),
+      );
+    }
+    return _initialsAvatar(context);
+  }
+
+  Widget _initialsAvatar(BuildContext context) {
     final List<Color> colors = palette ?? pimpoAvatarPalette(name);
     return Container(
       width: size,

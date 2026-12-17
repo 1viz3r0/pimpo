@@ -5,7 +5,16 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 typedef SupabaseRowHandler = void Function(String table, Map<String, dynamic> row);
 
-/// Thin, fail-safe wrapper around Supabase REST + Realtime + Storage.
+class AuthOutcome {
+  const AuthOutcome.ok([this.userId]) : ok = true, error = null;
+  const AuthOutcome.failure(this.error) : ok = false, userId = null;
+
+  final bool ok;
+  final String? error;
+  final String? userId;
+}
+
+/// Thin, fail-safe wrapper around Supabase REST + Auth + Realtime + Storage.
 /// Every network path catches errors so the app boots and works offline.
 class SupabaseService {
   SupabaseService._();
@@ -36,6 +45,9 @@ class SupabaseService {
   static bool get isInitialized => _initialized;
   static bool get online => _initialized && _online;
   static SupabaseClient? get client => _client;
+  static User? get currentUser => _ready ? _client!.auth.currentUser : null;
+  static String? get currentUserId => currentUser?.id;
+  static bool get isSignedIn => currentUserId != null;
 
   static void _setOnline(bool value) {
     if (_online == value) return;
@@ -62,6 +74,148 @@ class SupabaseService {
   }
 
   static bool get _ready => _initialized && _client != null;
+
+  static String _friendlyAuthError(Object error) {
+    final String raw = error.toString().toLowerCase();
+    if (raw.contains('invalid login credentials')) return 'Incorrect email or password.';
+    if (raw.contains('already registered') || raw.contains('already been registered')) {
+      return 'That email is already registered. Try logging in.';
+    }
+    if (raw.contains('duplicate key') || raw.contains('profiles_handle') || raw.contains('handle')) {
+      return 'That @handle is already taken. Try another.';
+    }
+    if (raw.contains('password') && raw.contains('at least')) return 'Password must be at least 6 characters.';
+    if (raw.contains('invalid email') || raw.contains('email address')) return 'Enter a valid email address.';
+    if (raw.contains('rate limit') || raw.contains('too many')) return 'Too many attempts. Please wait a moment.';
+    if (raw.contains('network') || raw.contains('socket') || raw.contains('failed host lookup')) {
+      return 'No internet connection. Check your network and try again.';
+    }
+    return 'Something went wrong. Please try again.';
+  }
+
+  static Future<AuthOutcome> signUpWithEmail({
+    required String email,
+    required String password,
+    required String handle,
+    required String displayName,
+    String bio = '',
+    String statusText = '',
+    String accentColor = '#02C39A',
+    String interests = '',
+    String area = '',
+    String publicKey = '',
+  }) async {
+    if (!_ready) return const AuthOutcome.failure('Service unavailable. Please check your internet and restart.');
+    try {
+      final AuthResponse response = await _client!.auth
+          .signUp(email: email.trim(), password: password)
+          .timeout(const Duration(seconds: 12));
+      final User? user = response.user ?? _client!.auth.currentUser;
+      if (user == null) {
+        return const AuthOutcome.failure('Check your email to confirm your account, then log in.');
+      }
+      final Map<String, dynamic> row = <String, dynamic>{
+        'id': user.id,
+        'handle': handle,
+        'display_name': displayName,
+        'bio': bio,
+        'status': 'pending',
+        'status_text': statusText,
+        'accent_color': accentColor,
+        'interests': interests,
+        'area': area,
+        'public_key': publicKey,
+        'last_seen': DateTime.now().toUtc().toIso8601String(),
+      };
+      await _client!.from('profiles').upsert(row).timeout(const Duration(seconds: 8));
+      _setOnline(true);
+      return AuthOutcome.ok(user.id);
+    } catch (error) {
+      _setOnline(false);
+      return AuthOutcome.failure(_friendlyAuthError(error));
+    }
+  }
+
+  static Future<AuthOutcome> signInWithPassword({required String email, required String password}) async {
+    if (!_ready) return const AuthOutcome.failure('Service unavailable. Please check your internet and restart.');
+    try {
+      final AuthResponse response = await _client!.auth
+          .signInWithPassword(email: email.trim(), password: password)
+          .timeout(const Duration(seconds: 12));
+      _setOnline(true);
+      final String? userId = response.user?.id ?? _client!.auth.currentUser?.id;
+      if (userId == null) return const AuthOutcome.failure('Could not sign in. Please try again.');
+      return AuthOutcome.ok(userId);
+    } catch (error) {
+      return AuthOutcome.failure(_friendlyAuthError(error));
+    }
+  }
+
+  static Future<void> signOut() async {
+    if (!_ready) return;
+    try {
+      await _client!.auth.signOut().timeout(const Duration(seconds: 8));
+    } catch (_) {
+      // Local state is cleared by the controller even if network sign-out fails.
+    }
+  }
+
+  static Future<Map<String, dynamic>?> fetchProfile(String id) async {
+    if (!_ready || id.isEmpty) return null;
+    try {
+      final List<dynamic> rows = await _client!
+          .from('profiles')
+          .select()
+          .eq('id', id)
+          .limit(1)
+          .timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      for (final dynamic row in rows) {
+        if (row is Map) return Map<String, dynamic>.from(row);
+      }
+      return null;
+    } catch (_) {
+      _setOnline(false);
+      return null;
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> fetchProfiles() async {
+    if (!_ready) return const <Map<String, dynamic>>[];
+    try {
+      final List<dynamic> rows = await _client!
+          .from('profiles')
+          .select()
+          .order('last_seen', ascending: false)
+          .limit(500)
+          .timeout(const Duration(seconds: 8));
+      _setOnline(true);
+      return rows
+          .whereType<Map>()
+          .map((Map row) => Map<String, dynamic>.from(row))
+          .toList(growable: false);
+    } catch (_) {
+      _setOnline(false);
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  static Future<bool> updateProfileFields(String id, Map<String, dynamic> fields) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('profiles').update(fields).eq('id', id).timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> updateProfileStatus(String id, String status) async {
+    if (id.isEmpty) return false;
+    return updateProfileFields(id, <String, dynamic>{'status': status});
+  }
 
   static Future<bool> pingHealth() async {
     if (!_ready) return false;
@@ -174,7 +328,7 @@ class SupabaseService {
     }
   }
 
-  static Future<void> upsertProfile({
+  static Future<bool> upsertProfile({
     required String id,
     required String handle,
     required String displayName,
@@ -183,8 +337,13 @@ class SupabaseService {
     double? lat,
     double? lng,
     String area = '',
+    String? status,
+    String? statusText,
+    String? accentColor,
+    String? interests,
+    String? avatarBase64,
   }) async {
-    if (!_ready) return;
+    if (!_ready) return false;
     try {
       final Map<String, dynamic> row = <String, dynamic>{
         'id': id,
@@ -193,16 +352,25 @@ class SupabaseService {
         'bio': bio,
         'public_key': publicKey,
         'last_seen': DateTime.now().toUtc().toIso8601String(),
+        if (status != null) 'status': status,
+        if (statusText != null) 'status_text': statusText,
+        if (accentColor != null) 'accent_color': accentColor,
+        if (interests != null) 'interests': interests,
+        if (avatarBase64 != null) 'avatar_base64': avatarBase64,
       };
       if (lat != null && lng != null) {
         row['lat'] = lat;
         row['lng'] = lng;
         row['area'] = area;
+      } else if (area.isNotEmpty) {
+        row['area'] = area;
       }
-      await _client!.from('profiles').upsert(row).timeout(const Duration(seconds: 5));
+      await _client!.from('profiles').upsert(row).timeout(const Duration(seconds: 6));
       _setOnline(true);
+      return true;
     } catch (_) {
       _setOnline(false);
+      return false;
     }
   }
 
@@ -221,7 +389,7 @@ class SupabaseService {
     }
   }
 
-  static Future<void> insertPost({
+  static Future<bool> insertPost({
     required String id,
     required String authorId,
     required String authorName,
@@ -235,7 +403,7 @@ class SupabaseService {
     Map<String, dynamic>? poll,
     DateTime? createdAt,
   }) async {
-    if (!_ready) return;
+    if (!_ready) return false;
     try {
       await _client!.from('pulse_posts').upsert(<String, dynamic>{
         'id': id,
@@ -252,8 +420,10 @@ class SupabaseService {
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
       }).timeout(const Duration(seconds: 5));
       _setOnline(true);
+      return true;
     } catch (_) {
       _setOnline(false);
+      return false;
     }
   }
 
@@ -294,7 +464,7 @@ class SupabaseService {
     }
   }
 
-  static Future<void> insertComment({
+  static Future<bool> insertComment({
     required String id,
     required String postId,
     required String authorId,
@@ -302,7 +472,7 @@ class SupabaseService {
     required String content,
     DateTime? createdAt,
   }) async {
-    if (!_ready) return;
+    if (!_ready) return false;
     try {
       await _client!.from('pulse_comments').upsert(<String, dynamic>{
         'id': id,
@@ -313,12 +483,14 @@ class SupabaseService {
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
       }).timeout(const Duration(seconds: 5));
       _setOnline(true);
+      return true;
     } catch (_) {
       _setOnline(false);
+      return false;
     }
   }
 
-  static Future<void> insertStory({
+  static Future<bool> insertStory({
     required String id,
     required String authorId,
     required String authorName,
@@ -331,7 +503,7 @@ class SupabaseService {
     DateTime? createdAt,
     DateTime? expiresAt,
   }) async {
-    if (!_ready) return;
+    if (!_ready) return false;
     try {
       final DateTime created = createdAt ?? DateTime.now();
       await _client!.from('stories').upsert(<String, dynamic>{
@@ -348,8 +520,10 @@ class SupabaseService {
         'expires_at': (expiresAt ?? created.add(const Duration(hours: 24))).toUtc().toIso8601String(),
       }).timeout(const Duration(seconds: 5));
       _setOnline(true);
+      return true;
     } catch (_) {
       _setOnline(false);
+      return false;
     }
   }
 
@@ -375,7 +549,7 @@ class SupabaseService {
     }
   }
 
-  static Future<void> upsertRoom({
+  static Future<bool> upsertRoom({
     required String id,
     required String name,
     String topic = '',
@@ -384,7 +558,7 @@ class SupabaseService {
     int members = 1,
     DateTime? createdAt,
   }) async {
-    if (!_ready || id.isEmpty) return;
+    if (!_ready || id.isEmpty) return false;
     try {
       await _client!.from('rooms').upsert(<String, dynamic>{
         'id': id,
@@ -396,12 +570,14 @@ class SupabaseService {
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
       }).timeout(const Duration(seconds: 5));
       _setOnline(true);
+      return true;
     } catch (_) {
       _setOnline(false);
+      return false;
     }
   }
 
-  static Future<void> insertMessage({
+  static Future<bool> insertMessage({
     required String id,
     required String roomId,
     required String kind,
@@ -411,7 +587,7 @@ class SupabaseService {
     required String content,
     DateTime? createdAt,
   }) async {
-    if (!_ready) return;
+    if (!_ready) return false;
     try {
       await _client!.from('circle_messages').upsert(<String, dynamic>{
         'id': id,
@@ -424,8 +600,10 @@ class SupabaseService {
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
       }).timeout(const Duration(seconds: 5));
       _setOnline(true);
+      return true;
     } catch (_) {
       _setOnline(false);
+      return false;
     }
   }
 

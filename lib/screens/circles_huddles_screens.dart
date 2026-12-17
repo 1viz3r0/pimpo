@@ -99,7 +99,7 @@ class _CirclesScreenState extends State<CirclesScreen> {
     );
     if (!mounted) return;
     _scrollToEnd();
-    showPimpoToast(context, 'Voice note queued for ${thread.title} • ${seconds}s');
+    showPimpoToast(context, 'Voice note sent to ${thread.title} • ${seconds}s');
   }
 
   @override
@@ -139,14 +139,14 @@ class _CirclesScreenState extends State<CirclesScreen> {
                           ),
                           const SizedBox(width: 10),
                           Text(
-                            'Circles',
+                            'Chats',
                             style: context.pStyle(size: 24, weight: FontWeight.w800, letterSpacing: -0.4),
                           ),
                         ],
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Live rooms, direct chats and verified broadcasts — synced online, queued if offline.',
+                        'Rooms and private messages, all in one place.',
                         style: context.pStyle(size: 12.5, color: context.pMuted),
                       ),
                     ],
@@ -154,13 +154,12 @@ class _CirclesScreenState extends State<CirclesScreen> {
                   ConstrainedBox(
                     constraints: BoxConstraints(maxWidth: math.min(420.0, constraints.maxWidth - 28)),
                     child: PimpoSegmented(
-                      labels: const <String>['Rooms', 'Direct', 'Broadcast'],
+                      labels: const <String>['Rooms', 'Direct'],
                       icons: const <IconData>[
                         Icons.forum_rounded,
                         Icons.chat_bubble_rounded,
-                        Icons.campaign_rounded,
                       ],
-                      selectedIndex: c.circleTab,
+                      selectedIndex: c.circleTab == 0 ? 0 : 1,
                       onChanged: _onTabChanged,
                       expand: true,
                     ),
@@ -253,9 +252,8 @@ class _ThreadList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String label = switch (controller.circleTab) {
-      1 => 'Direct channels',
-      2 => 'Broadcast desks',
-      _ => 'Neighbour rooms',
+      1 => 'Direct messages',
+      _ => 'Rooms',
     };
     final bool isRooms = controller.circleTab == 0;
     return Container(
@@ -518,7 +516,7 @@ class _ThreadTile extends StatelessWidget {
       CircleKind.broadcast => PimpoColors.warmCoral,
     };
     final String preview = last == null
-        ? (thread.kind == CircleKind.direct ? 'Start a direct mesh chat' : 'No messages yet')
+        ? (thread.kind == CircleKind.direct ? 'Start a private chat' : 'No messages yet')
         : '${last.mine ? 'You' : last.senderName}: ${last.voiceSeconds != null ? '🎙 Voice note' : last.text}';
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -804,8 +802,8 @@ class _ChatPane extends StatelessWidget {
                       child: PimpoEmptyState(
                         title: 'Quiet channel',
                         message: thread.kind == CircleKind.direct
-                            ? 'Send a message or voice note — it will be queued in the DTN store and relayed hop by hop.'
-                            : 'Start the conversation. Everything is signed and relayed peer to peer.',
+                            ? 'Send a message or voice note — it will be delivered when you are online.'
+                            : 'Start the conversation. Messages sync live with everyone in the room.',
                         icon: Icons.forum_rounded,
                       ),
                     ),
@@ -1052,8 +1050,8 @@ class _MessageBubble extends StatelessWidget {
                 const SizedBox(width: 3),
                 Text(
                   message.delivery == DeliveryState.relayed
-                      ? 'Relayed • ${message.hops} hops'
-                      : 'Queued in DTN • awaiting relay',
+                      ? 'Sent • ${message.hops} hop${message.hops == 1 ? '' : 's'}'
+                      : 'Sending…',
                   style: context.pStyle(
                     size: 10.5,
                     weight: FontWeight.w700,
@@ -1716,7 +1714,7 @@ class _HuddlesScreenState extends State<HuddlesScreen> with SingleTickerProvider
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  'Relayed over mesh • TTL 5',
+                  'Shared with the community',
                   textAlign: TextAlign.end,
                   style: context.pStyle(size: 10, color: context.pMuted),
                 ),
