@@ -73,6 +73,7 @@ class MeshPacket {
     this.hops = 0,
     required this.timestamp,
     required this.signature,
+    this.crypto,
   });
 
   factory MeshPacket.create({
@@ -110,6 +111,9 @@ class MeshPacket {
   final int timestamp;
   final String signature;
 
+  /// Optional hardware/software Ed25519 signature envelope.
+  final Map<String, dynamic>? crypto;
+
   String get wire => jsonEncode(toJson());
 
   MeshPacket copyWith({int? ttl, int? hops}) {
@@ -123,6 +127,7 @@ class MeshPacket {
       hops: hops ?? this.hops,
       timestamp: timestamp,
       signature: signature,
+      crypto: crypto,
     );
   }
 
@@ -136,6 +141,7 @@ class MeshPacket {
         'hops': hops,
         'timestamp': timestamp,
         'signature': signature,
+        if (crypto != null) 'crypto': crypto,
       };
 
   factory MeshPacket.fromJson(Map<String, dynamic> json) {
@@ -152,6 +158,9 @@ class MeshPacket {
       hops: (json['hops'] as num?)?.toInt() ?? 0,
       timestamp: (json['timestamp'] as num?)?.toInt() ?? DateTime.now().millisecondsSinceEpoch,
       signature: (json['signature'] ?? '').toString(),
+      crypto: json['crypto'] is Map
+          ? Map<String, dynamic>.from(json['crypto'] as Map)
+          : null,
     );
   }
 

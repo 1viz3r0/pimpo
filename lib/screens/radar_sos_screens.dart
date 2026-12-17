@@ -20,6 +20,44 @@ Color _transportColor(String transport) {
   return PimpoColors.teal;
 }
 
+class _LiveStatusBar extends StatelessWidget {
+  const _LiveStatusBar({required this.controller});
+
+  final PimpoController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool cloud = controller.cloudSyncOnline;
+    final bool mesh = controller.offlineMeshActive;
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        PimpoSegmented(
+          labels: const <String>['Live Only', 'Show Demo'],
+          selectedIndex: controller.showDemo ? 1 : 0,
+          onChanged: (int index) => controller.setShowDemo(index == 1),
+        ),
+        PimpoBadge(
+          label: 'Cloud Sync ${cloud ? 'Connected' : 'Offline'}',
+          color: cloud ? PimpoColors.mint : PimpoColors.darkMuted,
+          icon: cloud ? Icons.cloud_done_rounded : Icons.cloud_off_rounded,
+          filled: cloud,
+          fontSize: 9.5,
+        ),
+        PimpoBadge(
+          label: 'Offline Mesh ${mesh ? 'Connected' : 'Offline'}',
+          color: mesh ? PimpoColors.teal : PimpoColors.darkMuted,
+          icon: mesh ? Icons.wifi_tethering_rounded : Icons.wifi_tethering_off_rounded,
+          filled: mesh,
+          fontSize: 9.5,
+        ),
+      ],
+    );
+  }
+}
+
 class RadarScreen extends StatefulWidget {
   const RadarScreen({super.key, required this.controller});
 
@@ -184,6 +222,8 @@ class _RadarHeader extends StatelessWidget {
               'Passive mesh telemetry — see every radio, relay depth and store-and-forward queue.',
               style: context.pStyle(size: 12.5, color: PimpoColors.darkMuted),
             ),
+            const SizedBox(height: 10),
+            _LiveStatusBar(controller: controller),
           ],
         ),
         GradientButton(
@@ -352,7 +392,6 @@ class _RadarCard extends StatelessWidget {
                 _LegendDot(color: PimpoColors.teal, label: 'BLE'),
                 _LegendDot(color: PimpoColors.sky, label: 'Wi-Fi Direct'),
                 _LegendDot(color: PimpoColors.mint, label: 'LAN UDP'),
-                _LegendDot(color: PimpoColors.warmCoral, label: 'LoRa IN865'),
               ],
             ),
           ),
@@ -683,6 +722,11 @@ class _RadarTelemetryCard extends StatelessWidget {
                   runSpacing: 6,
                   children: <Widget>[
                     PimpoBadge(
+                      label: controller.internetActive ? 'Internet relay connected' : 'Internet relay offline',
+                      color: controller.internetActive ? PimpoColors.mint : PimpoColors.darkMuted,
+                      fontSize: 9,
+                    ),
+                    PimpoBadge(
                       label: controller.lanActive ? 'LAN active' : 'LAN idle',
                       color: controller.lanActive ? PimpoColors.mint : PimpoColors.darkMuted,
                       fontSize: 9,
@@ -827,16 +871,9 @@ class _RadarTogglesCard extends StatelessWidget {
           _RadarToggleRow(
             icon: Icons.wifi_rounded,
             title: 'Wi-Fi + LAN',
-            subtitle: 'UDP 45454 broadcast + TCP 45455 relay',
+            subtitle: 'Phone Wi-Fi + LAN UDP 45454 / TCP 45455 relay',
             value: controller.wifiEnabled,
             onChanged: (bool v) => controller.wifiEnabled = v,
-          ),
-          _RadarToggleRow(
-            icon: Icons.cell_tower_rounded,
-            title: 'LoRa IN865',
-            subtitle: 'Hilltop long-range gateway (8.2 km)',
-            value: controller.loraEnabled,
-            onChanged: (bool v) => controller.loraEnabled = v,
             last: true,
           ),
         ],
@@ -1212,6 +1249,8 @@ class _SosHeader extends StatelessWidget {
               'Emergency broadcast that jumps every queue and radio — works with zero internet.',
               style: context.pStyle(size: 12.5, color: PimpoColors.darkMuted),
             ),
+            const SizedBox(height: 10),
+            _LiveStatusBar(controller: controller),
           ],
         ),
         Row(
@@ -1770,7 +1809,7 @@ class _AckLogCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final List<SosLogEntry> logs = controller.sosLogs;
+    final List<SosLogEntry> logs = controller.visibleSosLogs;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(16),
@@ -1925,6 +1964,8 @@ class _SosLogTile extends StatelessWidget {
                         ),
                         if (isAck)
                           const PimpoBadge(label: 'ACK', color: PimpoColors.mint, fontSize: 8.5),
+                        if (entry.demo)
+                          const PimpoBadge(label: 'DEMO', color: PimpoColors.amber, fontSize: 8.5),
                         if (entry.mine)
                           const PimpoBadge(label: 'This device', color: PimpoColors.coral, fontSize: 8.5),
                       ],
@@ -1969,7 +2010,7 @@ class _SosInfoCard extends StatelessWidget {
           const SizedBox(height: 10),
           const _SosInfoLine(text: 'TTL 7 — two extra hops beyond normal TTL 5 packets.'),
           const _SosInfoLine(text: 'Priority flood jumps the DTN queue and overrides relay sleep.'),
-          const _SosInfoLine(text: 'Fans out over BLE, Wi-Fi Direct, LAN UDP/TCP and LoRa IN865.'),
+          const _SosInfoLine(text: 'Fans out over BLE, Wi-Fi Direct, LAN UDP/TCP and Cloud Sync.'),
           const _SosInfoLine(text: 'Every ACK, relay receipt and stand-down lands in the log.'),
         ],
       ),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/app_state.dart';
+import 'core/supabase_service.dart';
 import 'core/theme.dart';
 import 'core/widgets.dart';
 import 'screens/circles_huddles_screens.dart';
@@ -22,6 +24,7 @@ Future<void> main() async {
       systemNavigationBarColor: Colors.transparent,
     ),
   );
+  await SupabaseService.init();
   final SharedPreferences prefs = await SharedPreferences.getInstance();
   final PimpoController controller = PimpoController(prefs);
   await controller.init();
@@ -99,11 +102,18 @@ class PimpoShell extends StatefulWidget {
 }
 
 class _PimpoShellState extends State<PimpoShell> {
+  bool _profilePromptShown = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) widget.controller.startMesh();
+      if (!mounted) return;
+      widget.controller.startMesh();
+      if (!widget.controller.hasCustomProfile && !_profilePromptShown) {
+        _profilePromptShown = true;
+        unawaited(showProfileDialog(context, widget.controller, firstLaunch: true));
+      }
     });
   }
 
@@ -322,41 +332,339 @@ class _ProfileChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String first = controller.identity.name.split(' ').first;
-    return Container(
-      padding: EdgeInsets.fromLTRB(5, 5, compact ? 8 : 12, 5),
-      decoration: BoxDecoration(
-        color: context.pCard,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: context.pLine),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          AvatarCircle(name: controller.identity.name, size: 26),
-          if (showName) ...<Widget>[
-            const SizedBox(width: 6),
-            if (compact)
-              Text(
-                first,
-                style: context.pStyle(size: 11.5, weight: FontWeight.w700),
-              )
-            else
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
+    final String subtitle = controller.hasCustomProfile
+        ? controller.handleLabel
+        : 'Mesh ID • ${controller.identity.shortId}';
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => unawaited(showProfileDialog(context, controller)),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(5, 5, compact ? 8 : 12, 5),
+          decoration: BoxDecoration(
+            color: context.pCard,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: context.pLine),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              AvatarCircle(name: controller.identity.name, size: 26),
+              if (showName) ...<Widget>[
+                const SizedBox(width: 6),
+                if (compact)
                   Text(
-                    controller.identity.name,
-                    style: context.pStyle(size: 11.5, weight: FontWeight.w700, height: 1.15),
+                    first,
+                    style: context.pStyle(size: 11.5, weight: FontWeight.w700),
+                  )
+                else
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        controller.identity.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.pStyle(size: 11.5, weight: FontWeight.w700, height: 1.15),
+                      ),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.pStyle(size: 9.5, color: context.pMuted, height: 1.2),
+                      ),
+                    ],
                   ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+Future<void> showProfileDialog(
+  BuildContext context,
+  PimpoController controller, {
+  bool firstLaunch = false,
+}) {
+  return showDialog<void>(
+    context: context,
+    barrierDismissible: !firstLaunch,
+    builder: (BuildContext dialogContext) => _ProfileDialog(
+      controller: controller,
+      firstLaunch: firstLaunch,
+    ),
+  );
+}
+
+class _ProfileDialog extends StatefulWidget {
+  const _ProfileDialog({required this.controller, required this.firstLaunch});
+
+  final PimpoController controller;
+  final bool firstLaunch;
+
+  @override
+  State<_ProfileDialog> createState() => _ProfileDialogState();
+}
+
+class _ProfileDialogState extends State<_ProfileDialog> {
+  late final TextEditingController _name;
+  late final TextEditingController _handle;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _name = TextEditingController(text: widget.controller.identity.name);
+    _handle = TextEditingController(text: widget.controller.handle);
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _handle.dispose();
+    super.dispose();
+  }
+
+  String _cleanHandle(String raw) {
+    String clean = raw.trim().toLowerCase();
+    while (clean.startsWith('@')) {
+      clean = clean.substring(1);
+    }
+    clean = clean.replaceAll(RegExp(r'[^a-z0-9_.]'), '');
+    if (clean.length > 24) clean = clean.substring(0, 24);
+    return clean;
+  }
+
+  Future<void> _copyPhrase() async {
+    await Clipboard.setData(ClipboardData(text: widget.controller.crypto.recoveryPhrase));
+    if (!mounted) return;
+    showPimpoToast(context, '12-word recovery phrase copied.');
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    final String cleanHandle = _cleanHandle(_handle.text);
+    if (cleanHandle.isEmpty) {
+      setState(() => _error = 'Choose an @handle with letters, numbers, _ or .');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    await widget.controller.updateProfile(name: _name.text, handle: cleanHandle);
+    if (!mounted) return;
+    showPimpoToast(context, 'Profile saved — signed as ${widget.controller.identity.name}.');
+    Navigator.of(context).pop();
+  }
+
+  InputDecoration _decoration(BuildContext context, String hint, {String? prefixText}) {
+    return InputDecoration(
+      hintText: hint,
+      hintStyle: context.pStyle(size: 12.5, color: context.pMuted),
+      prefixText: prefixText,
+      prefixStyle: context.pStyle(size: 13, weight: FontWeight.w700, color: context.pAccent),
+      filled: true,
+      fillColor: context.pField,
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(13),
+        borderSide: BorderSide(color: context.pLine),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(13),
+        borderSide: BorderSide(color: context.pLine),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(13),
+        borderSide: const BorderSide(color: PimpoColors.mint, width: 1.4),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final PimpoController controller = widget.controller;
+    final double maxHeight = MediaQuery.sizeOf(context).height * 0.88;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(16),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: 460, maxHeight: maxHeight),
+        child: PimpoCard(
+          radius: 24,
+          padding: const EdgeInsets.all(20),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: PimpoColors.teal.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(Icons.badge_rounded, size: 19, color: PimpoColors.mint),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            widget.firstLaunch ? 'Set up your profile' : 'Mesh profile',
+                            style: context.pStyle(size: 18, weight: FontWeight.w800),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            widget.firstLaunch
+                                ? 'Pick a name and @handle — stored only on this device.'
+                                : 'Edit how neighbours see you on the mesh.',
+                            style: context.pStyle(size: 11.5, color: context.pMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                    PimpoIconButton(
+                      icon: Icons.close_rounded,
+                      size: 32,
+                      onTap: () => Navigator.of(context).pop(),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Text('Display name', style: context.pStyle(size: 11.5, weight: FontWeight.w800)),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: _name,
+                  style: context.pStyle(size: 13),
+                  textInputAction: TextInputAction.next,
+                  decoration: _decoration(context, 'Your name on the mesh'),
+                ),
+                const SizedBox(height: 12),
+                Text('Handle', style: context.pStyle(size: 11.5, weight: FontWeight.w800)),
+                const SizedBox(height: 6),
+                TextField(
+                  controller: _handle,
+                  style: context.pStyle(size: 13),
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _save(),
+                  decoration: _decoration(context, 'riverside_addie', prefixText: '@'),
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: context.pField,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: context.pLine),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          const Icon(Icons.key_rounded, size: 15, color: PimpoColors.mint),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              '12-WORD RECOVERY PHRASE',
+                              style: context.pStyle(
+                                size: 10,
+                                weight: FontWeight.w800,
+                                letterSpacing: 0.8,
+                                color: context.pMuted,
+                              ),
+                            ),
+                          ),
+                          PimpoIconButton(
+                            icon: Icons.copy_rounded,
+                            tooltip: 'Copy recovery phrase',
+                            size: 30,
+                            background: PimpoColors.teal.withValues(alpha: 0.14),
+                            color: PimpoColors.mint,
+                            onTap: _copyPhrase,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: <Widget>[
+                          for (int i = 0; i < controller.crypto.recoveryWords.length; i++)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: context.pCard,
+                                borderRadius: BorderRadius.circular(9),
+                                border: Border.all(color: context.pLine),
+                              ),
+                              child: Text(
+                                '${i + 1}. ${controller.crypto.recoveryWords[i]}',
+                                style: context.pStyle(size: 11, weight: FontWeight.w600),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Node ${controller.crypto.nodeId} • Ed25519 public key ${controller.crypto.publicKey.substring(0, 12)}…',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.pStyle(size: 10, color: context.pMuted, height: 1.35),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_error != null) ...<Widget>[
+                  const SizedBox(height: 10),
                   Text(
-                    'Mesh ID • ${controller.identity.shortId}',
-                    style: context.pStyle(size: 9.5, color: context.pMuted, height: 1.2),
+                    _error!,
+                    style: context.pStyle(size: 12, weight: FontWeight.w700, color: PimpoColors.coral),
                   ),
                 ],
-              ),
-          ],
-        ],
+                const SizedBox(height: 16),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: GradientButton(
+                        label: widget.firstLaunch ? 'Not now' : 'Cancel',
+                        height: 44,
+                        expand: true,
+                        gradient: LinearGradient(colors: <Color>[context.pField, context.pField]),
+                        foreground: context.pInk,
+                        onPressed: _saving ? null : () => Navigator.of(context).pop(),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: GradientButton(
+                        label: _saving ? 'Saving…' : 'Save profile',
+                        icon: Icons.check_rounded,
+                        height: 44,
+                        expand: true,
+                        onPressed: _saving ? null : _save,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

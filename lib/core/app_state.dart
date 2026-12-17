@@ -1,12 +1,34 @@
 import 'package:flutter/material.dart' show ThemeMode;
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'crypto_bridge.dart';
 import 'mesh_engine.dart';
 import 'mesh_models.dart';
+import 'supabase_service.dart';
+
+class UserProfile {
+  UserProfile({
+    required this.id,
+    required this.handle,
+    required this.displayName,
+    this.bio = '',
+    this.publicKey = '',
+    this.lastSeen,
+  });
+
+  final String id;
+  String handle;
+  String displayName;
+  String bio;
+  String publicKey;
+  DateTime? lastSeen;
+}
 
 enum DeliveryState { queued, relayed }
 
@@ -58,6 +80,9 @@ class PulsePost {
     List<PulseComment>? comments,
     this.delivery = DeliveryState.relayed,
     this.hops = 1,
+    this.photoBase64,
+    this.imageUrl,
+    this.authorHandle = '',
   }) : comments = comments ?? <PulseComment>[];
 
   final String id;
@@ -70,6 +95,9 @@ class PulsePost {
   final String location;
   final int ttl;
   final bool humanPosted;
+  final String? photoBase64;
+  String? imageUrl;
+  final String authorHandle;
   int likes;
   bool likedByMe;
   int relays;
@@ -133,8 +161,8 @@ class CircleThread {
   }) : messages = messages ?? <CircleMessage>[];
 
   final String id;
-  final String title;
-  final String subtitle;
+  String title;
+  String subtitle;
   final CircleKind kind;
   final int members;
   final String? peerId;
@@ -303,6 +331,7 @@ class SosLogEntry {
     required this.message,
     required this.transport,
     this.mine = false,
+    this.demo = false,
   });
 
   final String id;
@@ -311,14 +340,23 @@ class SosLogEntry {
   final String message;
   final String transport;
   final bool mine;
+  final bool demo;
 }
 
 class PimpoController extends ChangeNotifier {
   PimpoController(this.prefs);
 
+  static const String _kProfile = 'pimpo_profile_v1';
+  static const String _kPulse = 'pimpo_pulse_v1';
+  static const String _kCircles = 'pimpo_circles_v1';
+  static const String _kSwaps = 'pimpo_swaps_v1';
+  static const String _kSos = 'pimpo_sos_v1';
+  static const String _kShowDemo = 'pimpo_show_demo';
+
   final SharedPreferences prefs;
   late MeshIdentity identity;
   late MeshEngine engine;
+  late PimpoCryptoBridge crypto;
 
   bool _disposed = false;
   Timer? _tickTimer;
@@ -330,9 +368,44 @@ class PimpoController extends ChangeNotifier {
   final Map<String, int> _huddleSpeakerIndex = <String, int>{};
   final Map<String, int> _huddleTurns = <String, int>{};
   bool _engineStarted = false;
+  int _agentSeq = 0;
 
   ThemeMode themeMode = ThemeMode.light;
   int tabIndex = 0;
+
+  static const Set<String> _demoPulseIds = <String>{
+    'pulse-water',
+    'pulse-road',
+    'pulse-hall',
+    'pulse-ride',
+    'pulse-lora',
+  };
+  static const Set<String> _demoThreadIds = <String>{
+    'room-community',
+    'room-relief',
+    'room-market',
+    'direct-meera',
+    'direct-kabir',
+    'direct-zoya',
+    'bc-alerts',
+    'bc-civic',
+  };
+  static const Set<String> _demoSwapIds = <String>{
+    'swap-drill',
+    'swap-tomato',
+    'swap-ride9',
+    'swap-solder',
+    'swap-auto',
+    'swap-loaf',
+    'swap-lantern',
+  };
+
+  // Profile
+  String handle = '';
+  bool showDemo = false;
+  bool _ollamaChecked = false;
+  bool ollamaAvailable = false;
+  String? _ollamaModel;
 
   // Pulse
   bool pulseDigest = false;
@@ -369,11 +442,24 @@ class PimpoController extends ChangeNotifier {
   // SOS
   SosCategory? activeSosCategory;
   DateTime? sosActivatedAt;
+  String? activeSosId;
   String sosNote = '';
   final List<SosLogEntry> sosLogs = <SosLogEntry>[];
 
+  // Discovered real users loaded from Supabase profiles / mesh.
+  final Map<String, UserProfile> profiles = <String, UserProfile>{};
+
   bool get isDarkMode => themeMode == ThemeMode.dark;
   bool get hasActiveSos => activeSosCategory != null;
+
+  String get displayName => identity.name;
+  String get handleLabel => handle.isEmpty ? '' : '@$handle';
+  bool get hasCustomProfile => handle.isNotEmpty;
+  bool get internetActive => engine.internetActive;
+  bool get offlineMeshActive => engine.meshActive;
+  bool get cloudSyncOnline => SupabaseService.online;
+  List<SosLogEntry> get visibleSosLogs =>
+      showDemo ? List<SosLogEntry>.unmodifiable(sosLogs) : sosLogs.where((SosLogEntry e) => !e.demo).toList();
 
   void _notify() {
     if (!_disposed) notifyListeners();
@@ -381,23 +467,881 @@ class PimpoController extends ChangeNotifier {
 
   Future<void> init() async {
     themeMode = prefs.getString('pimpo_theme_mode') == 'dark' ? ThemeMode.dark : ThemeMode.light;
+    showDemo = prefs.getBool(_kShowDemo) ?? false;
     identity = await MeshIdentity.loadOrCreate(prefs);
+    crypto = await LocalSoftwareCryptoBridge.loadOrCreate(prefs, preferredNodeId: identity.id);
+    if (crypto.nodeId != identity.id) {
+      identity = MeshIdentity(
+        id: crypto.nodeId,
+        name: identity.name,
+        device: identity.device,
+        createdAt: identity.createdAt,
+      );
+      await prefs.setString(MeshIdentity.prefsKey, jsonEncode(identity.toJson()));
+    }
+    _loadProfile();
     engine = MeshEngine(
       prefs: prefs,
       identity: identity,
+      crypto: crypto,
       onPacket: _onMeshPacket,
       onDelivered: _onPacketDelivered,
       onChanged: _onEngineChanged,
     );
     _seedStories();
-    _seedPulse();
-    _seedCircles();
     _seedHuddles();
-    _seedSwaps();
     _seedAgent();
-    _seedSosLogs();
     _seedDemoPeers();
+    _restorePulse();
+    _restoreCircles();
+    _restoreSwaps();
+    if (!_restoreSos()) {
+      _seedSosLogs();
+      _persistSos();
+    }
+    _applyDemoContent();
+    profiles[identity.id] = UserProfile(
+      id: identity.id,
+      handle: handle,
+      displayName: identity.name,
+      publicKey: crypto.publicKey,
+    );
     _tickTimer = Timer.periodic(const Duration(seconds: 1), _onTick);
+    await _syncFromCloud();
+    if (!_disposed && hasCustomProfile) {
+      unawaited(_syncProfileToCloud());
+    }
+  }
+
+  void _applyDemoContent() {
+    pulsePosts.removeWhere((PulsePost p) => _demoPulseIds.contains(p.id));
+    threads.removeWhere((CircleThread t) => _demoThreadIds.contains(t.id));
+    swapListings.removeWhere((SwapListing l) => _demoSwapIds.contains(l.id));
+    if (showDemo) {
+      _seedPulse();
+      _seedCircles();
+      _seedSwaps();
+    }
+    _activeThreadByTab.removeWhere((int _, String id) => threadById(id) == null);
+    for (final int tab in <int>[0, 1, 2]) {
+      if (_activeThreadByTab[tab] != null) continue;
+      final List<CircleThread> list = threadsForTab(tab);
+      if (list.isNotEmpty) _activeThreadByTab[tab] = list.first.id;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Supabase cloud history + realtime sync (deduped by id, safe offline)
+  // ---------------------------------------------------------------------------
+
+  Future<void> _syncFromCloud() async {
+    SupabaseService.onRow = _handleCloudRow;
+    final Map<String, List<Map<String, dynamic>>> data = await SupabaseService.fetchInitialData();
+    if (_disposed) return;
+    bool changed = false;
+    for (final Map<String, dynamic> row in data['profiles'] ?? const <Map<String, dynamic>>[]) {
+      if (_mergeProfileRow(row)) changed = true;
+    }
+    for (final Map<String, dynamic> row in data['pulse_posts'] ?? const <Map<String, dynamic>>[]) {
+      if (_upsertCloudPost(row)) changed = true;
+    }
+    for (final Map<String, dynamic> row in data['pulse_comments'] ?? const <Map<String, dynamic>>[]) {
+      if (_upsertCloudComment(row)) changed = true;
+    }
+    for (final Map<String, dynamic> row in data['swaps'] ?? const <Map<String, dynamic>>[]) {
+      if (_upsertCloudSwap(row)) changed = true;
+    }
+    for (final Map<String, dynamic> row in data['circle_messages'] ?? const <Map<String, dynamic>>[]) {
+      if (_ingestCloudMessage(row)) changed = true;
+    }
+    for (final Map<String, dynamic> row in data['sos_alerts'] ?? const <Map<String, dynamic>>[]) {
+      if (_ingestCloudSos(row)) changed = true;
+    }
+    SupabaseService.subscribeRealtime(handler: _handleCloudRow);
+    if (changed) {
+      _persistAll();
+      _notify();
+    }
+  }
+
+  void _handleCloudRow(String table, Map<String, dynamic> row) {
+    if (_disposed) return;
+    bool changed = false;
+    switch (table) {
+      case 'profiles':
+        changed = _mergeProfileRow(row);
+      case 'pulse_posts':
+        changed = _upsertCloudPost(row);
+      case 'pulse_comments':
+        changed = _upsertCloudComment(row);
+      case 'circle_messages':
+        changed = _ingestCloudMessage(row);
+      case 'swaps':
+        changed = _upsertCloudSwap(row);
+      case 'sos_alerts':
+        changed = _ingestCloudSos(row);
+    }
+    if (changed) {
+      _persistAll();
+      _notify();
+    }
+  }
+
+  DateTime _cloudDate(Object? value, [DateTime? fallback]) {
+    if (value is num) return DateTime.fromMillisecondsSinceEpoch(value.toInt());
+    final String raw = _str(value).trim();
+    if (raw.isNotEmpty) {
+      final DateTime? parsed = DateTime.tryParse(raw);
+      if (parsed != null) return parsed.toLocal();
+      final int? ms = int.tryParse(raw);
+      if (ms != null) return DateTime.fromMillisecondsSinceEpoch(ms);
+    }
+    return fallback ?? DateTime.now();
+  }
+
+  bool _mergeProfileRow(Map<String, dynamic> row) {
+    final String id = _str(row['id']).trim();
+    if (id.isEmpty) return false;
+    final String displayName = _str(row['display_name'], 'Neighbour').trim();
+    final UserProfile profile = UserProfile(
+      id: id,
+      handle: _sanitizeHandle(_str(row['handle'])),
+      displayName: displayName.isEmpty ? 'Neighbour' : displayName,
+      bio: _str(row['bio']),
+      publicKey: _str(row['public_key']),
+      lastSeen: row['last_seen'] == null ? null : _cloudDate(row['last_seen']),
+    );
+    profiles[id] = profile;
+    if (id == identity.id) return false;
+    if (profile.handle.isEmpty && profile.displayName.isEmpty) return false;
+    _ensureCloudDirectThread(profile);
+    return true;
+  }
+
+  void _ensureCloudDirectThread(UserProfile profile) {
+    final String title = profile.displayName;
+    final String subtitle = profile.handle.isEmpty ? 'Cloud sync • real user' : '@${profile.handle} • Cloud sync';
+    for (final CircleThread thread in threads) {
+      if (thread.kind == CircleKind.direct && thread.peerId == profile.id) {
+        thread.title = title;
+        thread.subtitle = subtitle;
+        return;
+      }
+    }
+    final CircleThread created = CircleThread(
+      id: 'direct-${profile.id}',
+      title: title,
+      subtitle: subtitle,
+      kind: CircleKind.direct,
+      members: 2,
+      peerId: profile.id,
+    );
+    threads.add(created);
+    _activeThreadByTab.putIfAbsent(1, () => created.id);
+  }
+
+  bool _upsertCloudPost(Map<String, dynamic> row) {
+    final String id = _str(row['id']).trim();
+    if (id.isEmpty) return false;
+    final int likes = _intOrNull(row['likes_count']) ?? 0;
+    final int relays = _intOrNull(row['relays_count']) ?? 0;
+    final String imageUrl = _str(row['image_url']).trim();
+    final PulsePost? existing = postById(id);
+    if (existing != null) {
+      bool changed = false;
+      if (existing.likes != likes) {
+        existing.likes = likes;
+        changed = true;
+      }
+      if (existing.relays != relays) {
+        existing.relays = relays;
+        changed = true;
+      }
+      if (imageUrl.isNotEmpty && existing.imageUrl != imageUrl) {
+        existing.imageUrl = imageUrl;
+        changed = true;
+      }
+      return changed;
+    }
+    final String content = _str(row['content']);
+    pulsePosts.insert(
+      0,
+      PulsePost(
+        id: id,
+        authorName: _str(row['author_name'], 'Neighbour'),
+        authorId: _str(row['author_id'], 'unknown'),
+        authorHandle: _str(row['author_handle']),
+        text: content.isEmpty ? 'Photo update' : content,
+        createdAt: _cloudDate(row['created_at']),
+        location: _str(row['location'], 'Nearby'),
+        likes: likes,
+        relays: relays,
+        humanPosted: true,
+        delivery: DeliveryState.relayed,
+        hops: 1,
+        imageUrl: imageUrl.isEmpty ? null : imageUrl,
+      ),
+    );
+    return true;
+  }
+
+  bool _upsertCloudComment(Map<String, dynamic> row) {
+    final String id = _str(row['id']).trim();
+    final String postId = _str(row['post_id']).trim();
+    final PulsePost? post = postById(postId);
+    if (id.isEmpty || post == null) return false;
+    if (post.comments.any((PulseComment c) => c.id == id)) return false;
+    post.comments.add(
+      PulseComment(
+        id: id,
+        author: _str(row['author_name'], 'Neighbour'),
+        text: _str(row['content']),
+        createdAt: _cloudDate(row['created_at']),
+      ),
+    );
+    return true;
+  }
+
+  bool _ingestCloudMessage(Map<String, dynamic> row) {
+    final String id = _str(row['id']).trim();
+    if (id.isEmpty || circleMessageById(id) != null) return false;
+    final String content = _str(row['content']);
+    if (content.isEmpty) return false;
+    final String kind = _str(row['kind'], 'room');
+    final String senderId = _str(row['sender_id']);
+    final String senderName = _str(row['sender_name'], 'Neighbour');
+    final bool mine = senderId == identity.id;
+    CircleThread? thread;
+    if (kind == 'direct') {
+      final String recipientId = _str(row['recipient_id']);
+      final String peerId = mine ? recipientId : senderId;
+      if (peerId.isEmpty) return false;
+      final UserProfile? profile = profiles[peerId];
+      if (profile != null) _ensureCloudDirectThread(profile);
+      for (final CircleThread t in threads) {
+        if (t.kind == CircleKind.direct && t.peerId == peerId) {
+          thread = t;
+          break;
+        }
+      }
+      thread ??= _ensureDirectThread(peerId, senderName, 'Cloud sync', 0.0);
+      if (profile != null) {
+        thread.title = profile.displayName;
+        thread.subtitle =
+            profile.handle.isEmpty ? 'Cloud sync • real user' : '@${profile.handle} • Cloud sync';
+      }
+    } else if (kind == 'broadcast') {
+      final String roomId = _str(row['room_id']);
+      thread = roomId.isEmpty ? null : threadById(roomId);
+      thread ??= _firstThreadOfKind(CircleKind.broadcast);
+      if (thread == null) {
+        thread = CircleThread(
+          id: roomId.isEmpty ? 'bc-cloud' : roomId,
+          title: _defaultRoomTitle(roomId, 'Broadcast'),
+          subtitle: 'Cloud sync • broadcast',
+          kind: CircleKind.broadcast,
+          members: 2,
+        );
+        threads.add(thread);
+      }
+    } else {
+      final String roomId = _str(row['room_id']);
+      thread = roomId.isEmpty ? null : threadById(roomId);
+      if (thread == null) {
+        thread = CircleThread(
+          id: roomId.isEmpty ? 'room-cloud' : roomId,
+          title: _defaultRoomTitle(roomId, 'Room'),
+          subtitle: 'Cloud sync • shared room',
+          kind: CircleKind.room,
+          members: 2,
+        );
+        threads.add(thread);
+      }
+    }
+    thread.messages.add(
+      CircleMessage(
+        id: id,
+        senderId: senderId,
+        senderName: senderName,
+        text: content,
+        createdAt: _cloudDate(row['created_at']),
+        mine: mine,
+        delivery: DeliveryState.relayed,
+        hops: 1,
+      ),
+    );
+    final CircleThread? active = activeThreadForTab(circleTab);
+    if (!mine && (active == null || active.id != thread.id)) thread.unread += 1;
+    return true;
+  }
+
+  CircleThread? _firstThreadOfKind(CircleKind kind) {
+    for (final CircleThread thread in threads) {
+      if (thread.kind == kind) return thread;
+    }
+    return null;
+  }
+
+  String _defaultRoomTitle(String id, String fallback) => switch (id) {
+        'room-community' => 'Community Square',
+        'room-relief' => 'Riverside Neighbors',
+        'room-market' => 'Market Circle',
+        'bc-alerts' => 'Riverside Alerts',
+        'bc-civic' => 'Civic Bulletin',
+        _ => fallback,
+      };
+
+  bool _upsertCloudSwap(Map<String, dynamic> row) {
+    final String id = _str(row['id']).trim();
+    if (id.isEmpty) return false;
+    final String status = _str(row['status'], 'open');
+    final SwapListing? existing = swapListingById(id);
+    if (existing != null) {
+      if (status == 'requested' && existing.ownerId == identity.id) {
+        incomingSwapRequests[id] = '${_str(row['owner_name'], 'A neighbour')} requested this swap.';
+        return true;
+      }
+      return false;
+    }
+    final String ownerId = _str(row['owner_id']);
+    swapListings.insert(
+      0,
+      SwapListing(
+        id: id,
+        title: _str(row['title'], 'Mesh swap'),
+        description: _str(row['description']),
+        ownerName: _str(row['owner_name'], 'Neighbour'),
+        ownerId: ownerId,
+        category: _swapCategoryOr(row['category'], SwapCategory.tools),
+        distanceKm: 0.7,
+        createdAt: _cloudDate(row['created_at']),
+        offer: true,
+        lookingFor: _str(row['looking_for']),
+        location: _str(row['location'], 'Nearby'),
+        mine: ownerId == identity.id,
+        delivery: DeliveryState.relayed,
+        deliveryHops: 1,
+      ),
+    );
+    return true;
+  }
+
+  bool _ingestCloudSos(Map<String, dynamic> row) {
+    final String id = _str(row['id']).trim();
+    if (id.isEmpty) return false;
+    final String senderId = _str(row['sender_id']);
+    if (senderId == identity.id) return false;
+    final bool active = _bool(row['active'], true);
+    final String senderName = _str(row['sender_name'], 'Neighbour');
+    if (active) {
+      if (sosLogs.any((SosLogEntry e) => e.id == id)) return false;
+      final String category = _str(row['category'], 'medical');
+      final String note = _str(row['note']);
+      sosLogs.insert(
+        0,
+        SosLogEntry(
+          id: id,
+          time: _cloudDate(row['created_at']),
+          sender: senderName,
+          message: '${category.toUpperCase()}${note.isEmpty ? '' : ' — $note'}',
+          transport: 'Cloud Sync',
+        ),
+      );
+      return true;
+    }
+    final String downId = '$id-down';
+    if (sosLogs.any((SosLogEntry e) => e.id == downId)) return false;
+    sosLogs.insert(
+      0,
+      SosLogEntry(
+        id: downId,
+        time: DateTime.now(),
+        sender: senderName,
+        message: 'Stood down their alert.',
+        transport: 'Cloud Sync',
+      ),
+    );
+    return true;
+  }
+
+  Future<void> _syncProfileToCloud() async {
+    if (handle.isEmpty) return;
+    await SupabaseService.upsertProfile(
+      id: identity.id,
+      handle: handle,
+      displayName: identity.name,
+      publicKey: crypto.publicKey,
+    );
+    if (!_disposed) _notify();
+  }
+
+  String _directRoomId(String a, String b) {
+    final List<String> ids = <String>[a, b]..sort();
+    return 'dm-${ids[0]}-${ids[1]}';
+  }
+
+  // ---------------------------------------------------------------------------
+  // Profile + persistence
+  // ---------------------------------------------------------------------------
+
+  void _loadProfile() {
+    String name = identity.name;
+    String loadedHandle = '';
+    final String? raw = prefs.getString(_kProfile);
+    if (raw != null) {
+      try {
+        final Object? decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          final Map<String, dynamic> map = Map<String, dynamic>.from(decoded);
+          final String storedName = _str(map['displayName']).trim();
+          if (storedName.isNotEmpty) name = storedName;
+          loadedHandle = _sanitizeHandle(_str(map['handle']));
+        }
+      } catch (_) {
+        // Corrupt profile falls back to the local identity.
+      }
+    }
+    handle = loadedHandle;
+    if (name != identity.name) {
+      identity = MeshIdentity(
+        id: identity.id,
+        name: name,
+        device: identity.device,
+        createdAt: identity.createdAt,
+      );
+      unawaited(prefs.setString(MeshIdentity.prefsKey, jsonEncode(identity.toJson())));
+    }
+  }
+
+  static String _sanitizeHandle(String raw) {
+    String clean = raw.trim().toLowerCase();
+    while (clean.startsWith('@')) {
+      clean = clean.substring(1);
+    }
+    clean = clean.replaceAll(RegExp(r'[^a-z0-9_.]'), '');
+    if (clean.length > 24) clean = clean.substring(0, 24);
+    return clean;
+  }
+
+  Future<void> updateProfile({required String name, required String handle}) async {
+    final String cleanName = name.trim();
+    final String finalName = cleanName.isEmpty ? identity.name : cleanName;
+    final String cleanHandle = _sanitizeHandle(handle);
+    identity = MeshIdentity(
+      id: identity.id,
+      name: finalName,
+      device: identity.device,
+      createdAt: identity.createdAt,
+    );
+    this.handle = cleanHandle;
+    await prefs.setString(MeshIdentity.prefsKey, jsonEncode(identity.toJson()));
+    await prefs.setString(
+      _kProfile,
+      jsonEncode(<String, dynamic>{'displayName': finalName, 'handle': cleanHandle}),
+    );
+    engine.updateIdentity(identity);
+    profiles[identity.id] = UserProfile(
+      id: identity.id,
+      handle: cleanHandle,
+      displayName: finalName,
+      publicKey: crypto.publicKey,
+    );
+    unawaited(_syncProfileToCloud());
+    final MeshPacket profilePacket = MeshPacket.create(
+      type: PacketType.pulse,
+      senderName: identity.name,
+      senderId: identity.id,
+      payload: <String, dynamic>{
+        'kind': 'profile',
+        'name': finalName,
+        'handle': cleanHandle,
+      },
+    );
+    unawaited(engine.sendPacket(profilePacket));
+    _notify();
+  }
+
+  void setShowDemo(bool value) {
+    if (showDemo == value) return;
+    showDemo = value;
+    unawaited(prefs.setBool(_kShowDemo, value));
+    _applyDemoContent();
+    _persistAll();
+    _notify();
+  }
+
+  void _persistPulse() {
+    try {
+      final List<Map<String, dynamic>> data = pulsePosts.map((PulsePost p) {
+        return <String, dynamic>{
+          'id': p.id,
+          'authorName': p.authorName,
+          'authorId': p.authorId,
+          'text': p.text,
+          'createdAt': p.createdAt.millisecondsSinceEpoch,
+          'voiceSeconds': p.voiceSeconds,
+          'voiceSeed': p.voiceSeed,
+          'location': p.location,
+          'ttl': p.ttl,
+          'humanPosted': p.humanPosted,
+          'likes': p.likes,
+          'likedByMe': p.likedByMe,
+          'relays': p.relays,
+          'boostedByMe': p.boostedByMe,
+          'delivery': p.delivery.name,
+          'hops': p.hops,
+          'photoBase64': p.photoBase64,
+          'imageUrl': p.imageUrl,
+          'authorHandle': p.authorHandle,
+          'comments': p.comments
+              .map((PulseComment c) => <String, dynamic>{
+                    'id': c.id,
+                    'author': c.author,
+                    'text': c.text,
+                    'createdAt': c.createdAt.millisecondsSinceEpoch,
+                  })
+              .toList(),
+        };
+      }).toList();
+      unawaited(prefs.setString(_kPulse, jsonEncode(data)));
+    } catch (_) {
+      // Best-effort persistence.
+    }
+  }
+
+  bool _restorePulse() {
+    final String? raw = prefs.getString(_kPulse);
+    if (raw == null) return false;
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! List) return false;
+      pulsePosts.clear();
+      for (final Object? entry in decoded) {
+        if (entry is! Map) continue;
+        final Map<String, dynamic> map = Map<String, dynamic>.from(entry);
+        final List<PulseComment> comments = <PulseComment>[];
+        final Object? rawComments = map['comments'];
+        if (rawComments is List) {
+          for (final Object? c in rawComments) {
+            if (c is! Map) continue;
+            final Map<String, dynamic> cm = Map<String, dynamic>.from(c);
+            comments.add(
+              PulseComment(
+                id: _str(cm['id'], newMeshId('pc')),
+                author: _str(cm['author'], 'Neighbour'),
+                text: _str(cm['text']),
+                createdAt: DateTime.fromMillisecondsSinceEpoch(_intOrNull(cm['createdAt']) ?? 0),
+              ),
+            );
+          }
+        }
+        final String? photo = _str(map['photoBase64']).isEmpty ? null : _str(map['photoBase64']);
+        pulsePosts.add(
+          PulsePost(
+            id: _str(map['id'], newMeshId('pulse')),
+            authorName: _str(map['authorName'], 'Neighbour'),
+            authorId: _str(map['authorId'], 'unknown'),
+            text: _str(map['text']),
+            createdAt: DateTime.fromMillisecondsSinceEpoch(_intOrNull(map['createdAt']) ?? 0),
+            voiceSeconds: _intOrNull(map['voiceSeconds']),
+            voiceSeed: _intOrNull(map['voiceSeed']) ?? 1,
+            location: _str(map['location']),
+            ttl: _intOrNull(map['ttl']) ?? 5,
+            humanPosted: _bool(map['humanPosted'], true),
+            likes: _intOrNull(map['likes']) ?? 0,
+            likedByMe: _bool(map['likedByMe'], false),
+            relays: _intOrNull(map['relays']) ?? 0,
+            boostedByMe: _bool(map['boostedByMe'], false),
+            comments: comments,
+            delivery: _str(map['delivery']) == 'queued' ? DeliveryState.queued : DeliveryState.relayed,
+            hops: _intOrNull(map['hops']) ?? 1,
+            photoBase64: photo,
+            imageUrl: _str(map['imageUrl']).isEmpty ? null : _str(map['imageUrl']),
+            authorHandle: _str(map['authorHandle']),
+          ),
+        );
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _persistCircles() {
+    try {
+      final List<Map<String, dynamic>> data = threads.map((CircleThread t) {
+        return <String, dynamic>{
+          'id': t.id,
+          'title': t.title,
+          'subtitle': t.subtitle,
+          'kind': t.kind.name,
+          'members': t.members,
+          'peerId': t.peerId,
+          'unread': t.unread,
+          'messages': t.messages
+              .map((CircleMessage m) => <String, dynamic>{
+                    'id': m.id,
+                    'senderId': m.senderId,
+                    'senderName': m.senderName,
+                    'text': m.text,
+                    'createdAt': m.createdAt.millisecondsSinceEpoch,
+                    'mine': m.mine,
+                    'voiceSeconds': m.voiceSeconds,
+                    'delivery': m.delivery.name,
+                    'hops': m.hops,
+                    'selfDestructSeconds': m.selfDestructSeconds,
+                    'expiresAt': m.expiresAt?.millisecondsSinceEpoch,
+                    'packetId': m.packetId,
+                    'viaAgent': m.viaAgent,
+                  })
+              .toList(),
+        };
+      }).toList();
+      unawaited(prefs.setString(_kCircles, jsonEncode(data)));
+    } catch (_) {
+      // Best-effort persistence.
+    }
+  }
+
+  bool _restoreCircles() {
+    final String? raw = prefs.getString(_kCircles);
+    if (raw == null) return false;
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! List) return false;
+      final DateTime now = DateTime.now();
+      threads.clear();
+      for (final Object? entry in decoded) {
+        if (entry is! Map) continue;
+        final Map<String, dynamic> map = Map<String, dynamic>.from(entry);
+        final List<CircleMessage> messages = <CircleMessage>[];
+        final Object? rawMessages = map['messages'];
+        if (rawMessages is List) {
+          for (final Object? m in rawMessages) {
+            if (m is! Map) continue;
+            final Map<String, dynamic> mm = Map<String, dynamic>.from(m);
+            final int? expiresMs = _intOrNull(mm['expiresAt']);
+            if (expiresMs != null && !DateTime.fromMillisecondsSinceEpoch(expiresMs).isAfter(now)) {
+              continue;
+            }
+            messages.add(
+              CircleMessage(
+                id: _str(mm['id'], newMeshId('msg')),
+                senderId: _str(mm['senderId'], 'unknown'),
+                senderName: _str(mm['senderName'], 'Neighbour'),
+                text: _str(mm['text']),
+                createdAt: DateTime.fromMillisecondsSinceEpoch(_intOrNull(mm['createdAt']) ?? 0),
+                mine: _bool(mm['mine'], false),
+                voiceSeconds: _intOrNull(mm['voiceSeconds']),
+                delivery: _str(mm['delivery']) == 'queued' ? DeliveryState.queued : DeliveryState.relayed,
+                hops: _intOrNull(mm['hops']) ?? 0,
+                selfDestructSeconds: _intOrNull(mm['selfDestructSeconds']),
+                expiresAt: expiresMs == null ? null : DateTime.fromMillisecondsSinceEpoch(expiresMs),
+                packetId: _str(mm['packetId']).isEmpty ? null : _str(mm['packetId']),
+                viaAgent: _bool(mm['viaAgent'], false),
+              ),
+            );
+          }
+        }
+        threads.add(
+          CircleThread(
+            id: _str(map['id'], newMeshId('thread')),
+            title: _str(map['title'], 'Circle'),
+            subtitle: _str(map['subtitle']),
+            kind: _circleKindOr(map['kind']),
+            members: _intOrNull(map['members']) ?? 2,
+            peerId: _str(map['peerId']).isEmpty ? null : _str(map['peerId']),
+            messages: messages,
+            unread: _intOrNull(map['unread']) ?? 0,
+          ),
+        );
+      }
+      _activeThreadByTab.clear();
+      _activeThreadByTab[0] = _firstThreadId(CircleKind.room) ?? '';
+      _activeThreadByTab[1] = _firstThreadId(CircleKind.direct) ?? '';
+      _activeThreadByTab[2] = _firstThreadId(CircleKind.broadcast) ?? '';
+      _activeThreadByTab.removeWhere((int _, String id) => id.isEmpty);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  String? _firstThreadId(CircleKind kind) {
+    for (final CircleThread thread in threads) {
+      if (thread.kind == kind) return thread.id;
+    }
+    return null;
+  }
+
+  void _persistSwaps() {
+    try {
+      final Map<String, dynamic> data = <String, dynamic>{
+        'listings': swapListings
+            .map((SwapListing l) => <String, dynamic>{
+                  'id': l.id,
+                  'title': l.title,
+                  'description': l.description,
+                  'ownerName': l.ownerName,
+                  'ownerId': l.ownerId,
+                  'category': l.category.name,
+                  'distanceKm': l.distanceKm,
+                  'createdAt': l.createdAt.millisecondsSinceEpoch,
+                  'offer': l.offer,
+                  'lookingFor': l.lookingFor,
+                  'location': l.location,
+                  'mine': l.mine,
+                  'delivery': l.delivery.name,
+                  'deliveryHops': l.deliveryHops,
+                  'requestedByMe': l.requestedByMe,
+                  'requestState': l.requestState?.name,
+                  'requestHops': l.requestHops,
+                  'packetId': l.packetId,
+                })
+            .toList(),
+        'incoming': incomingSwapRequests,
+      };
+      unawaited(prefs.setString(_kSwaps, jsonEncode(data)));
+    } catch (_) {
+      // Best-effort persistence.
+    }
+  }
+
+  bool _restoreSwaps() {
+    final String? raw = prefs.getString(_kSwaps);
+    if (raw == null) return false;
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! Map) return false;
+      final Map<String, dynamic> map = Map<String, dynamic>.from(decoded);
+      swapListings.clear();
+      incomingSwapRequests.clear();
+      final Object? rawListings = map['listings'];
+      if (rawListings is List) {
+        for (final Object? entry in rawListings) {
+          if (entry is! Map) continue;
+          final Map<String, dynamic> lm = Map<String, dynamic>.from(entry);
+          final String? requestState = _str(lm['requestState']).isEmpty ? null : _str(lm['requestState']);
+          swapListings.add(
+            SwapListing(
+              id: _str(lm['id'], newMeshId('swap')),
+              title: _str(lm['title'], 'Mesh swap'),
+              description: _str(lm['description']),
+              ownerName: _str(lm['ownerName'], 'Neighbour'),
+              ownerId: _str(lm['ownerId'], 'unknown'),
+              category: _swapCategoryOr(lm['category'], SwapCategory.tools),
+              distanceKm: (lm['distanceKm'] as num?)?.toDouble() ?? 0.7,
+              createdAt: DateTime.fromMillisecondsSinceEpoch(_intOrNull(lm['createdAt']) ?? 0),
+              offer: _bool(lm['offer'], true),
+              lookingFor: _str(lm['lookingFor']),
+              location: _str(lm['location'], 'Nearby'),
+              mine: _bool(lm['mine'], false),
+              delivery: _str(lm['delivery']) == 'queued' ? DeliveryState.queued : DeliveryState.relayed,
+              deliveryHops: _intOrNull(lm['deliveryHops']) ?? 0,
+              requestedByMe: _bool(lm['requestedByMe'], false),
+              requestState: requestState == 'queued'
+                  ? DeliveryState.queued
+                  : (requestState == 'relayed' ? DeliveryState.relayed : null),
+              requestHops: _intOrNull(lm['requestHops']) ?? 0,
+              packetId: _str(lm['packetId']).isEmpty ? null : _str(lm['packetId']),
+            ),
+          );
+        }
+      }
+      final Object? incoming = map['incoming'];
+      if (incoming is Map) {
+        incoming.forEach((Object? key, Object? value) {
+          incomingSwapRequests[key.toString()] = value.toString();
+        });
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _persistSos() {
+    try {
+      final Map<String, dynamic> data = <String, dynamic>{
+        'activeCategory': activeSosCategory?.name,
+        'activatedAt': sosActivatedAt?.millisecondsSinceEpoch,
+        'activeSosId': activeSosId,
+        'note': sosNote,
+        'logs': sosLogs
+            .map((SosLogEntry e) => <String, dynamic>{
+                  'id': e.id,
+                  'time': e.time.millisecondsSinceEpoch,
+                  'sender': e.sender,
+                  'message': e.message,
+                  'transport': e.transport,
+                  'mine': e.mine,
+                  'demo': e.demo,
+                })
+            .toList(),
+      };
+      unawaited(prefs.setString(_kSos, jsonEncode(data)));
+    } catch (_) {
+      // Best-effort persistence.
+    }
+  }
+
+  bool _restoreSos() {
+    final String? raw = prefs.getString(_kSos);
+    if (raw == null) return false;
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! Map) return false;
+      final Map<String, dynamic> map = Map<String, dynamic>.from(decoded);
+      final String categoryName = _str(map['activeCategory']);
+      activeSosCategory = null;
+      for (final SosCategory category in SosCategory.values) {
+        if (category.name == categoryName) {
+          activeSosCategory = category;
+          break;
+        }
+      }
+      final int? activatedMs = _intOrNull(map['activatedAt']);
+      sosActivatedAt = activatedMs == null ? null : DateTime.fromMillisecondsSinceEpoch(activatedMs);
+      activeSosId = _str(map['activeSosId']).isEmpty ? null : _str(map['activeSosId']);
+      sosNote = _str(map['note']);
+      sosLogs.clear();
+      final Object? rawLogs = map['logs'];
+      if (rawLogs is List) {
+        for (final Object? entry in rawLogs) {
+          if (entry is! Map) continue;
+          final Map<String, dynamic> lm = Map<String, dynamic>.from(entry);
+          sosLogs.add(
+            SosLogEntry(
+              id: _str(lm['id'], newMeshId('soslog')),
+              time: DateTime.fromMillisecondsSinceEpoch(_intOrNull(lm['time']) ?? 0),
+              sender: _str(lm['sender'], 'Mesh'),
+              message: _str(lm['message']),
+              transport: _str(lm['transport'], 'Mesh'),
+              mine: _bool(lm['mine'], false),
+              demo: _bool(lm['demo'], false),
+            ),
+          );
+        }
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static CircleKind _circleKindOr(Object? value) {
+    final String name = _str(value);
+    for (final CircleKind kind in CircleKind.values) {
+      if (kind.name == name) return kind;
+    }
+    return CircleKind.room;
+  }
+
+  void _persistAll() {
+    _persistPulse();
+    _persistCircles();
+    _persistSwaps();
+    _persistSos();
   }
 
   void startMesh() {
@@ -428,12 +1372,17 @@ class PimpoController extends ChangeNotifier {
     if (_disposed) return;
     bool needsRebuild = hasActiveSos;
     final DateTime current = DateTime.now();
+    bool circlesChanged = false;
     for (final CircleThread thread in threads) {
       final int before = thread.messages.length;
       thread.messages.removeWhere((CircleMessage m) => m.expiresAt != null && !m.expiresAt!.isAfter(current));
-      if (thread.messages.length != before) needsRebuild = true;
+      if (thread.messages.length != before) {
+        needsRebuild = true;
+        circlesChanged = true;
+      }
       if (thread.messages.any((CircleMessage m) => m.expiresAt != null)) needsRebuild = true;
     }
+    if (circlesChanged) _persistCircles();
     if (needsRebuild) _notify();
   }
 
@@ -1079,6 +2028,7 @@ class PimpoController extends ChangeNotifier {
         sender: 'Mesh Channel 7',
         message: 'Channel clear — no active alerts in range.',
         transport: 'LoRa IN865',
+        demo: true,
       ),
       SosLogEntry(
         id: newMeshId('soslog'),
@@ -1086,6 +2036,7 @@ class PimpoController extends ChangeNotifier {
         sender: 'Neighborhood Watch',
         message: 'Relay online • 2 hops from you.',
         transport: 'TCP relay',
+        demo: true,
       ),
       SosLogEntry(
         id: newMeshId('soslog'),
@@ -1093,6 +2044,7 @@ class PimpoController extends ChangeNotifier {
         sender: 'Hilltop LoRa gateway',
         message: 'Heartbeat stable • IN865 • RSSI -94 dBm.',
         transport: 'LoRa IN865',
+        demo: true,
       ),
     ]);
   }
@@ -1202,10 +2154,18 @@ class PimpoController extends ChangeNotifier {
     int? voiceSeconds,
     String location = 'Riverside',
     int ttl = 5,
+    String? photoBase64,
+    String? imageUrl,
   }) async {
     final String text = rawText.trim();
-    if (text.isEmpty && voiceSeconds == null) return;
-    final String body = text.isEmpty ? 'Voice update from ${identity.name}' : text;
+    final String? photo = (photoBase64 == null || photoBase64.trim().isEmpty) ? null : photoBase64.trim();
+    final String? remoteImage = (imageUrl == null || imageUrl.trim().isEmpty) ? null : imageUrl.trim();
+    if (text.isEmpty && voiceSeconds == null && photo == null && remoteImage == null) return;
+    final String body = text.isEmpty
+        ? ((photo != null || remoteImage != null)
+            ? 'Photo update from ${identity.name}'
+            : 'Voice update from ${identity.name}')
+        : text;
     final DateTime now = DateTime.now();
     final String loc = location.trim().isEmpty ? 'Nearby' : location.trim();
     final MeshPacket packet = MeshPacket.create(
@@ -1217,9 +2177,12 @@ class PimpoController extends ChangeNotifier {
         'kind': 'post',
         'text': body,
         'authorName': identity.name,
+        'authorHandle': handle,
         'voiceSeconds': voiceSeconds,
         'location': loc,
         'humanPosted': true,
+        if (photo != null) 'photoBase64': photo,
+        if (remoteImage != null) 'imageUrl': remoteImage,
       },
     );
     final PulsePost post = PulsePost(
@@ -1235,9 +2198,27 @@ class PimpoController extends ChangeNotifier {
       humanPosted: true,
       delivery: DeliveryState.queued,
       hops: 0,
+      photoBase64: photo,
+      imageUrl: remoteImage,
+      authorHandle: handle,
     );
     pulsePosts.insert(0, post);
+    _persistPulse();
     _notify();
+    unawaited(
+      SupabaseService.insertPost(
+        id: post.id,
+        authorId: identity.id,
+        authorName: identity.name,
+        authorHandle: handle,
+        content: body,
+        imageUrl: remoteImage,
+        location: loc,
+        likesCount: post.likes,
+        relaysCount: post.relays,
+        createdAt: now,
+      ),
+    );
     final MeshSendResult result = await engine.sendPacket(packet);
     if (_disposed) return;
     if (result.queued) {
@@ -1247,6 +2228,13 @@ class PimpoController extends ChangeNotifier {
           post.delivery = DeliveryState.relayed;
           post.hops = hops;
           post.relays += 1;
+          unawaited(
+            SupabaseService.updatePostCounters(
+              post.id,
+              likesCount: post.likes,
+              relaysCount: post.relays,
+            ),
+          );
         },
         baseHops: 1,
         demoSeconds: 2,
@@ -1255,7 +2243,15 @@ class PimpoController extends ChangeNotifier {
       post.delivery = DeliveryState.relayed;
       post.hops = 1;
       post.relays += 1;
+      _persistPulse();
       _notify();
+      unawaited(
+        SupabaseService.updatePostCounters(
+          post.id,
+          likesCount: post.likes,
+          relaysCount: post.relays,
+        ),
+      );
     }
   }
 
@@ -1265,7 +2261,26 @@ class PimpoController extends ChangeNotifier {
     post.likedByMe = !post.likedByMe;
     post.likes += post.likedByMe ? 1 : -1;
     if (post.likes < 0) post.likes = 0;
+    _persistPulse();
     _notify();
+    unawaited(
+      SupabaseService.updatePostCounters(
+        post.id,
+        likesCount: post.likes,
+        relaysCount: post.relays,
+      ),
+    );
+    final MeshPacket packet = MeshPacket.create(
+      type: PacketType.pulse,
+      senderName: identity.name,
+      senderId: identity.id,
+      payload: <String, dynamic>{
+        'kind': 'like',
+        'postId': post.id,
+        'liked': post.likedByMe,
+      },
+    );
+    unawaited(engine.sendPacket(packet));
   }
 
   Future<void> boostPost(String postId) async {
@@ -1273,7 +2288,15 @@ class PimpoController extends ChangeNotifier {
     if (post == null || post.boostedByMe) return;
     post.boostedByMe = true;
     post.relays += 2;
+    _persistPulse();
     _notify();
+    unawaited(
+      SupabaseService.updatePostCounters(
+        post.id,
+        likesCount: post.likes,
+        relaysCount: post.relays,
+      ),
+    );
     final MeshPacket packet = MeshPacket.create(
       type: PacketType.pulse,
       senderName: identity.name,
@@ -1288,15 +2311,34 @@ class PimpoController extends ChangeNotifier {
     final PulsePost? post = postById(postId);
     final String text = rawText.trim();
     if (post == null || text.isEmpty) return;
+    final DateTime now = DateTime.now();
     final PulseComment comment = PulseComment(
       id: newMeshId('pc'),
       author: identity.name,
       text: text,
-      createdAt: DateTime.now(),
+      createdAt: now,
     );
     post.comments.add(comment);
     post.relays += 1;
+    _persistPulse();
     _notify();
+    unawaited(
+      SupabaseService.insertComment(
+        id: comment.id,
+        postId: post.id,
+        authorId: identity.id,
+        authorName: identity.name,
+        content: text,
+        createdAt: now,
+      ),
+    );
+    unawaited(
+      SupabaseService.updatePostCounters(
+        post.id,
+        likesCount: post.likes,
+        relaysCount: post.relays,
+      ),
+    );
     final MeshPacket packet = MeshPacket.create(
       type: PacketType.pulse,
       senderName: identity.name,
@@ -1340,6 +2382,7 @@ class PimpoController extends ChangeNotifier {
         final int hops = (baseHops + (seed % 2)).clamp(1, 7).toInt();
         const List<String> transports = <String>['BLE', 'LAN UDP', 'TCP relay'];
         pending(hops, transports[seed % transports.length]);
+        _persistAll();
         _notify();
       }
     });
@@ -1351,6 +2394,7 @@ class PimpoController extends ChangeNotifier {
     final void Function(int hops, String transport)? waiter = _deliveryWaiters.remove(packetId);
     engine.confirmLocalRelay(packetId);
     waiter?.call(hops, transport);
+    _persistAll();
     _notify();
   }
 
@@ -1472,7 +2516,22 @@ class PimpoController extends ChangeNotifier {
       viaAgent: viaAgent,
     );
     thread.messages.add(message);
+    _persistCircles();
     _notify();
+    unawaited(
+      SupabaseService.insertMessage(
+        id: message.id,
+        roomId: thread.kind == CircleKind.direct
+            ? _directRoomId(identity.id, thread.peerId ?? '')
+            : thread.id,
+        kind: thread.kind.name,
+        senderId: identity.id,
+        senderName: identity.name,
+        recipientId: thread.kind == CircleKind.direct ? thread.peerId : null,
+        content: text,
+        createdAt: now,
+      ),
+    );
     final MeshSendResult result = await engine.sendPacket(packet);
     if (_disposed) return message;
     if (result.queued) {
@@ -1490,6 +2549,7 @@ class PimpoController extends ChangeNotifier {
     } else {
       message.delivery = DeliveryState.relayed;
       message.hops = 1;
+      _persistCircles();
       _notify();
     }
     return message;
@@ -1543,6 +2603,7 @@ class PimpoController extends ChangeNotifier {
     );
     threads.add(created);
     _activeThreadByTab.putIfAbsent(1, () => created.id);
+    _persistCircles();
     return created;
   }
 
@@ -1564,20 +2625,40 @@ class PimpoController extends ChangeNotifier {
       case PacketType.sos:
         _handleSosPacket(packet, transport);
     }
+    _persistAll();
     _notify();
   }
 
   void _handlePulsePacket(MeshPacket packet, String transport) {
     final Map<String, dynamic> payload = packet.payload;
     final String kind = _str(payload['kind'], 'post');
+    if (kind == 'profile') {
+      if (packet.senderId == identity.id || packet.senderId.isEmpty) return;
+      final UserProfile? existing = profiles[packet.senderId];
+      final UserProfile profile = UserProfile(
+        id: packet.senderId,
+        handle: _sanitizeHandle(_str(payload['handle'])),
+        displayName: _str(payload['name'], packet.senderName),
+        bio: existing?.bio ?? '',
+        publicKey: existing?.publicKey ?? '',
+        lastSeen: DateTime.now(),
+      );
+      profiles[packet.senderId] = profile;
+      _ensureCloudDirectThread(profile);
+      return;
+    }
     if (kind == 'post') {
       final String id = 'pulse-${packet.id}';
       if (postById(id) != null) return;
       final int? voiceSeconds = _intOrNull(payload['voiceSeconds']);
+      final String rawPhoto = _str(payload['photoBase64']).trim();
+      final String? photo = rawPhoto.isEmpty || rawPhoto.length > 180000 ? null : rawPhoto;
+      final String remoteImage = _str(payload['imageUrl']).trim();
       final PulsePost post = PulsePost(
         id: id,
         authorName: _str(payload['authorName'], packet.senderName),
         authorId: packet.senderId,
+        authorHandle: _str(payload['authorHandle']),
         text: _str(payload['text'], 'Mesh update'),
         createdAt: DateTime.fromMillisecondsSinceEpoch(packet.timestamp),
         voiceSeconds: voiceSeconds,
@@ -1587,8 +2668,15 @@ class PimpoController extends ChangeNotifier {
         humanPosted: _bool(payload['humanPosted'], true),
         delivery: DeliveryState.relayed,
         hops: packet.hops,
+        photoBase64: photo,
+        imageUrl: remoteImage.isEmpty ? null : remoteImage,
       );
       pulsePosts.insert(0, post);
+    } else if (kind == 'like') {
+      final PulsePost? post = postById(_str(payload['postId']));
+      if (post == null) return;
+      post.likes += _bool(payload['liked'], true) ? 1 : -1;
+      if (post.likes < 0) post.likes = 0;
     } else if (kind == 'comment') {
       final PulsePost? post = postById(_str(payload['postId']));
       final String text = _str(payload['text']).trim();
@@ -1840,6 +2928,7 @@ class PimpoController extends ChangeNotifier {
     listing.requestedByMe = true;
     listing.requestState = DeliveryState.queued;
     listing.requestHops = 0;
+    _persistSwaps();
     _notify();
     final String message = direct
         ? 'Instant match: let us connect via direct mesh for "${listing.title}".'
@@ -1859,6 +2948,8 @@ class PimpoController extends ChangeNotifier {
       },
     );
     listing.packetId = packet.id;
+    _persistSwaps();
+    unawaited(SupabaseService.updateSwapStatus(listing.id, 'requested'));
     final MeshSendResult result = await engine.sendPacket(packet);
     if (_disposed) return;
     if (result.queued) {
@@ -1874,6 +2965,7 @@ class PimpoController extends ChangeNotifier {
     } else {
       listing.requestState = DeliveryState.relayed;
       listing.requestHops = 1;
+      _persistSwaps();
       _notify();
     }
   }
@@ -1925,7 +3017,22 @@ class PimpoController extends ChangeNotifier {
     );
     swapListings.insert(0, listing);
     swapTab = 0;
+    _persistSwaps();
     _notify();
+    unawaited(
+      SupabaseService.insertSwap(
+        id: listing.id,
+        ownerId: identity.id,
+        ownerName: identity.name,
+        category: category.name,
+        title: listing.title,
+        description: listing.description,
+        lookingFor: listing.lookingFor,
+        location: listing.location,
+        status: 'open',
+        createdAt: now,
+      ),
+    );
     final MeshSendResult result = await engine.sendPacket(packet);
     if (_disposed) return listing;
     if (result.queued) {
@@ -1941,6 +3048,7 @@ class PimpoController extends ChangeNotifier {
     } else {
       listing.delivery = DeliveryState.relayed;
       listing.deliveryHops = 1;
+      _persistSwaps();
       _notify();
     }
     return listing;
@@ -1969,6 +3077,7 @@ class PimpoController extends ChangeNotifier {
           mine: false,
           delivery: DeliveryState.relayed,
           deliveryHops: packet.hops + 1,
+          packetId: packet.id,
         ),
       );
     } else if (kind == 'request') {
@@ -2000,11 +3109,12 @@ class PimpoController extends ChangeNotifier {
       AgentMessage(id: newMeshId('am'), text: prompt, isUser: true, time: DateTime.now()),
     );
     agentThinking = true;
+    final int seq = ++_agentSeq;
     _agentTimer?.cancel();
     _notify();
     _agentTimer = Timer(const Duration(milliseconds: 720), () {
       if (_disposed) return;
-      _replyToAgent(prompt);
+      unawaited(_replyToAgent(prompt, seq));
     });
   }
 
@@ -2019,7 +3129,7 @@ class PimpoController extends ChangeNotifier {
     sendAgentMessage(prompt);
   }
 
-  void _replyToAgent(String prompt) {
+  Future<void> _replyToAgent(String prompt, int seq) async {
     String channel = 'Community Square';
     String threadId = 'room-community';
     final String lower = prompt.toLowerCase();
@@ -2030,7 +3140,14 @@ class PimpoController extends ChangeNotifier {
       channel = 'Riverside Neighbors';
       threadId = 'room-relief';
     }
-    String reply = _localAgentAnswer(prompt);
+    final String localReply = _localAgentAnswer(prompt);
+    String reply = localReply;
+    // Optional local Ollama on Linux; Android and offline hosts fall back silently.
+    final String? aiReply = await _askOllama(prompt, localReply);
+    if (_disposed || seq != _agentSeq) return;
+    if (aiReply != null && aiReply.trim().isNotEmpty) {
+      reply = aiReply.trim();
+    }
     String? draftId;
     if (_wantsDraft(prompt)) {
       final AgentDraft draft = _createDraft(
@@ -2052,6 +3169,64 @@ class PimpoController extends ChangeNotifier {
       ),
     );
     _notify();
+  }
+
+  Future<String?> _askOllama(String prompt, String localAnswer) async {
+    if (!Platform.isLinux) return null;
+    final HttpClient client = HttpClient()..connectionTimeout = const Duration(milliseconds: 350);
+    try {
+      if (!_ollamaChecked) {
+        _ollamaChecked = true;
+        final HttpClientRequest tagRequest = await client
+            .getUrl(Uri.parse('http://127.0.0.1:11434/api/tags'))
+            .timeout(const Duration(milliseconds: 450));
+        final HttpClientResponse tagResponse =
+            await tagRequest.close().timeout(const Duration(milliseconds: 450));
+        if (tagResponse.statusCode == 200) {
+          final String tagBody = await tagResponse.transform(utf8.decoder).join().timeout(
+                const Duration(milliseconds: 450),
+              );
+          final Object? decoded = jsonDecode(tagBody);
+          if (decoded is Map && decoded['models'] is List) {
+            final List<dynamic> models = decoded['models'] as List<dynamic>;
+            if (models.isNotEmpty && models.first is Map) {
+              _ollamaModel = _str((models.first as Map)['name']);
+            }
+          }
+        } else {
+          await tagResponse.drain<void>();
+        }
+        ollamaAvailable = _ollamaModel != null && _ollamaModel!.isNotEmpty;
+      }
+      if (!ollamaAvailable || _ollamaModel == null) return null;
+      final HttpClientRequest genRequest = await client
+          .postUrl(Uri.parse('http://127.0.0.1:11434/api/generate'))
+          .timeout(const Duration(milliseconds: 450));
+      genRequest.headers.contentType = ContentType.json;
+      genRequest.write(
+        jsonEncode(<String, dynamic>{
+          'model': _ollamaModel,
+          'prompt':
+              'You are pimp.bot, an offline neighbourhood mesh assistant. Reply in at most 70 words using only this local mesh state. If state lacks the answer, say so briefly.\n\nLocal state summary: $localAnswer\n\nUser: $prompt\nAssistant:',
+          'stream': false,
+          'options': <String, dynamic>{'temperature': 0.4, 'num_predict': 140},
+        }),
+      );
+      final HttpClientResponse genResponse =
+          await genRequest.close().timeout(const Duration(seconds: 3));
+      final String genBody = await genResponse.transform(utf8.decoder).join().timeout(
+            const Duration(seconds: 3),
+          );
+      if (genResponse.statusCode != 200) return null;
+      final Object? genDecoded = jsonDecode(genBody);
+      if (genDecoded is Map) return _str(genDecoded['response']);
+      return null;
+    } catch (_) {
+      ollamaAvailable = false;
+      return null;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   bool _wantsDraft(String prompt) {
@@ -2223,34 +3398,53 @@ class PimpoController extends ChangeNotifier {
     _sosTimers.clear();
   }
 
-  void _addSosLog(String sender, String message, String transport, {bool mine = false}) {
+  void _addSosLog(String sender, String message, String transport,
+      {bool mine = false, bool demo = false, String? id}) {
     sosLogs.insert(
       0,
       SosLogEntry(
-        id: newMeshId('soslog'),
+        id: id ?? newMeshId('soslog'),
         time: DateTime.now(),
         sender: sender,
         message: message,
         transport: shortTransportLabel(transport),
         mine: mine,
+        demo: demo,
       ),
     );
     if (sosLogs.length > 40) sosLogs.removeRange(40, sosLogs.length);
+    _persistSos();
   }
 
   Future<void> broadcastSos(SosCategory category, String rawNote) async {
     _cancelSosTimers();
+    final DateTime now = DateTime.now();
     final String note = rawNote.trim();
+    final String sosId = newMeshId('sos');
     activeSosCategory = category;
-    sosActivatedAt = DateTime.now();
+    sosActivatedAt = now;
+    activeSosId = sosId;
     sosNote = note;
     _addSosLog(
       'You',
       '${category.label.toUpperCase()}${note.isEmpty ? '' : ' • $note'} — priority flood TTL 7',
       'Priority flood',
       mine: true,
+      id: sosId,
     );
+    _persistSos();
     _notify();
+    unawaited(
+      SupabaseService.insertSos(
+        id: sosId,
+        senderId: identity.id,
+        senderName: identity.name,
+        category: category.name,
+        note: note,
+        active: true,
+        createdAt: now,
+      ),
+    );
     final MeshPacket packet = MeshPacket.create(
       type: PacketType.sos,
       senderName: identity.name,
@@ -2272,24 +3466,30 @@ class PimpoController extends ChangeNotifier {
       (5.2, 'Hilltop LoRa', 'ACK — Gateway received SOS over LoRa IN865. Forwarding to the valley watch.', 'LoRa IN865'),
       (6.7, 'Riverside Alerts', 'ACK — Broadcast desk notified. Relief team standing by.', 'Broadcast'),
     ];
-    for (final (double delay, String sender, String message, String transport) in responders) {
-      _sosTimers.add(
-        Timer(Duration(milliseconds: (delay * 1000).round()), () {
-          if (_disposed || activeSosCategory == null) return;
-          _addSosLog(sender, message, transport);
-          _notify();
-        }),
-      );
+    if (showDemo) {
+      for (final (double delay, String sender, String message, String transport) in responders) {
+        _sosTimers.add(
+          Timer(Duration(milliseconds: (delay * 1000).round()), () {
+            if (_disposed || activeSosCategory == null || !showDemo) return;
+            _addSosLog(sender, message, transport, demo: true);
+            _notify();
+          }),
+        );
+      }
     }
   }
 
   void standDownSos() {
     if (activeSosCategory == null) return;
     _cancelSosTimers();
+    final String? sosId = activeSosId;
+    if (sosId != null) unawaited(SupabaseService.standDownSos(sosId));
     activeSosCategory = null;
     sosActivatedAt = null;
+    activeSosId = null;
     sosNote = '';
     _addSosLog('You', 'Stand down — alert resolved or help has arrived.', 'Priority flood cleared', mine: true);
+    _persistSos();
     _notify();
     final MeshPacket packet = MeshPacket.create(
       type: PacketType.sos,
@@ -2351,8 +3551,10 @@ class PimpoController extends ChangeNotifier {
 
   List<MeshPeer> get allPeers {
     final Map<String, MeshPeer> merged = <String, MeshPeer>{};
-    for (final MeshPeer peer in demoPeers) {
-      merged[peer.id] = peer;
+    if (showDemo) {
+      for (final MeshPeer peer in demoPeers) {
+        merged[peer.id] = peer;
+      }
     }
     for (final MeshPeer peer in engine.peers) {
       merged[peer.id] = peer;
@@ -2394,6 +3596,7 @@ class PimpoController extends ChangeNotifier {
   bool get lanActive => engine.lanActive;
   bool get nearbyActive => engine.nearbyActive;
   String get engineTransportLabel => engine.transportLabel;
+  String? get internetBroker => engine.internetBroker;
 
   Future<int> pingMesh() async {
     final int realPeers = await engine.pingMesh();

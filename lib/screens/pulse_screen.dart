@@ -1,11 +1,42 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../core/app_state.dart';
+import '../core/supabase_service.dart';
 import '../core/theme.dart';
 import '../core/widgets.dart';
+
+const int _kMaxPhotoBase64Bytes = 75 * 1024;
+
+Uint8List? _decodePhotoBytes(String? raw) {
+  if (raw == null || raw.isEmpty) return null;
+  try {
+    final Uint8List bytes = base64Decode(raw);
+    return bytes.isEmpty ? null : bytes;
+  } catch (_) {
+    return null;
+  }
+}
+
+Widget _photoBroken(BuildContext context) {
+  return Container(
+    width: double.infinity,
+    height: 110,
+    decoration: BoxDecoration(
+      color: context.pField,
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: context.pLine),
+    ),
+    alignment: Alignment.center,
+    child: Icon(Icons.broken_image_rounded, size: 22, color: context.pMuted),
+  );
+}
 
 class PulseScreen extends StatelessWidget {
   const PulseScreen({super.key, required this.controller});
@@ -432,6 +463,8 @@ class _PulseComposer extends StatefulWidget {
 class _PulseComposerState extends State<_PulseComposer> {
   final TextEditingController _text = TextEditingController();
   int? _voiceSeconds;
+  String? _photoBase64;
+  bool _pickingPhoto = false;
   bool _sending = false;
   String _location = 'Riverside Market';
 
@@ -464,30 +497,163 @@ class _PulseComposerState extends State<_PulseComposer> {
     showPimpoToast(context, 'Voice note attached • ${seconds}s');
   }
 
+  Future<ImageSource?> _choosePhotoSource() {
+    return showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) {
+        Widget option(IconData icon, String label, String hint, ImageSource source) {
+          return MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => Navigator.of(sheetContext).pop(source),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: context.pField,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: context.pLine),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Icon(icon, size: 18, color: PimpoColors.mint),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(label, style: context.pStyle(size: 13, weight: FontWeight.w700)),
+                          const SizedBox(height: 2),
+                          Text(hint, style: context.pStyle(size: 11, color: context.pMuted)),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: PimpoCard(
+              radius: 20,
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 2, 4, 10),
+                    child: Text(
+                      'Add a photo',
+                      style: context.pStyle(size: 14, weight: FontWeight.w800),
+                    ),
+                  ),
+                  option(Icons.photo_camera_rounded, 'Camera', 'Take a new photo now', ImageSource.camera),
+                  const SizedBox(height: 8),
+                  option(Icons.photo_library_rounded, 'Gallery', 'Choose from your photos', ImageSource.gallery),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _pickPhoto() async {
+    if (_pickingPhoto) return;
+    final ImageSource? source = await _choosePhotoSource();
+    if (!mounted || source == null) return;
+    setState(() => _pickingPhoto = true);
+    final bool cloudOnline = SupabaseService.online;
+    try {
+      final XFile? file = await ImagePicker().pickImage(
+        source: source,
+        maxWidth: cloudOnline ? 1080 : 480,
+        imageQuality: cloudOnline ? 62 : 45,
+      );
+      if (!mounted) return;
+      if (file == null) return;
+      final Uint8List bytes = await file.readAsBytes();
+      if (!mounted) return;
+      if (bytes.isEmpty) {
+        showPimpoToast(context, 'That photo could not be read.', coral: true);
+        return;
+      }
+      final String encoded = base64Encode(bytes);
+      if (encoded.length >= (cloudOnline ? 1200 * 1024 : _kMaxPhotoBase64Bytes)) {
+        showPimpoToast(
+          context,
+          cloudOnline
+              ? 'Photo is too large — try another image.'
+              : (Platform.isLinux
+                  ? 'Pick a smaller image — offline photo must stay under 75 KB for mesh relay.'
+                  : 'Photo is over 75 KB after compression — try another image.'),
+          coral: true,
+        );
+        return;
+      }
+      setState(() => _photoBase64 = encoded);
+      showPimpoToast(
+        context,
+        cloudOnline ? 'Photo attached • will upload to cloud and relay over mesh.' : 'Photo attached • relaying inline over mesh.',
+      );
+    } catch (_) {
+      if (!mounted) return;
+      showPimpoToast(
+        context,
+        source == ImageSource.camera
+            ? 'Camera unavailable — try Gallery or check camera permission.'
+            : (Platform.isLinux
+                ? 'Photo picker unavailable on this Linux session.'
+                : 'Could not open the photo picker.'),
+        coral: true,
+      );
+    } finally {
+      if (mounted) setState(() => _pickingPhoto = false);
+    }
+  }
+
   Future<void> _post() async {
     if (_sending) return;
     final String text = _text.text.trim();
-    if (text.isEmpty && _voiceSeconds == null) {
-      showPimpoToast(context, 'Write an update or attach a voice note first.', coral: true);
+    if (text.isEmpty && _voiceSeconds == null && _photoBase64 == null) {
+      showPimpoToast(context, 'Write an update or attach a voice note or photo first.', coral: true);
       return;
     }
     setState(() => _sending = true);
+    String? imageUrl;
+    if (_photoBase64 != null && SupabaseService.online) {
+      final Uint8List? bytes = _decodePhotoBytes(_photoBase64);
+      if (bytes != null) {
+        imageUrl = await SupabaseService.uploadPulsePhoto(bytes);
+      }
+    }
     await widget.controller.createPulse(
       text,
       voiceSeconds: _voiceSeconds,
       location: '$_location • TTL 5',
+      photoBase64: _photoBase64,
+      imageUrl: imageUrl,
     );
     if (!mounted) return;
     _text.clear();
     setState(() {
       _sending = false;
       _voiceSeconds = null;
+      _photoBase64 = null;
     });
-    showPimpoToast(context, 'Pulse sent — queued and relaying to neighbours.');
+    showPimpoToast(context, 'Pulse sent — queued, syncing and relaying to neighbours.');
   }
 
   @override
   Widget build(BuildContext context) {
+    final Uint8List? photoBytes = _decodePhotoBytes(_photoBase64);
     return PimpoCard(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -555,12 +721,66 @@ class _PulseComposerState extends State<_PulseComposer> {
               ),
             ),
           ],
+          if (_photoBase64 != null) ...<Widget>[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.fromLTRB(10, 10, 10, 10),
+              decoration: BoxDecoration(
+                color: PimpoColors.teal.withValues(alpha: context.pDark ? 0.14 : 0.12),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: PimpoColors.teal.withValues(alpha: 0.4)),
+              ),
+              child: Row(
+                children: <Widget>[
+                  if (photoBytes != null)
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.memory(
+                        photoBytes,
+                        width: 52,
+                        height: 52,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => Container(
+                          width: 52,
+                          height: 52,
+                          color: context.pField,
+                          child: const Icon(Icons.broken_image_rounded, size: 18, color: PimpoColors.mint),
+                        ),
+                      ),
+                    )
+                  else
+                    const Icon(Icons.image_rounded, size: 18, color: PimpoColors.mint),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      _photoBase64 != null && SupabaseService.online
+                          ? 'Photo attached • cloud upload + mesh inline'
+                          : 'Photo attached • inline mesh upload',
+                      style: context.pStyle(size: 12.5, weight: FontWeight.w700),
+                    ),
+                  ),
+                  PimpoIconButton(
+                    icon: Icons.close_rounded,
+                    size: 30,
+                    onTap: () => setState(() => _photoBase64 = null),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
+              _ComposerChip(
+                icon: _photoBase64 == null ? Icons.image_rounded : Icons.photo_library_rounded,
+                label: _pickingPhoto
+                    ? 'Opening…'
+                    : (_photoBase64 == null ? 'Add photo' : 'Replace photo'),
+                onTap: _pickingPhoto ? null : _pickPhoto,
+              ),
               _ComposerChip(
                 icon: Icons.mic_rounded,
                 label: _voiceSeconds == null ? 'Voice note' : 'Re-record',
@@ -861,6 +1081,9 @@ class _PulsePostCardState extends State<_PulsePostCard> {
   Widget build(BuildContext context) {
     final PulsePost post = widget.post;
     final bool relayed = post.delivery == DeliveryState.relayed;
+    final Uint8List? photoBytes = _decodePhotoBytes(post.photoBase64);
+    final String? imageUrl = post.imageUrl;
+    final bool hasImage = (imageUrl != null && imageUrl.trim().isNotEmpty) || photoBytes != null;
     final List<PulseComment> comments = post.comments;
     final bool hasMore = comments.length > 2 && !_showAllComments;
     final List<PulseComment> visible = hasMore ? comments.sublist(comments.length - 2) : comments;
@@ -925,6 +1148,38 @@ class _PulsePostCardState extends State<_PulsePostCard> {
           if (post.text.isNotEmpty) ...<Widget>[
             const SizedBox(height: 12),
             Text(post.text, style: context.pStyle(size: 13.5, height: 1.55)),
+          ],
+          if (hasImage) ...<Widget>[
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(16),
+              child: (imageUrl != null && imageUrl.trim().isNotEmpty)
+                  ? Image.network(
+                      imageUrl,
+                      width: double.infinity,
+                      height: 220,
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, __, ___) => photoBytes != null
+                          ? Image.memory(
+                              photoBytes,
+                              width: double.infinity,
+                              height: 220,
+                              fit: BoxFit.cover,
+                              gaplessPlayback: true,
+                              errorBuilder: (_, __, ___) => _photoBroken(context),
+                            )
+                          : _photoBroken(context),
+                    )
+                  : Image.memory(
+                      photoBytes!,
+                      width: double.infinity,
+                      height: 220,
+                      fit: BoxFit.cover,
+                      gaplessPlayback: true,
+                      errorBuilder: (_, __, ___) => _photoBroken(context),
+                    ),
+            ),
           ],
           if (post.voiceSeconds != null) ...<Widget>[
             const SizedBox(height: 12),
