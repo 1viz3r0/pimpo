@@ -248,6 +248,22 @@ class _AuthScreenState extends State<AuthScreen> {
                           expand: true,
                           onPressed: _busy ? null : _submit,
                         ),
+                        if (_signUp) ...<Widget>[
+                          const SizedBox(height: 10),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Icon(Icons.privacy_tip_rounded, size: 14, color: context.pMuted),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  'Your email is only used to verify your account and sign you in. Never shared or sold.',
+                                  style: context.pStyle(size: 10.5, color: context.pMuted, height: 1.35),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -449,6 +465,130 @@ class AccessDeniedScreen extends StatelessWidget {
                       gradient: PimpoColors.coralGradient,
                       foreground: Colors.white,
                       onPressed: () => unawaited(controller.signOut()),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class VerifyEmailScreen extends StatefulWidget {
+  const VerifyEmailScreen({super.key, required this.controller});
+
+  final PimpoController controller;
+
+  @override
+  State<VerifyEmailScreen> createState() => _VerifyEmailScreenState();
+}
+
+class _VerifyEmailScreenState extends State<VerifyEmailScreen> {
+  bool _sending = false;
+  String? _notice;
+  bool _noticeCoral = false;
+
+  Future<void> _resend() async {
+    if (_sending) return;
+    setState(() {
+      _sending = true;
+      _notice = null;
+    });
+    final String? error = await widget.controller.resendVerificationLink();
+    if (!mounted) return;
+    setState(() {
+      _sending = false;
+      _notice = error ?? 'Verification link sent. Check your inbox and spam folder.';
+      _noticeCoral = error != null;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String email = widget.controller.pendingVerificationEmail.isNotEmpty
+        ? widget.controller.pendingVerificationEmail
+        : widget.controller.accountEmail;
+    return Scaffold(
+      backgroundColor: context.pBg,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(20),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 440),
+              child: PimpoCard(
+                radius: 24,
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    const PimpoLogo(iconSize: 38),
+                    const SizedBox(height: 20),
+                    Container(
+                      width: 72,
+                      height: 72,
+                      decoration: BoxDecoration(
+                        color: PimpoColors.teal.withValues(alpha: context.pDark ? 0.16 : 0.12),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: PimpoColors.teal.withValues(alpha: 0.55), width: 1.5),
+                      ),
+                      child: const Icon(Icons.mark_email_unread_rounded, size: 32, color: PimpoColors.mint),
+                    ),
+                    const SizedBox(height: 18),
+                    Text(
+                      'Verify your email first',
+                      textAlign: TextAlign.center,
+                      style: context.pStyle(size: 22, weight: FontWeight.w800, letterSpacing: -0.4),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      email.isEmpty
+                          ? 'Open the confirmation link we emailed you, then log in.'
+                          : 'We sent a confirmation link to $email. Open it, then log in.',
+                      textAlign: TextAlign.center,
+                      style: context.pStyle(size: 13, color: context.pMuted, height: 1.5),
+                    ),
+                    if (_notice != null) ...<Widget>[
+                      const SizedBox(height: 14),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(11),
+                        decoration: BoxDecoration(
+                          color: (_noticeCoral ? PimpoColors.coral : PimpoColors.mint).withValues(alpha: 0.10),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: (_noticeCoral ? PimpoColors.coral : PimpoColors.mint).withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Text(
+                          _notice!,
+                          textAlign: TextAlign.center,
+                          style: context.pStyle(
+                            size: 12,
+                            weight: FontWeight.w600,
+                            color: _noticeCoral ? PimpoColors.coral : context.pAccent,
+                          ),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 18),
+                    GradientButton(
+                      label: _sending ? 'Sending…' : 'Resend Link',
+                      icon: Icons.send_rounded,
+                      height: 48,
+                      expand: true,
+                      onPressed: _sending ? null : _resend,
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: () => unawaited(widget.controller.cancelVerification()),
+                      child: Text(
+                        'Back to Log In',
+                        style: context.pStyle(size: 12.5, weight: FontWeight.w700, color: context.pMuted),
+                      ),
                     ),
                   ],
                 ),

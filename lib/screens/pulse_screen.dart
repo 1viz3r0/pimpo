@@ -11,6 +11,7 @@ import '../core/app_state.dart';
 import '../core/supabase_service.dart';
 import '../core/theme.dart';
 import '../core/widgets.dart';
+import 'auth_screens.dart' show pimpoFieldDecoration;
 
 const int _kMaxPhotoBase64Bytes = 75 * 1024;
 
@@ -1668,6 +1669,232 @@ class _PulsePostCardState extends State<_PulsePostCard> {
     setState(() => _showAllComments = true);
   }
 
+  bool get _isOwn => widget.post.authorId == widget.controller.selfId;
+
+  bool get _canDelete => _isOwn || widget.controller.isAdmin;
+
+  Future<void> _showActions(BuildContext context) async {
+    final PimpoController c = widget.controller;
+    final PulsePost post = widget.post;
+    final String? action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: PimpoCard(
+            radius: 20,
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
+                  child: Text(
+                    'Post actions',
+                    style: context.pStyle(size: 13.5, weight: FontWeight.w800),
+                  ),
+                ),
+                _actionRow(
+                  sheetContext,
+                  icon: Icons.copy_rounded,
+                  label: 'Copy',
+                  value: 'copy',
+                  color: context.pInk,
+                ),
+                if (_isOwn)
+                  _actionRow(
+                    sheetContext,
+                    icon: Icons.edit_rounded,
+                    label: 'Edit',
+                    value: 'edit',
+                    color: PimpoColors.mint,
+                  ),
+                if (_canDelete)
+                  _actionRow(
+                    sheetContext,
+                    icon: Icons.delete_outline_rounded,
+                    label: 'Delete',
+                    value: 'delete',
+                    color: PimpoColors.coral,
+                  ),
+                _actionRow(
+                  sheetContext,
+                  icon: Icons.flag_rounded,
+                  label: 'Report',
+                  value: 'report',
+                  color: PimpoColors.amber,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (action == null || !context.mounted) return;
+    switch (action) {
+      case 'copy':
+        await c.copyToClipboard(post.text);
+        if (!context.mounted) return;
+        showPimpoToast(context, 'Post copied.');
+      case 'edit':
+        await _editPost(context);
+      case 'delete':
+        await _deletePost(context);
+      case 'report':
+        await _reportPost(context);
+    }
+  }
+
+  Widget _actionRow(
+    BuildContext sheetContext, {
+    required IconData icon,
+    required String label,
+    required String value,
+    required Color color,
+  }) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => Navigator.of(sheetContext).pop(value),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          margin: const EdgeInsets.only(bottom: 6),
+          decoration: BoxDecoration(
+            color: context.pField,
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(color: context.pLine),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(icon, size: 18, color: color),
+              const SizedBox(width: 10),
+              Text(label, style: context.pStyle(size: 13, weight: FontWeight.w700)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _editPost(BuildContext context) async {
+    final TextEditingController field = TextEditingController(text: widget.post.text);
+    final String? updated = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        backgroundColor: context.pCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Edit post', style: context.pStyle(size: 16, weight: FontWeight.w800)),
+        content: TextField(
+          controller: field,
+          autofocus: true,
+          minLines: 2,
+          maxLines: 6,
+          style: context.pStyle(size: 13.5),
+          decoration: pimpoFieldDecoration(dialogContext, 'What’s on your mind?', maxLines: 4),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text('Cancel', style: context.pStyle(size: 12.5, weight: FontWeight.w700, color: context.pMuted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(field.text.trim()),
+            child: Text('Save', style: context.pStyle(size: 12.5, weight: FontWeight.w800, color: PimpoColors.mint)),
+          ),
+        ],
+      ),
+    );
+    field.dispose();
+    if (updated == null || updated.isEmpty || !context.mounted) return;
+    final bool ok = await widget.controller.editPulse(widget.post.id, updated);
+    if (!context.mounted) return;
+    showPimpoToast(
+      context,
+      ok ? 'Post updated.' : 'Could not update this post.',
+      coral: !ok,
+    );
+  }
+
+  Future<void> _deletePost(BuildContext context) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        backgroundColor: context.pCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Delete post?', style: context.pStyle(size: 16, weight: FontWeight.w800)),
+        content: Text(
+          'This removes the post for everyone and syncs the deletion live.',
+          style: context.pStyle(size: 12.5, color: context.pMuted, height: 1.45),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text('Cancel', style: context.pStyle(size: 12.5, weight: FontWeight.w700, color: context.pMuted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text('Delete', style: context.pStyle(size: 12.5, weight: FontWeight.w800, color: PimpoColors.coral)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final bool ok = await widget.controller.deletePulse(widget.post.id);
+    if (!context.mounted) return;
+    if (ok) {
+      showPimpoToast(context, 'Post deleted.');
+    } else {
+      showPimpoToast(context, 'Could not delete this post.', coral: true);
+    }
+  }
+
+  Future<void> _reportPost(BuildContext context) async {
+    const List<String> reasons = <String>[
+      'Spam or scam',
+      'Harassment or bullying',
+      'Misinformation',
+      'Inappropriate content',
+    ];
+    final String? reason = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: PimpoCard(
+            radius: 20,
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
+                  child: Text('Report post', style: context.pStyle(size: 13.5, weight: FontWeight.w800)),
+                ),
+                for (final String r in reasons)
+                  _actionRow(
+                    sheetContext,
+                    icon: Icons.flag_outlined,
+                    label: r,
+                    value: r,
+                    color: PimpoColors.amber,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (reason == null || !context.mounted) return;
+    await widget.controller.reportPost(widget.post.id, reason);
+    if (!context.mounted) return;
+    showPimpoToast(context, 'Report sent to admins.');
+  }
+
   @override
   Widget build(BuildContext context) {
     final PulsePost post = widget.post;
@@ -1678,7 +1905,10 @@ class _PulsePostCardState extends State<_PulsePostCard> {
     final List<PulseComment> comments = post.comments;
     final bool hasMore = comments.length > 2 && !_showAllComments;
     final List<PulseComment> visible = hasMore ? comments.sublist(comments.length - 2) : comments;
-    return PimpoCard(
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onLongPress: () => _showActions(context),
+      child: PimpoCard(
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1721,7 +1951,7 @@ class _PulsePostCardState extends State<_PulsePostCard> {
                         const SizedBox(width: 3),
                         Expanded(
                           child: Text(
-                            '${post.location.isEmpty ? 'Nearby' : post.location} • ${pimpoAgo(post.createdAt)}',
+                            '${post.location.isEmpty ? 'Nearby' : post.location} • ${pimpoAgo(post.createdAt)}${post.editedAt != null ? ' • Edited' : ''}',
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: context.pStyle(size: 11.5, color: context.pMuted),
@@ -1733,8 +1963,19 @@ class _PulsePostCardState extends State<_PulsePostCard> {
                 ),
               ),
               const SizedBox(width: 6),
-              if (post.location.trim().isNotEmpty && post.location.length < 28)
+              if (post.location.trim().isNotEmpty && post.location.length < 28) ...<Widget>[
                 PimpoBadge(label: post.location, color: PimpoColors.teal, fontSize: 9.5),
+                const SizedBox(width: 4),
+              ],
+              PimpoIconButton(
+                icon: Icons.more_vert_rounded,
+                tooltip: 'Post actions',
+                size: 32,
+                background: Colors.transparent,
+                borderColor: Colors.transparent,
+                color: context.pMuted,
+                onTap: () => _showActions(context),
+              ),
             ],
           ),
           if (post.text.isNotEmpty) ...<Widget>[
@@ -1971,6 +2212,7 @@ class _PulsePostCardState extends State<_PulsePostCard> {
             ],
           ),
         ],
+      ),
       ),
     );
   }

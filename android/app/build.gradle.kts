@@ -47,3 +47,14 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+// file_picker 8.x still declares compileSdk 34 while its transitive
+// flutter_plugin_android_lifecycle dependency requires compileSdk 36.
+rootProject.subprojects {
+    afterEvaluate {
+        val androidLibrary = extensions.findByType(com.android.build.api.dsl.LibraryExtension::class.java)
+        if (androidLibrary != null && (androidLibrary.compileSdk ?: 0) < 36) {
+            androidLibrary.compileSdk = 36
+        }
+    }
+}

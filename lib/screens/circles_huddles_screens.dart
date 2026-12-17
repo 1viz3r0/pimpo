@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../core/app_state.dart';
 import '../core/theme.dart';
 import '../core/widgets.dart';
+import 'auth_screens.dart' show pimpoFieldDecoration;
 
 // -----------------------------------------------------------------------------
 // CIRCLES — rooms, direct chats and broadcasts with DTN delivery receipts.
@@ -146,7 +147,7 @@ class _CirclesScreenState extends State<CirclesScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Rooms and private messages, all in one place.',
+                        'Friends and rooms, all in one place.',
                         style: context.pStyle(size: 12.5, color: context.pMuted),
                       ),
                     ],
@@ -154,10 +155,10 @@ class _CirclesScreenState extends State<CirclesScreen> {
                   ConstrainedBox(
                     constraints: BoxConstraints(maxWidth: math.min(420.0, constraints.maxWidth - 28)),
                     child: PimpoSegmented(
-                      labels: const <String>['Rooms', 'Direct'],
+                      labels: const <String>['Friends', 'Rooms'],
                       icons: const <IconData>[
+                        Icons.people_alt_rounded,
                         Icons.forum_rounded,
-                        Icons.chat_bubble_rounded,
                       ],
                       selectedIndex: c.circleTab == 0 ? 0 : 1,
                       onChanged: _onTabChanged,
@@ -252,10 +253,10 @@ class _ThreadList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String label = switch (controller.circleTab) {
-      1 => 'Direct messages',
+      0 => 'Friends',
       _ => 'Rooms',
     };
-    final bool isRooms = controller.circleTab == 0;
+    final bool isRooms = controller.circleTab == 1;
     return Container(
       decoration: BoxDecoration(
         color: context.pCard,
@@ -320,12 +321,14 @@ class _ThreadList extends StatelessWidget {
           Container(height: 1, color: context.pLine),
           Expanded(
             child: threads.isEmpty
-                ? const Padding(
-                    padding: EdgeInsets.all(14),
+                ? Padding(
+                    padding: const EdgeInsets.all(14),
                     child: PimpoEmptyState(
-                      title: 'Nothing here yet',
-                      message: 'Start a room or message a neighbour — messages sync live.',
-                      icon: Icons.forum_rounded,
+                      title: controller.circleTab == 0 ? 'No friends yet' : 'No rooms yet',
+                      message: controller.circleTab == 0
+                          ? 'Accept a friend request in Discover to start a private chat.'
+                          : 'Create a room or join the conversation — messages sync live.',
+                      icon: controller.circleTab == 0 ? Icons.people_alt_rounded : Icons.forum_rounded,
                     ),
                   )
                 : ListView.separated(
@@ -817,12 +820,39 @@ class _ChatPane extends StatelessWidget {
                         itemCount: thread.messages.length,
                         itemBuilder: (BuildContext context, int index) {
                           final CircleMessage message = thread.messages[index];
-                          return _MessageBubble(message: message, maxWidth: bubbleMax);
+                          return _MessageBubble(
+                            controller: controller,
+                            message: message,
+                            maxWidth: bubbleMax,
+                          );
                         },
                       );
                     },
                   ),
           ),
+          if (!controller.canMessageThread(thread))
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
+              decoration: BoxDecoration(
+                color: context.pDark ? const Color(0xFF0F1A23) : const Color(0xFFF9FCFC),
+                border: Border(top: BorderSide(color: context.pLine)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  const Icon(Icons.lock_rounded, size: 17, color: PimpoColors.amber),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Text(
+                      'Direct messages unlock after a friend request is accepted. Open Discover → Requests to accept.',
+                      style: context.pStyle(size: 12, weight: FontWeight.w600, color: context.pMuted, height: 1.4),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
           Container(
             padding: const EdgeInsets.fromLTRB(12, 9, 12, 11),
             decoration: BoxDecoration(
@@ -939,10 +969,26 @@ class _ChatPane extends StatelessWidget {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, required this.maxWidth});
+  const _MessageBubble({
+    required this.controller,
+    required this.message,
+    required this.maxWidth,
+  });
 
+  final PimpoController controller;
   final CircleMessage message;
   final double maxWidth;
+
+  bool get _isOwn => message.mine || message.senderId == controller.selfId;
+
+  bool get _canDelete => _isOwn || controller.isAdmin;
+
+  String get _copyText {
+    final String text = message.text.trim();
+    if (text.isNotEmpty) return text;
+    if (message.voiceSeconds != null) return 'Voice note (${message.voiceSeconds}s)';
+    return '';
+  }
 
   String? _expiryLabel() {
     if (message.expiresAt == null) return null;
@@ -951,73 +997,289 @@ class _MessageBubble extends StatelessWidget {
     return 'Burns in ${remaining}s';
   }
 
+  Widget _actionRow(
+    BuildContext sheetContext, {
+    required IconData icon,
+    required String label,
+    required String value,
+    required Color color,
+  }) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => Navigator.of(sheetContext).pop(value),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          margin: const EdgeInsets.only(bottom: 6),
+          decoration: BoxDecoration(
+            color: sheetContext.pField,
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(color: sheetContext.pLine),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(icon, size: 18, color: color),
+              const SizedBox(width: 10),
+              Text(label, style: sheetContext.pStyle(size: 13, weight: FontWeight.w700)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showActions(BuildContext context) async {
+    final String? action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: PimpoCard(
+            radius: 20,
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
+                  child: Text(
+                    'Message actions',
+                    style: context.pStyle(size: 13.5, weight: FontWeight.w800),
+                  ),
+                ),
+                _actionRow(
+                  sheetContext,
+                  icon: Icons.copy_rounded,
+                  label: 'Copy',
+                  value: 'copy',
+                  color: context.pInk,
+                ),
+                if (_isOwn && message.text.trim().isNotEmpty)
+                  _actionRow(
+                    sheetContext,
+                    icon: Icons.edit_rounded,
+                    label: 'Edit',
+                    value: 'edit',
+                    color: PimpoColors.mint,
+                  ),
+                if (_canDelete)
+                  _actionRow(
+                    sheetContext,
+                    icon: Icons.delete_outline_rounded,
+                    label: 'Delete',
+                    value: 'delete',
+                    color: PimpoColors.coral,
+                  ),
+                _actionRow(
+                  sheetContext,
+                  icon: Icons.flag_rounded,
+                  label: 'Report',
+                  value: 'report',
+                  color: PimpoColors.amber,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (action == null || !context.mounted) return;
+    switch (action) {
+      case 'copy':
+        await controller.copyToClipboard(_copyText);
+        if (!context.mounted) return;
+        showPimpoToast(context, 'Message copied.');
+      case 'edit':
+        await _editMessage(context);
+      case 'delete':
+        await _deleteMessage(context);
+      case 'report':
+        await _reportMessage(context);
+    }
+  }
+
+  Future<void> _editMessage(BuildContext context) async {
+    final TextEditingController field = TextEditingController(text: message.text);
+    final String? updated = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        backgroundColor: context.pCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Edit message', style: context.pStyle(size: 16, weight: FontWeight.w800)),
+        content: TextField(
+          controller: field,
+          autofocus: true,
+          minLines: 1,
+          maxLines: 4,
+          style: context.pStyle(size: 13.5),
+          decoration: pimpoFieldDecoration(dialogContext, 'Update your message', maxLines: 4),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text('Cancel', style: context.pStyle(size: 12.5, weight: FontWeight.w700, color: context.pMuted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(field.text.trim()),
+            child: Text('Save', style: context.pStyle(size: 12.5, weight: FontWeight.w800, color: PimpoColors.mint)),
+          ),
+        ],
+      ),
+    );
+    field.dispose();
+    if (updated == null || updated.isEmpty || !context.mounted) return;
+    final bool ok = await controller.editCircleMessage(message.id, updated);
+    if (!context.mounted) return;
+    showPimpoToast(context, ok ? 'Message updated.' : 'Could not update this message.', coral: !ok);
+  }
+
+  Future<void> _deleteMessage(BuildContext context) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        backgroundColor: context.pCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Delete message?', style: context.pStyle(size: 16, weight: FontWeight.w800)),
+        content: Text(
+          'This removes the message for everyone and syncs the deletion live.',
+          style: context.pStyle(size: 12.5, color: context.pMuted, height: 1.45),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text('Cancel', style: context.pStyle(size: 12.5, weight: FontWeight.w700, color: context.pMuted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text('Delete', style: context.pStyle(size: 12.5, weight: FontWeight.w800, color: PimpoColors.coral)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final bool ok = await controller.deleteCircleMessage(message.id);
+    if (!context.mounted) return;
+    showPimpoToast(context, ok ? 'Message deleted.' : 'Could not delete this message.', coral: !ok);
+  }
+
+  Future<void> _reportMessage(BuildContext context) async {
+    const List<String> reasons = <String>[
+      'Spam or scam',
+      'Harassment or bullying',
+      'Misinformation',
+      'Inappropriate content',
+    ];
+    final String? reason = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: PimpoCard(
+            radius: 20,
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
+                  child: Text('Report message', style: context.pStyle(size: 13.5, weight: FontWeight.w800)),
+                ),
+                for (final String r in reasons)
+                  _actionRow(
+                    sheetContext,
+                    icon: Icons.flag_outlined,
+                    label: r,
+                    value: r,
+                    color: PimpoColors.amber,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (reason == null || !context.mounted) return;
+    await controller.reportMessage(message.id, reason);
+    if (!context.mounted) return;
+    showPimpoToast(context, 'Report sent to admins.');
+  }
+
   @override
   Widget build(BuildContext context) {
     final bool mine = message.mine;
     final String? expiry = _expiryLabel();
-    final Widget bubble = Container(
-      constraints: BoxConstraints(maxWidth: maxWidth),
-      padding: const EdgeInsets.fromLTRB(13, 10, 13, 10),
-      decoration: BoxDecoration(
-        gradient: mine ? PimpoColors.tealGradient : null,
-        color: mine ? null : context.pField,
-        borderRadius: BorderRadius.only(
-          topLeft: Radius.circular(mine ? 16 : 5),
-          topRight: Radius.circular(mine ? 5 : 16),
-          bottomLeft: const Radius.circular(16),
-          bottomRight: const Radius.circular(16),
+    final Widget bubble = GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onLongPress: () => _showActions(context),
+      child: Container(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        padding: const EdgeInsets.fromLTRB(13, 10, 13, 10),
+        decoration: BoxDecoration(
+          gradient: mine ? PimpoColors.tealGradient : null,
+          color: mine ? null : context.pField,
+          borderRadius: BorderRadius.only(
+            topLeft: Radius.circular(mine ? 16 : 5),
+            topRight: Radius.circular(mine ? 5 : 16),
+            bottomLeft: const Radius.circular(16),
+            bottomRight: const Radius.circular(16),
+          ),
+          border: mine ? null : Border.all(color: context.pLine),
         ),
-        border: mine ? null : Border.all(color: context.pLine),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          if (message.voiceSeconds != null)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(
-                    Icons.play_circle_fill_rounded,
-                    size: 22,
-                    color: mine ? PimpoColors.ink : PimpoColors.mint,
-                  ),
-                  const SizedBox(width: 7),
-                  for (int i = 0; i < 11; i++)
-                    Container(
-                      width: 3,
-                      height: 6 + ((i * 5 + message.id.length) % 14).toDouble(),
-                      margin: const EdgeInsets.symmetric(horizontal: 1.4),
-                      decoration: BoxDecoration(
-                        color: (mine ? PimpoColors.ink : PimpoColors.mint).withValues(alpha: 0.78),
-                        borderRadius: BorderRadius.circular(3),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            if (message.voiceSeconds != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.play_circle_fill_rounded,
+                      size: 22,
+                      color: mine ? PimpoColors.ink : PimpoColors.mint,
+                    ),
+                    const SizedBox(width: 7),
+                    for (int i = 0; i < 11; i++)
+                      Container(
+                        width: 3,
+                        height: 6 + ((i * 5 + message.id.length) % 14).toDouble(),
+                        margin: const EdgeInsets.symmetric(horizontal: 1.4),
+                        decoration: BoxDecoration(
+                          color: (mine ? PimpoColors.ink : PimpoColors.mint).withValues(alpha: 0.78),
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      ),
+                    const SizedBox(width: 7),
+                    Text(
+                      '${message.voiceSeconds}s',
+                      style: context.pStyle(
+                        size: 11.5,
+                        weight: FontWeight.w800,
+                        color: mine ? PimpoColors.ink : context.pInk,
                       ),
                     ),
-                  const SizedBox(width: 7),
-                  Text(
-                    '${message.voiceSeconds}s',
-                    style: context.pStyle(
-                      size: 11.5,
-                      weight: FontWeight.w800,
-                      color: mine ? PimpoColors.ink : context.pInk,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          if (message.text.isNotEmpty &&
-              !(message.voiceSeconds != null && message.text.startsWith('Voice note')))
-            Text(
-              message.text,
-              style: context.pStyle(
-                size: 13,
-                height: 1.42,
-                color: mine ? PimpoColors.ink : context.pInk,
-                weight: message.text.startsWith('🎙') ? FontWeight.w700 : FontWeight.w500,
+            if (message.text.isNotEmpty &&
+                !(message.voiceSeconds != null && message.text.startsWith('Voice note')))
+              Text(
+                message.text,
+                style: context.pStyle(
+                  size: 13,
+                  height: 1.42,
+                  color: mine ? PimpoColors.ink : context.pInk,
+                  weight: message.text.startsWith('🎙') ? FontWeight.w700 : FontWeight.w500,
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
 
@@ -1035,6 +1297,11 @@ class _MessageBubble extends StatelessWidget {
               color: PimpoColors.sky,
               icon: Icons.smart_toy_rounded,
               fontSize: 9,
+            ),
+          if (message.editedAt != null)
+            Text(
+              'Edited',
+              style: context.pStyle(size: 10.5, weight: FontWeight.w600, color: context.pMuted),
             ),
           if (mine)
             Row(
@@ -1087,6 +1354,14 @@ class _MessageBubble extends StatelessWidget {
           Text(
             pimpoClock(message.createdAt),
             style: context.pStyle(size: 10.5, color: context.pMuted),
+          ),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => _showActions(context),
+            child: Padding(
+              padding: const EdgeInsets.all(2),
+              child: Icon(Icons.more_vert_rounded, size: 16, color: context.pMuted),
+            ),
           ),
         ],
       ),

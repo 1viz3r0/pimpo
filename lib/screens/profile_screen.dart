@@ -6,10 +6,12 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../core/app_state.dart';
+import '../core/backup_service.dart';
 import '../core/platform_links.dart';
 import '../core/theme.dart';
 import '../core/update_checker.dart';
 import '../core/widgets.dart';
+import 'admin_screen.dart';
 import 'auth_screens.dart' show pimpoFieldDecoration;
 
 const int _kMaxAvatarBytes = 40 * 1024;
@@ -62,7 +64,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   String _accentColor = '#02C39A';
   bool _saving = false;
   bool _pickingAvatar = false;
-  final Set<String> _reviewing = <String>{};
+  bool _backupBusy = false;
 
   @override
   void initState() {
@@ -286,17 +288,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
     await widget.controller.signOut();
   }
 
-  Future<void> _reviewProfile(UserProfile profile, String status) async {
-    if (_reviewing.contains(profile.id)) return;
-    setState(() => _reviewing.add(profile.id));
-    final bool ok = await widget.controller.setProfileStatus(profile.id, status);
+  Future<void> _exportBackup() async {
+    if (_backupBusy) return;
+    setState(() => _backupBusy = true);
+    final BackupExportResult result = await widget.controller.exportBackup();
     if (!mounted) return;
-    setState(() => _reviewing.remove(profile.id));
-    if (ok) {
-      showPimpoToast(context, status == 'approved' ? '${profile.displayName} approved.' : '${profile.displayName} rejected.');
-    } else {
-      showPimpoToast(context, 'Could not update approval — check connection and try again.', coral: true);
-    }
+    setState(() => _backupBusy = false);
+    showPimpoToast(
+      context,
+      result.ok
+          ? 'Backup saved (${result.posts} posts, ${result.chats} chats)${result.path.isEmpty ? '' : ' to ${result.path}'}.'
+          : result.message,
+      coral: !result.ok,
+    );
+  }
+
+  Future<void> _importBackup() async {
+    if (_backupBusy) return;
+    setState(() => _backupBusy = true);
+    final BackupImportResult result = await widget.controller.importBackup();
+    if (!mounted) return;
+    setState(() => _backupBusy = false);
+    showPimpoToast(context, result.message, coral: !result.ok);
   }
 
   Future<void> _copyUpdateLink() async {
@@ -616,12 +629,157 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
               if (c.isAdmin) ...<Widget>[
                 const SizedBox(height: 12),
-                _OwnerApprovalsPanel(
-                  controller: c,
-                  reviewing: _reviewing,
-                  onReview: _reviewProfile,
+                PimpoCard(
+                  radius: 20,
+                  padding: const EdgeInsets.all(16),
+                  borderColor: PimpoColors.teal.withValues(alpha: 0.35),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: PimpoColors.teal.withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(11),
+                            ),
+                            child: const Icon(Icons.admin_panel_settings_rounded, size: 19, color: PimpoColors.mint),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text('Admin Dashboard', style: context.pStyle(size: 15, weight: FontWeight.w800)),
+                                Text(
+                                  'Approve users, inspect devices and review reports.',
+                                  style: context.pStyle(size: 11.5, color: context.pMuted),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PimpoBadge(
+                            label: '${c.pendingProfiles.length} pending',
+                            color: c.pendingProfiles.isEmpty ? PimpoColors.mint : PimpoColors.amber,
+                            fontSize: 9.5,
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      GradientButton(
+                        label: 'Open Admin Dashboard',
+                        icon: Icons.dashboard_customize_rounded,
+                        height: 42,
+                        expand: true,
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => AdminScreen(controller: c),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
+              const SizedBox(height: 12),
+              Builder(
+                builder: (BuildContext context) {
+                  final BackupStatus status = c.backupStatus ?? BackupService.statusFor(c.prefs);
+                  final DateTime? last = status.lastBackup;
+                  final Color tone = status.overdue
+                      ? PimpoColors.coral
+                      : (status.warning ? PimpoColors.amber : PimpoColors.mint);
+                  final String lastLabel = last == null
+                      ? 'No backup saved yet'
+                      : 'Last backup: ${last.toLocal().toString().substring(0, 16)}';
+                  final String dueLabel = status.overdue
+                      ? 'Backup overdue — update your 30-day backup now.'
+                      : 'Next backup in ${status.daysLeft} day${status.daysLeft == 1 ? '' : 's'} (30-day cycle).';
+                  return PimpoCard(
+                    radius: 20,
+                    padding: const EdgeInsets.all(16),
+                    borderColor: status.warning ? tone.withValues(alpha: 0.4) : null,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            Container(
+                              width: 32,
+                              height: 32,
+                              decoration: BoxDecoration(
+                                color: tone.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Icon(Icons.backup_rounded, size: 18, color: tone),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  Text('Backup', style: context.pStyle(size: 14, weight: FontWeight.w800)),
+                                  Text(
+                                    'Single pimpo_backup.json file • merged to avoid duplicates',
+                                    style: context.pStyle(size: 11, color: context.pMuted),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            PimpoBadge(
+                              label: status.overdue ? 'Overdue' : (status.warning ? '${status.daysLeft}d left' : 'OK'),
+                              color: tone,
+                              fontSize: 9.5,
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          lastLabel,
+                          style: context.pStyle(size: 11.5, weight: FontWeight.w700, color: context.pMuted),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          dueLabel,
+                          style: context.pStyle(size: 11.5, color: status.warning ? tone : context.pMuted, height: 1.35),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: GradientButton(
+                                label: _backupBusy ? 'Working…' : (last == null ? 'Export Backup' : 'Update Backup'),
+                                icon: Icons.save_alt_rounded,
+                                height: 40,
+                                fontSize: 11.5,
+                                radius: 12,
+                                expand: true,
+                                onPressed: _backupBusy ? null : _exportBackup,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: GradientButton(
+                                label: 'Import Backup',
+                                icon: Icons.file_download_rounded,
+                                height: 40,
+                                fontSize: 11.5,
+                                radius: 12,
+                                expand: true,
+                                gradient: LinearGradient(colors: <Color>[context.pField, context.pField]),
+                                foreground: context.pInk,
+                                onPressed: _backupBusy ? null : _importBackup,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
               const SizedBox(height: 12),
               PimpoCard(
                 radius: 20,
@@ -647,7 +805,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                             children: <Widget>[
                               Text('App Updates', style: context.pStyle(size: 14, weight: FontWeight.w800)),
                               Text(
-                                'Installed version: v$appVersion',
+                                'Installed version: v$appVersion • ${c.deviceOs.isEmpty ? 'Unknown OS' : c.deviceOs}${c.deviceName.isEmpty ? '' : ' • ${c.deviceName}'}',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                                 style: context.pStyle(size: 11.5, color: context.pMuted),
                               ),
                             ],
@@ -828,167 +988,3 @@ class _UpdateNotesCard extends StatelessWidget {
   }
 }
 
-class _OwnerApprovalsPanel extends StatelessWidget {
-  const _OwnerApprovalsPanel({
-    required this.controller,
-    required this.reviewing,
-    required this.onReview,
-  });
-
-  final PimpoController controller;
-  final Set<String> reviewing;
-  final void Function(UserProfile profile, String status) onReview;
-
-  @override
-  Widget build(BuildContext context) {
-    final List<UserProfile> pending = controller.pendingProfiles;
-    return PimpoCard(
-      radius: 20,
-      padding: const EdgeInsets.all(16),
-      borderColor: PimpoColors.teal.withValues(alpha: 0.35),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: PimpoColors.teal.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(11),
-                ),
-                child: const Icon(Icons.admin_panel_settings_rounded, size: 19, color: PimpoColors.mint),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text('Owner Approvals', style: context.pStyle(size: 15, weight: FontWeight.w800)),
-                    Text(
-                      'Approve or reject new sign-up requests.',
-                      style: context.pStyle(size: 11.5, color: context.pMuted),
-                    ),
-                  ],
-                ),
-              ),
-              PimpoBadge(
-                label: '${pending.length} pending',
-                color: pending.isEmpty ? PimpoColors.mint : PimpoColors.amber,
-                icon: Icons.hourglass_top_rounded,
-                fontSize: 9.5,
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          if (pending.isEmpty)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: context.pField,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: context.pLine),
-              ),
-              child: Text(
-                'No pending sign-up requests right now.',
-                style: context.pStyle(size: 12.5, color: context.pMuted),
-              ),
-            )
-          else
-            for (final UserProfile profile in pending) ...<Widget>[
-              Container(
-                padding: const EdgeInsets.all(12),
-                margin: const EdgeInsets.only(bottom: 8),
-                decoration: BoxDecoration(
-                  color: context.pField,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: context.pLine),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        AvatarCircle(name: profile.displayName, size: 42, imageBase64: profile.avatarBase64),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                profile.displayName,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: context.pStyle(size: 13.5, weight: FontWeight.w800),
-                              ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '@${profile.handle}${profile.area.isEmpty ? '' : ' • ${profile.area}'}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: context.pStyle(size: 11.5, weight: FontWeight.w600, color: context.pAccent),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (profile.bio.trim().isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 7),
-                      Text(
-                        profile.bio.trim(),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.pStyle(size: 11.5, color: context.pMuted, height: 1.35),
-                      ),
-                    ],
-                    if (profile.interests.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 7),
-                      Wrap(
-                        spacing: 5,
-                        runSpacing: 5,
-                        children: <Widget>[
-                          for (final String interest in profile.interests.take(5))
-                            PimpoBadge(label: interest, color: PimpoColors.sky, fontSize: 9),
-                        ],
-                      ),
-                    ],
-                    const SizedBox(height: 10),
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: GradientButton(
-                            label: reviewing.contains(profile.id) ? 'Working…' : 'Approve',
-                            icon: Icons.check_rounded,
-                            height: 40,
-                            fontSize: 12,
-                            expand: true,
-                            onPressed: reviewing.contains(profile.id) ? null : () => onReview(profile, 'approved'),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: GradientButton(
-                            label: 'Reject',
-                            icon: Icons.close_rounded,
-                            height: 40,
-                            fontSize: 12,
-                            expand: true,
-                            gradient: PimpoColors.coralGradient,
-                            foreground: Colors.white,
-                            onPressed: reviewing.contains(profile.id) ? null : () => onReview(profile, 'rejected'),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-        ],
-      ),
-    );
-  }
-}

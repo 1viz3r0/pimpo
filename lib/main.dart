@@ -7,16 +7,19 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/app_state.dart';
+import 'core/backup_service.dart';
 import 'core/platform_links.dart';
 import 'core/supabase_service.dart';
 import 'core/theme.dart';
 import 'core/update_checker.dart';
 import 'core/widgets.dart';
+import 'screens/admin_screen.dart';
 import 'screens/auth_screens.dart';
 import 'screens/circles_huddles_screens.dart';
-import 'screens/contacts_screen.dart';
+import 'screens/discover_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/pulse_screen.dart';
+import 'screens/radar_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -61,6 +64,7 @@ class PimpoApp extends StatelessWidget {
   }
 
   Widget _homeFor(PimpoController c) {
+    if (c.awaitingVerification) return VerifyEmailScreen(controller: c);
     if (!c.isLoggedIn) return AuthScreen(controller: c);
     if (c.accountSyncing) return const AccountLoadingScreen();
     switch (c.accountStatus) {
@@ -90,12 +94,13 @@ class _PimpoScrollBehavior extends MaterialScrollBehavior {
       };
 }
 
-const List<String> _tabLabels = <String>['Home', 'Chats', 'Contacts', 'Profile'];
+const List<String> _tabLabels = <String>['Home', 'Chats', 'Discover', 'Radar', 'Profile'];
 
 const List<IconData> _tabIcons = <IconData>[
   Icons.home_rounded,
   Icons.chat_bubble_rounded,
-  Icons.people_alt_rounded,
+  Icons.explore_rounded,
+  Icons.radar_rounded,
   Icons.person_rounded,
 ];
 
@@ -109,12 +114,30 @@ class PimpoShell extends StatefulWidget {
 }
 
 class _PimpoShellState extends State<PimpoShell> {
+  bool _showingUpdateDialog = false;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       widget.controller.startMesh();
+    });
+  }
+
+  void _maybeShowUpdateDialog() {
+    if (!mounted || _showingUpdateDialog) return;
+    final PimpoController c = widget.controller;
+    if (!c.shouldPromptUpdate || c.availableUpdate == null) return;
+    _showingUpdateDialog = true;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext dialogContext) => _UpdateDialog(controller: c),
+    ).whenComplete(() {
+      _showingUpdateDialog = false;
+      if (!mounted) return;
+      if (widget.controller.shouldPromptUpdate) widget.controller.dismissUpdatePrompt();
     });
   }
 
@@ -126,7 +149,9 @@ class _PimpoShellState extends State<PimpoShell> {
       case 1:
         return CirclesScreen(controller: c);
       case 2:
-        return ContactsScreen(controller: c);
+        return DiscoverScreen(controller: c);
+      case 3:
+        return RadarScreen(controller: c);
       default:
         return ProfileScreen(controller: c);
     }
@@ -135,6 +160,9 @@ class _PimpoShellState extends State<PimpoShell> {
   @override
   Widget build(BuildContext context) {
     final PimpoController c = widget.controller;
+    if (c.shouldPromptUpdate) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowUpdateDialog());
+    }
     return Scaffold(
       backgroundColor: context.pBg,
       body: SafeArea(
@@ -149,6 +177,7 @@ class _PimpoShellState extends State<PimpoShell> {
                     children: <Widget>[
                       _TopBar(controller: c),
                       if (c.availableUpdate != null) _UpdateBanner(controller: c),
+                      if (c.backupWarningActive) _BackupBanner(controller: c),
                       Expanded(
                         child: Container(
                           color: context.pBg,
@@ -191,6 +220,22 @@ class _TopBar extends StatelessWidget {
               const SizedBox(width: 12),
               Expanded(child: _StatusPill(controller: controller)),
               const SizedBox(width: 8),
+              if (controller.isAdmin) ...<Widget>[
+                PimpoIconButton(
+                  icon: Icons.admin_panel_settings_rounded,
+                  tooltip: 'Admin dashboard',
+                  size: 38,
+                  background: context.pCard,
+                  borderColor: context.pLine,
+                  color: PimpoColors.amber,
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => AdminScreen(controller: controller),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
               PimpoIconButton(
                 icon: controller.isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
                 tooltip: controller.isDarkMode ? 'Switch to light mode' : 'Switch to dark mode',
@@ -278,7 +323,7 @@ class _ProfileChip extends StatelessWidget {
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: () => controller.selectTab(3),
+        onTap: () => controller.selectTab(4),
         child: Container(
           padding: EdgeInsets.fromLTRB(5, 5, showName ? 12 : 6, 5),
           decoration: BoxDecoration(
@@ -318,6 +363,257 @@ class _ProfileChip extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _BackupBanner extends StatelessWidget {
+  const _BackupBanner({required this.controller});
+
+  final PimpoController controller;
+
+  Future<void> _updateBackup(BuildContext context) async {
+    final result = await controller.exportBackup();
+    if (!context.mounted) return;
+    showPimpoToast(
+      context,
+      result.ok ? 'Backup updated (${result.posts} posts, ${result.chats} chats).' : result.message,
+      coral: !result.ok,
+    );
+  }
+
+  Future<void> _importBackup(BuildContext context) async {
+    final result = await controller.importBackup();
+    if (!context.mounted) return;
+    showPimpoToast(context, result.message, coral: !result.ok);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final BackupStatus? status = controller.backupStatus;
+    final bool overdue = status?.overdue ?? false;
+    final int days = status?.daysLeft ?? 0;
+    final Color tone = overdue ? PimpoColors.coral : PimpoColors.amber;
+    final String detail = overdue
+        ? 'Backup overdue — your 30-day cycle has passed.'
+        : 'Backup due in $days day${days == 1 ? '' : 's'} — save your posts & chats.';
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+      padding: const EdgeInsets.fromLTRB(13, 10, 11, 10),
+      decoration: BoxDecoration(
+        color: tone.withValues(alpha: context.pDark ? 0.16 : 0.12),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: tone.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.backup_rounded, size: 18, color: tone),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  detail,
+                  style: context.pStyle(size: 12, weight: FontWeight.w800, color: tone, height: 1.3),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: <Widget>[
+              GradientButton(
+                label: 'Update Backup',
+                icon: Icons.save_alt_rounded,
+                height: 32,
+                fontSize: 10.5,
+                radius: 10,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                onPressed: () => _updateBackup(context),
+              ),
+              GradientButton(
+                label: 'Import Backup',
+                icon: Icons.file_download_rounded,
+                height: 32,
+                fontSize: 10.5,
+                radius: 10,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                gradient: LinearGradient(colors: <Color>[context.pField, context.pField]),
+                foreground: context.pInk,
+                onPressed: () => _importBackup(context),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _UpdateDialog extends StatefulWidget {
+  const _UpdateDialog({required this.controller});
+
+  final PimpoController controller;
+
+  @override
+  State<_UpdateDialog> createState() => _UpdateDialogState();
+}
+
+class _UpdateDialogState extends State<_UpdateDialog> {
+  String? _notice;
+
+  Future<void> _install() async {
+    final info = widget.controller.availableUpdate;
+    if (info == null || widget.controller.updateDownloading) return;
+    setState(() => _notice = null);
+    final result = await widget.controller.performOneClickUpdate();
+    if (!mounted || result == null) return;
+    if (!result.ok) {
+      final String url = result.fallbackUrl.trim().isNotEmpty ? result.fallbackUrl.trim() : info.downloadUrl;
+      try {
+        await Clipboard.setData(ClipboardData(text: url));
+      } catch (_) {}
+      if (!mounted) return;
+      setState(() => _notice = '${result.message} Update link copied to clipboard.');
+    } else {
+      setState(() => _notice = result.message);
+    }
+  }
+
+  void _later() {
+    widget.controller.dismissUpdatePrompt();
+    Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final PimpoController c = widget.controller;
+    return ListenableBuilder(
+      listenable: c,
+      builder: (BuildContext context, Widget? _) {
+        final UpdateInfo? info = c.availableUpdate;
+        if (info == null) return const SizedBox.shrink();
+        final String notes = info.notes.trim();
+        final String? message = _notice ?? c.updateDownloadMessage;
+        return AlertDialog(
+          backgroundColor: context.pCard,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+            side: BorderSide(color: context.pLine),
+          ),
+          titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 6),
+          contentPadding: const EdgeInsets.fromLTRB(20, 6, 20, 8),
+          title: Row(
+            children: <Widget>[
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: PimpoColors.coral.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: const Icon(Icons.system_update_rounded, size: 20, color: PimpoColors.coral),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Update ${info.tagName}',
+                  style: context.pStyle(size: 17, weight: FontWeight.w800),
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  'You are on v$appVersion. Install the latest Pimpo release in one tap.',
+                  style: context.pStyle(size: 12.5, color: context.pMuted, height: 1.4),
+                ),
+                if (notes.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 10),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 150),
+                    child: SingleChildScrollView(
+                      child: Text(
+                        notes,
+                        style: context.pStyle(size: 12, color: context.pInk, height: 1.4),
+                      ),
+                    ),
+                  ),
+                ],
+                if (c.updateDownloading || c.updateDownloadProgress > 0) ...<Widget>[
+                  const SizedBox(height: 14),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: LinearProgressIndicator(
+                      value: c.updateDownloading ? c.updateDownloadProgress : 1,
+                      minHeight: 6,
+                      backgroundColor: context.pLine,
+                      valueColor: const AlwaysStoppedAnimation<Color>(PimpoColors.mint),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    c.updateDownloading
+                        ? 'Downloading… ${(c.updateDownloadProgress * 100).round()}%'
+                        : 'Download complete.',
+                    style: context.pStyle(size: 11, weight: FontWeight.w700, color: context.pMuted),
+                  ),
+                ],
+                if (message != null && message.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 10),
+                  Text(
+                    message,
+                    style: context.pStyle(size: 11.5, weight: FontWeight.w600, color: context.pAccent, height: 1.35),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actionsPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+          actions: <Widget>[
+            TextButton(
+              onPressed: c.updateDownloading ? null : _later,
+              child: Text(
+                'Later',
+                style: context.pStyle(size: 12.5, weight: FontWeight.w700, color: context.pMuted),
+              ),
+            ),
+            TextButton(
+              onPressed: c.updateDownloading
+                  ? null
+                  : () async {
+                      try {
+                        await Clipboard.setData(ClipboardData(text: info.downloadUrl));
+                      } catch (_) {}
+                      if (!context.mounted) return;
+                      setState(() => _notice = 'Update link copied to clipboard.');
+                    },
+              child: Text(
+                'Copy Link',
+                style: context.pStyle(size: 12.5, weight: FontWeight.w700, color: context.pInk),
+              ),
+            ),
+            GradientButton(
+              label: c.updateDownloading ? 'Downloading…' : '1-Click Update',
+              icon: Icons.download_rounded,
+              height: 40,
+              fontSize: 12,
+              radius: 12,
+              padding: const EdgeInsets.symmetric(horizontal: 13),
+              onPressed: c.updateDownloading ? null : _install,
+            ),
+          ],
+        );
+      },
     );
   }
 }

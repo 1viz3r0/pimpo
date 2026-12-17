@@ -6,12 +6,13 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 typedef SupabaseRowHandler = void Function(String table, Map<String, dynamic> row);
 
 class AuthOutcome {
-  const AuthOutcome.ok([this.userId]) : ok = true, error = null;
-  const AuthOutcome.failure(this.error) : ok = false, userId = null;
+  const AuthOutcome.ok([this.userId, this.needsVerification = false]) : ok = true, error = null;
+  const AuthOutcome.failure(this.error, {this.needsVerification = false}) : ok = false, userId = null;
 
   final bool ok;
   final String? error;
   final String? userId;
+  final bool needsVerification;
 }
 
 /// Thin, fail-safe wrapper around Supabase REST + Auth + Realtime + Storage.
@@ -32,7 +33,73 @@ class SupabaseService {
     'sos_alerts',
     'stories',
     'rooms',
+    'friend_requests',
+    'reports',
   ];
+
+  static final RegExp _emailPattern = RegExp(
+    r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z]{2,})+$",
+  );
+
+  static const Set<String> _disposableDomains = <String>{
+    'mailinator.com',
+    'mailinator.net',
+    'mailinator.org',
+    'tempmail.com',
+    'temp-mail.org',
+    'temp-mail.io',
+    'tempmail.net',
+    'tempmailaddress.com',
+    'guerrillamail.com',
+    'guerrillamail.net',
+    'guerrillamail.org',
+    'guerrillamail.biz',
+    'guerrillamail.de',
+    'sharklasers.com',
+    '10minutemail.com',
+    '10minutemail.net',
+    '10minutemail.org',
+    '10minemail.com',
+    'yopmail.com',
+    'yopmail.fr',
+    'yopmail.net',
+    'throwawaymail.com',
+    'trashmail.com',
+    'trashmail.net',
+    'dispostable.com',
+    'mintemail.com',
+    'getnada.com',
+    'maildrop.cc',
+    'fakeinbox.com',
+    'tempinbox.com',
+    'mailnesia.com',
+    'spam4.me',
+    'getairmail.com',
+    'emailondeck.com',
+    'mohmal.com',
+    'burnermail.io',
+    'mailcatch.com',
+    'mytemp.email',
+  };
+
+  static String? validateEmail(String raw) {
+    final String email = raw.trim().toLowerCase();
+    if (email.isEmpty) return 'Enter your email address.';
+    if (email.length > 254 || !_emailPattern.hasMatch(email)) {
+      return 'Enter a valid email address.';
+    }
+    final List<String> parts = email.split('@');
+    if (parts.length != 2 || parts[1].startsWith('.') || parts[1].endsWith('.') || parts[1].contains('..')) {
+      return 'Enter a valid email address.';
+    }
+    final String domain = parts[1];
+    for (final String blocked in _disposableDomains) {
+      if (domain == blocked || domain.endsWith('.$blocked')) {
+        return 'Disposable email addresses are not allowed. Use a permanent email.';
+      }
+    }
+    return null;
+  }
 
   static SupabaseClient? _client;
   static bool _initialized = false;
@@ -48,6 +115,8 @@ class SupabaseService {
   static User? get currentUser => _ready ? _client!.auth.currentUser : null;
   static String? get currentUserId => currentUser?.id;
   static bool get isSignedIn => currentUserId != null;
+  static bool get emailConfirmed => currentUser?.emailConfirmedAt != null;
+  static String get currentEmail => currentUser?.email ?? '';
 
   static void _setOnline(bool value) {
     if (_online == value) return;
@@ -85,6 +154,9 @@ class SupabaseService {
       return 'That @handle is already taken. Try another.';
     }
     if (raw.contains('password') && raw.contains('at least')) return 'Password must be at least 6 characters.';
+    if (raw.contains('not confirmed') || raw.contains('email not confirmed')) {
+      return 'Verify your email first. Check your inbox for the confirmation link.';
+    }
     if (raw.contains('invalid email') || raw.contains('email address')) return 'Enter a valid email address.';
     if (raw.contains('rate limit') || raw.contains('too many')) return 'Too many attempts. Please wait a moment.';
     if (raw.contains('network') || raw.contains('socket') || raw.contains('failed host lookup')) {
@@ -104,7 +176,12 @@ class SupabaseService {
     String interests = '',
     String area = '',
     String publicKey = '',
+    String deviceName = '',
+    String deviceOs = '',
+    String appVersion = '0.6.0',
   }) async {
+    final String? emailError = validateEmail(email);
+    if (emailError != null) return AuthOutcome.failure(emailError);
     if (!_ready) return const AuthOutcome.failure('Service unavailable. Please check your internet and restart.');
     try {
       final AuthResponse response = await _client!.auth
@@ -114,6 +191,7 @@ class SupabaseService {
       if (user == null) {
         return const AuthOutcome.failure('Check your email to confirm your account, then log in.');
       }
+      final bool confirmed = user.emailConfirmedAt != null;
       final Map<String, dynamic> row = <String, dynamic>{
         'id': user.id,
         'handle': handle,
@@ -126,10 +204,18 @@ class SupabaseService {
         'area': area,
         'public_key': publicKey,
         'last_seen': DateTime.now().toUtc().toIso8601String(),
+        if (deviceName.isNotEmpty) 'device_name': deviceName,
+        if (deviceOs.isNotEmpty) 'device_os': deviceOs,
+        'app_version': appVersion,
       };
-      await _client!.from('profiles').upsert(row).timeout(const Duration(seconds: 8));
+      try {
+        await _client!.from('profiles').upsert(row).timeout(const Duration(seconds: 8));
+      } catch (_) {
+        // With email confirmation enabled there is no session yet; the profile
+        // is created on first verified login from the locally stored signup.
+      }
       _setOnline(true);
-      return AuthOutcome.ok(user.id);
+      return AuthOutcome.ok(user.id, !confirmed);
     } catch (error) {
       _setOnline(false);
       return AuthOutcome.failure(_friendlyAuthError(error));
@@ -137,17 +223,52 @@ class SupabaseService {
   }
 
   static Future<AuthOutcome> signInWithPassword({required String email, required String password}) async {
+    final String? emailError = validateEmail(email);
+    if (emailError != null) return AuthOutcome.failure(emailError);
     if (!_ready) return const AuthOutcome.failure('Service unavailable. Please check your internet and restart.');
     try {
       final AuthResponse response = await _client!.auth
           .signInWithPassword(email: email.trim(), password: password)
           .timeout(const Duration(seconds: 12));
       _setOnline(true);
-      final String? userId = response.user?.id ?? _client!.auth.currentUser?.id;
+      final User? user = response.user ?? _client!.auth.currentUser;
+      final String? userId = user?.id;
       if (userId == null) return const AuthOutcome.failure('Could not sign in. Please try again.');
+      if (user?.emailConfirmedAt == null) {
+        try {
+          await _client!.auth.signOut();
+        } catch (_) {}
+        return const AuthOutcome.failure(
+          'Verify your email first. Check your inbox for the confirmation link.',
+          needsVerification: true,
+        );
+      }
       return AuthOutcome.ok(userId);
     } catch (error) {
-      return AuthOutcome.failure(_friendlyAuthError(error));
+      final String message = _friendlyAuthError(error);
+      final bool needsVerification = message.toLowerCase().contains('verify your email');
+      return AuthOutcome.failure(message, needsVerification: needsVerification);
+    }
+  }
+
+  static Future<String?> resendVerificationEmail(String email) async {
+    final String clean = email.trim();
+    if (clean.isEmpty) return 'Enter the email you signed up with.';
+    if (!_ready) return 'Service unavailable. Check your internet and try again.';
+    try {
+      await _client!.auth.resend(email: clean, type: OtpType.signup).timeout(const Duration(seconds: 12));
+      _setOnline(true);
+      return null;
+    } catch (error) {
+      _setOnline(false);
+      final String raw = error.toString().toLowerCase();
+      if (raw.contains('rate limit') || raw.contains('too many') || raw.contains('security')) {
+        return 'Please wait a moment before requesting another link.';
+      }
+      if (raw.contains('network') || raw.contains('socket') || raw.contains('failed host lookup')) {
+        return 'No internet connection. Check your network and try again.';
+      }
+      return 'Could not resend the verification link. Please try again.';
     }
   }
 
@@ -288,6 +409,13 @@ class SupabaseService {
           schema: 'public',
           table: table,
           callback: (PostgresChangePayload payload) {
+            if (payload.eventType == PostgresChangeEvent.delete) {
+              final Map<String, dynamic> old = Map<String, dynamic>.from(payload.oldRecord);
+              if (old.isEmpty) return;
+              old['_deleted'] = true;
+              onRow?.call(table, old);
+              return;
+            }
             if (payload.newRecord.isEmpty) return;
             onRow?.call(table, Map<String, dynamic>.from(payload.newRecord));
           },
@@ -342,6 +470,10 @@ class SupabaseService {
     String? accentColor,
     String? interests,
     String? avatarBase64,
+    String? deviceName,
+    String? deviceOs,
+    String? appVersionValue,
+    bool? showOnRadar,
   }) async {
     if (!_ready) return false;
     try {
@@ -356,7 +488,10 @@ class SupabaseService {
         if (statusText != null) 'status_text': statusText,
         if (accentColor != null) 'accent_color': accentColor,
         if (interests != null) 'interests': interests,
-        if (avatarBase64 != null) 'avatar_base64': avatarBase64,
+        if (deviceName != null && deviceName.isNotEmpty) 'device_name': deviceName,
+        if (deviceOs != null && deviceOs.isNotEmpty) 'device_os': deviceOs,
+        if (appVersionValue != null && appVersionValue.isNotEmpty) 'app_version': appVersionValue,
+        if (showOnRadar != null) 'show_on_radar': showOnRadar,
       };
       if (lat != null && lng != null) {
         row['lat'] = lat;
@@ -405,7 +540,7 @@ class SupabaseService {
   }) async {
     if (!_ready) return false;
     try {
-      await _client!.from('pulse_posts').upsert(<String, dynamic>{
+      final Map<String, dynamic> row = <String, dynamic>{
         'id': id,
         'author_id': authorId,
         'author_name': authorName,
@@ -418,7 +553,17 @@ class SupabaseService {
         if (reactions != null) 'reactions': reactions,
         if (poll != null) 'poll': poll,
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
-      }).timeout(const Duration(seconds: 5));
+      };
+      try {
+        await _client!.from('pulse_posts').upsert(row).timeout(const Duration(seconds: 5));
+      } catch (_) {
+        if (reactions == null && poll == null) rethrow;
+        // Older schemas may not expose reactions/poll columns.
+        final Map<String, dynamic> slim = Map<String, dynamic>.from(row)
+          ..remove('reactions')
+          ..remove('poll');
+        await _client!.from('pulse_posts').upsert(slim).timeout(const Duration(seconds: 5));
+      }
       _setOnline(true);
       return true;
     } catch (_) {
@@ -686,6 +831,206 @@ class SupabaseService {
       _setOnline(true);
     } catch (_) {
       _setOnline(false);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // v0.6.0 — edit/delete, device info, friend requests, reports, admin
+  // ---------------------------------------------------------------------------
+
+  static String _uuidV4() {
+    final List<int> bytes = List<int>.generate(16, (int i) => DateTime.now().microsecondsSinceEpoch >> (i % 8) & 0xff);
+    final int seed = DateTime.now().microsecondsSinceEpoch ^ identityHashCode(bytes);
+    for (int i = 0; i < 16; i++) {
+      bytes[i] = (bytes[i] * 31 + (seed >> (i % 8)) + i * 17) & 0xff;
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    String hex(int b) => b.toRadixString(16).padLeft(2, '0');
+    final String raw = bytes.map(hex).join();
+    return '${raw.substring(0, 8)}-${raw.substring(8, 12)}-${raw.substring(12, 16)}-${raw.substring(16, 20)}-${raw.substring(20)}';
+  }
+
+  static Future<bool> updateDeviceInfo(String id, {
+    required String deviceName,
+    required String deviceOs,
+    required String appVersion,
+    bool? showOnRadar,
+  }) async {
+    if (!_ready || id.isEmpty) return false;
+    return updateProfileFields(id, <String, dynamic>{
+      'device_name': deviceName,
+      'device_os': deviceOs,
+      'app_version': appVersion,
+      'last_seen': DateTime.now().toUtc().toIso8601String(),
+      if (showOnRadar != null) 'show_on_radar': showOnRadar,
+    });
+  }
+
+  static Future<bool> updatePostContent(String id, String content, DateTime editedAt) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('pulse_posts').update(<String, dynamic>{
+        'content': content,
+        'edited_at': editedAt.toUtc().toIso8601String(),
+      }).eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> deletePost(String id) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('pulse_posts').delete().eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> updateMessageContent(String id, String content, DateTime editedAt) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('circle_messages').update(<String, dynamic>{
+        'content': content,
+        'edited_at': editedAt.toUtc().toIso8601String(),
+      }).eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> deleteMessage(String id) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('circle_messages').delete().eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<Map<String, dynamic>?> insertFriendRequest({
+    String? id,
+    required String fromUserId,
+    required String toUserId,
+  }) async {
+    if (!_ready || fromUserId.isEmpty || toUserId.isEmpty) return null;
+    try {
+      final Map<String, dynamic> row = <String, dynamic>{
+        'id': id != null && id.isNotEmpty ? id : _uuidV4(),
+        'sender_id': fromUserId,
+        'receiver_id': toUserId,
+        'status': 'pending',
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      };
+      final List<dynamic> inserted = await _client!
+          .from('friend_requests')
+          .insert(row)
+          .select()
+          .timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      for (final dynamic item in inserted) {
+        if (item is Map) return Map<String, dynamic>.from(item);
+      }
+      return row;
+    } catch (_) {
+      _setOnline(false);
+      return null;
+    }
+  }
+
+  static Future<bool> updateFriendRequestStatus(String id, String status) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('friend_requests').update(<String, dynamic>{
+        'status': status,
+      }).eq('id', id).timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> deleteFriendRequest(String id) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('friend_requests').delete().eq('id', id).timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> insertReport({
+    String? id,
+    required String reporterId,
+    required String targetType,
+    required String targetId,
+    required String reason,
+  }) async {
+    if (!_ready || reporterId.isEmpty || targetId.isEmpty) return false;
+    try {
+      await _client!.from('reports').insert(<String, dynamic>{
+        'id': id != null && id.isNotEmpty ? id : _uuidV4(),
+        'reporter_id': reporterId,
+        'target_type': targetType,
+        'target_id': targetId,
+        'reason': reason,
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      }).timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> fetchReports() async {
+    if (!_ready) return const <Map<String, dynamic>>[];
+    try {
+      final List<dynamic> rows = await _client!
+          .from('reports')
+          .select()
+          .order('created_at', ascending: false)
+          .limit(300)
+          .timeout(const Duration(seconds: 8));
+      _setOnline(true);
+      return rows
+          .whereType<Map>()
+          .map((Map row) => Map<String, dynamic>.from(row))
+          .toList(growable: false);
+    } catch (_) {
+      _setOnline(false);
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  static Future<bool> deleteReport(String id) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('reports').delete().eq('id', id).timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
     }
   }
 }

@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-const String appVersion = '0.5.0';
+import 'package:open_filex/open_filex.dart';
+
+const String appVersion = '0.6.0';
 
 class UpdateInfo {
   const UpdateInfo({
@@ -17,6 +20,16 @@ class UpdateInfo {
   final String notes;
   final String htmlUrl;
   final String apkUrl;
+
+  String get downloadUrl => apkUrl.trim().isNotEmpty ? apkUrl.trim() : htmlUrl.trim();
+}
+
+class UpdateInstallResult {
+  const UpdateInstallResult({required this.ok, required this.message, this.fallbackUrl = ''});
+
+  final bool ok;
+  final String message;
+  final String fallbackUrl;
 }
 
 class UpdateChecker {
@@ -39,6 +52,7 @@ class UpdateChecker {
       if (tag.isEmpty) return null;
       final String htmlUrl = (decoded['html_url'] ?? '').toString().trim();
       String apkUrl = htmlUrl;
+      bool apkFound = false;
       final Object? assets = decoded['assets'];
       if (assets is List) {
         for (final Object? asset in assets) {
@@ -46,9 +60,10 @@ class UpdateChecker {
           final String assetName = (asset['name'] ?? '').toString().toLowerCase();
           final String download = (asset['browser_download_url'] ?? '').toString().trim();
           if (download.isEmpty || !assetName.endsWith('.apk')) continue;
-          if (apkUrl == htmlUrl || assetName.contains('arm64')) {
+          if (!apkFound || assetName.contains('arm64') || assetName.contains('v8a')) {
             apkUrl = download;
-            if (assetName.contains('arm64')) break;
+            apkFound = true;
+            if (assetName.contains('arm64') || assetName.contains('v8a')) break;
           }
         }
       }
@@ -62,6 +77,68 @@ class UpdateChecker {
     } catch (_) {
       return null;
     } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Downloads the release APK to temp storage and launches Android's installer.
+  /// Returns a fallback URL on non-Android platforms or any failure.
+  static Future<UpdateInstallResult> downloadAndInstall(
+    UpdateInfo info, {
+    void Function(double progress)? onProgress,
+  }) async {
+    final String url = info.downloadUrl;
+    if (url.isEmpty) {
+      return const UpdateInstallResult(ok: false, message: 'No download link found.');
+    }
+    if (!Platform.isAndroid) {
+      return UpdateInstallResult(ok: false, message: 'Automatic install is Android-only.', fallbackUrl: url);
+    }
+    if (!url.toLowerCase().contains('.apk')) {
+      return UpdateInstallResult(ok: false, message: 'No APK asset was attached to this release.', fallbackUrl: url);
+    }
+    final HttpClient client = HttpClient();
+    IOSink? sink;
+    try {
+      final HttpClientRequest request = await client.getUrl(Uri.parse(url));
+      request.headers.set(HttpHeaders.userAgentHeader, 'pimpo-app/$appVersion');
+      request.followRedirects = true;
+      final HttpClientResponse response = await request.close().timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) {
+        return UpdateInstallResult(ok: false, message: 'Download failed (${response.statusCode}).', fallbackUrl: url);
+      }
+      final Directory dir = await Directory.systemTemp.createTemp('pimpo_update_');
+      final File file = File('${dir.path}/pimpo-${info.tagName.replaceAll(RegExp(r'[^0-9A-Za-z._-]'), '')}.apk');
+      sink = file.openWrite();
+      final int total = response.contentLength;
+      int received = 0;
+      await for (final List<int> chunk in response.timeout(const Duration(seconds: 30))) {
+        sink.add(chunk);
+        received += chunk.length;
+        if (total > 0) onProgress?.call((received / total).clamp(0.0, 1.0));
+      }
+      await sink.flush();
+      await sink.close();
+      sink = null;
+      onProgress?.call(1.0);
+      if (received <= 0) {
+        return UpdateInstallResult(ok: false, message: 'Downloaded file was empty.', fallbackUrl: url);
+      }
+      final OpenResult opened = await OpenFilex.open(file.path);
+      if (opened.type == ResultType.done) {
+        return UpdateInstallResult(ok: true, message: 'Opening Android installer…');
+      }
+      return UpdateInstallResult(
+        ok: false,
+        message: opened.message.trim().isEmpty ? 'Could not open the installer.' : opened.message,
+        fallbackUrl: url,
+      );
+    } catch (_) {
+      return UpdateInstallResult(ok: false, message: 'Update download failed.', fallbackUrl: url);
+    } finally {
+      try {
+        await sink?.close();
+      } catch (_) {}
       client.close(force: true);
     }
   }
