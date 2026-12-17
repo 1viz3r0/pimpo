@@ -11,7 +11,7 @@ class SupabaseService {
   SupabaseService._();
 
   static const String url = 'https://hitgjxfmqatrqwvtgpmb.supabase.co';
-  static const String anonKey = 'PUT_YOUR_KEY_HERE';
+  static const String anonKey = 'sb_publishable_eDYu4CFCKo8DxSVvVGAtuQ_d6mYK3fv';
   static const String mediaBucket = 'pulse-media';
 
   static const List<String> tables = <String>[
