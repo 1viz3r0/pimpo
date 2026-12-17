@@ -12,7 +12,7 @@ jobs:
       - name: Ping Supabase REST endpoint
         env:
           SUPABASE_URL: https://hitgjxfmqatrqwvtgpmb.supabase.co
-          SUPABASE_ANON_KEY: PASTE_REAL_KEY
+          SUPABASE_ANON_KEY: PUT_YOUR_KEY_HERE
         run: |
           curl -sS -o /dev/null -w "Supabase keepalive HTTP %{http_code}\n" \
             "$SUPABASE_URL/rest/v1/" \
