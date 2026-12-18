@@ -11,6 +11,7 @@ import '../core/app_state.dart';
 import '../core/supabase_service.dart';
 import '../core/theme.dart';
 import '../core/widgets.dart';
+import 'admin_screen.dart';
 import 'auth_screens.dart' show pimpoFieldDecoration;
 
 const int _kMaxPhotoBase64Bytes = 75 * 1024;
@@ -139,6 +140,10 @@ class _PulseHeader extends StatelessWidget {
                   'Home',
                   style: context.pStyle(size: 24, weight: FontWeight.w800, letterSpacing: -0.4),
                 ),
+                if (controller.backgroundScanEnabled) ...<Widget>[
+                  const SizedBox(width: 9),
+                  const PimpoScanningPill(),
+                ],
               ],
             ),
             const SizedBox(height: 4),
@@ -746,6 +751,10 @@ class _PulseMainColumn extends StatelessWidget {
         _DigestBanner(controller: controller),
         const SizedBox(height: 14),
         _PulseComposer(controller: controller),
+        if (controller.visibleActivityItems.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 14),
+          _ActivityFeedCard(controller: controller),
+        ],
         const SizedBox(height: 14),
         _FeedFilterRow(filter: filter, onChanged: onFilter),
         const SizedBox(height: 14),
@@ -889,6 +898,191 @@ class _DigestBanner extends StatelessWidget {
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ActivityFeedCard extends StatelessWidget {
+  const _ActivityFeedCard({required this.controller});
+
+  final PimpoController controller;
+
+  IconData _iconFor(String category) {
+    switch (category) {
+      case 'messages':
+        return Icons.chat_bubble_rounded;
+      case 'radar':
+        return Icons.radar_rounded;
+      case 'admin':
+        return Icons.shield_rounded;
+      case 'social':
+        return Icons.people_alt_rounded;
+      default:
+        return Icons.bolt_rounded;
+    }
+  }
+
+  Color _colorFor(String category) {
+    switch (category) {
+      case 'admin':
+        return PimpoColors.coral;
+      case 'radar':
+        return PimpoColors.lime;
+      case 'social':
+        return PimpoColors.mint;
+      case 'messages':
+        return PimpoColors.lime;
+      default:
+        return PimpoColors.sky;
+    }
+  }
+
+  Future<void> _acceptFriendRequest(ActivityItem item) async {
+    if (item.friendRequestId.isNotEmpty) {
+      await controller.respondToFriendRequest(item.friendRequestId, true);
+    }
+    controller.dismissActivity(item.id);
+  }
+
+  void _open(ActivityItem item, BuildContext context) {
+    controller.openActivity(item);
+    if (item.type == 'approval') {
+      controller.dismissActivity(item.id);
+      Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => AdminScreen(controller: controller)),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<ActivityItem> items = controller.visibleActivityItems;
+    if (items.isEmpty) return const SizedBox.shrink();
+    final List<ActivityItem> shown = items.take(6).toList();
+    return PimpoCard(
+      radius: 20,
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: PimpoColors.lime.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.notifications_active_rounded, size: 17, color: PimpoColors.lime),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text('ACTIVITY', style: context.pMono(size: 12, weight: FontWeight.w800, letterSpacing: 0.8)),
+              ),
+              PimpoBadge(label: '${items.length}', color: PimpoColors.lime, filled: true, fontSize: 9.5),
+              if (controller.notificationsMuted) ...<Widget>[
+                const SizedBox(width: 6),
+                const PimpoBadge(label: 'DND', color: PimpoColors.coral, icon: Icons.dark_mode_rounded, fontSize: 9.5),
+              ],
+            ],
+          ),
+          if (controller.notificationsMuted) ...<Widget>[
+            const SizedBox(height: 6),
+            Text(
+              'Do Not Disturb is on — local alerts are muted, activity is still recorded here.',
+              style: context.pStyle(size: 10.5, color: PimpoColors.textMuted, height: 1.35),
+            ),
+          ],
+          const SizedBox(height: 10),
+          for (final ActivityItem item in shown) ...<Widget>[
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: context.pField,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: context.pLine),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Icon(_iconFor(item.category), size: 15, color: _colorFor(item.category)),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              item.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.pStyle(size: 12.5, weight: FontWeight.w800),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              item.body,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.pStyle(size: 11.5, color: PimpoColors.textMuted, height: 1.35),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        pimpoAgo(item.createdAt),
+                        style: context.pMono(size: 9, weight: FontWeight.w600, color: PimpoColors.textMuted),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: <Widget>[
+                      if (item.type == 'friend_request') ...<Widget>[
+                        GradientButton(
+                          label: 'ACCEPT',
+                          icon: Icons.check_rounded,
+                          height: 30,
+                          fontSize: 10,
+                          radius: 10,
+                          padding: const EdgeInsets.symmetric(horizontal: 11),
+                          onPressed: () => _acceptFriendRequest(item),
+                        ),
+                        const SizedBox(width: 7),
+                      ] else ...<Widget>[
+                        GradientButton(
+                          label: 'OPEN',
+                          icon: Icons.open_in_new_rounded,
+                          height: 30,
+                          fontSize: 10,
+                          radius: 10,
+                          padding: const EdgeInsets.symmetric(horizontal: 11),
+                          onPressed: () => _open(item, context),
+                        ),
+                        const SizedBox(width: 7),
+                      ],
+                      PimpoOutlineButton(
+                        label: 'SKIP',
+                        icon: Icons.close_rounded,
+                        color: PimpoColors.textMuted,
+                        height: 30,
+                        fontSize: 9.5,
+                        radius: 10,
+                        onPressed: () => controller.dismissActivity(item.id),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

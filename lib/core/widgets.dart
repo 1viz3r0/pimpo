@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 import 'theme.dart';
 
@@ -70,53 +71,37 @@ class _PimpoLogoPainter extends CustomPainter {
       ..close();
     final Path shape = Path.combine(PathOperation.union, bubble, tail);
 
-    final Paint fill = Paint()
-      ..shader = LinearGradient(
-        colors: <Color>[
-          PimpoColors.teal.withValues(alpha: 0.16),
-          PimpoColors.mint.withValues(alpha: 0.06),
-          PimpoColors.coral.withValues(alpha: 0.11),
-        ],
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-      ).createShader(const Rect.fromLTWH(3, 8, 30, 30));
+    final Paint fill = Paint()..color = PimpoColors.card;
     canvas.drawPath(shape, fill);
 
     final Paint outline = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2.2
       ..strokeJoin = StrokeJoin.round
-      ..shader = const LinearGradient(
-        colors: <Color>[PimpoColors.teal, PimpoColors.mint, PimpoColors.warmCoral],
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-      ).createShader(const Rect.fromLTWH(3, 8, 30, 30));
+      ..color = PimpoColors.lime;
     canvas.drawPath(shape, outline);
 
     const Offset a = Offset(12.6, 18.0);
     const Offset b = Offset(23.4, 16.8);
     const Offset c = Offset(17.6, 23.6);
     final Paint edge = Paint()
-      ..color = PimpoColors.mint
+      ..color = PimpoColors.lime
       ..strokeWidth = 1.45
       ..strokeCap = StrokeCap.round;
     canvas.drawLine(a, b, edge);
     canvas.drawLine(a, c, edge);
     canvas.drawLine(b, c, edge);
 
-    final Paint nodeA = Paint()..color = PimpoColors.teal;
+    final Paint nodeA = Paint()..color = PimpoColors.lime;
     final Paint nodeB = Paint()..color = PimpoColors.coral;
-    final Paint nodeC = Paint()..color = PimpoColors.warmCoral;
+    final Paint nodeC = Paint()..color = PimpoColors.lime;
     canvas.drawCircle(a, 2.55, nodeA);
     canvas.drawCircle(b, 2.55, nodeB);
     canvas.drawCircle(c, 2.55, nodeC);
-    final Paint shine = Paint()..color = Colors.white.withValues(alpha: 0.75);
-    canvas.drawCircle(a + const Offset(-0.7, -0.7), 0.7, shine);
-    canvas.drawCircle(b + const Offset(-0.7, -0.7), 0.7, shine);
-    canvas.drawCircle(c + const Offset(-0.7, -0.7), 0.7, shine);
+    // Flat mark: no glow/highlight dots.
 
     final Paint smile = Paint()
-      ..color = PimpoColors.coral
+      ..color = PimpoColors.lime
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.65
       ..strokeCap = StrokeCap.round;
@@ -129,7 +114,7 @@ class _PimpoLogoPainter extends CustomPainter {
     final List<double> radii = <double>[3.1, 5.7, 8.3];
     for (int i = 0; i < radii.length; i++) {
       final Paint wave = Paint()
-        ..color = (i.isEven ? PimpoColors.coral : PimpoColors.warmCoral).withValues(alpha: 0.95 - i * 0.22)
+        ..color = (i.isEven ? PimpoColors.lime : PimpoColors.textMuted)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2.0 - i * 0.15
         ..strokeCap = StrokeCap.round;
@@ -333,7 +318,7 @@ class PimpoCard extends StatelessWidget {
     this.margin,
     this.color,
     this.borderColor,
-    this.radius = 18,
+    this.radius = 20,
     this.onTap,
     this.gradient,
     this.boxShadow,
@@ -510,15 +495,6 @@ class GradientButton extends StatelessWidget {
             decoration: BoxDecoration(
               gradient: effectiveGradient,
               borderRadius: BorderRadius.circular(radius),
-              boxShadow: enabled
-                  ? <BoxShadow>[
-                      BoxShadow(
-                        color: effectiveGradient.colors.first.withValues(alpha: 0.28),
-                        blurRadius: 18,
-                        offset: const Offset(0, 8),
-                      ),
-                    ]
-                  : null,
             ),
             child: Row(
               mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
@@ -534,6 +510,77 @@ class GradientButton extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: context.pStyle(size: fontSize, weight: FontWeight.w700, color: fg, height: 1.1),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Flat outlined action button (coral reject, matte review later, etc.).
+class PimpoOutlineButton extends StatelessWidget {
+  const PimpoOutlineButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.icon,
+    this.color = PimpoColors.coral,
+    this.height = 46,
+    this.fontSize = 12.5,
+    this.radius = 14,
+    this.expand = false,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final IconData? icon;
+  final Color color;
+  final double height;
+  final double fontSize;
+  final double radius;
+  final bool expand;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool enabled = onPressed != null;
+    return MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onPressed,
+        child: Opacity(
+          opacity: enabled ? 1.0 : 0.45,
+          child: Container(
+            height: height,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(radius),
+              border: Border.all(color: color.withValues(alpha: 0.85), width: 1.2),
+            ),
+            child: Row(
+              mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                if (icon != null) ...<Widget>[
+                  Icon(icon, size: fontSize + 5, color: color),
+                  const SizedBox(width: 7),
+                ],
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.pMono(
+                      size: fontSize,
+                      weight: FontWeight.w700,
+                      color: color,
+                      height: 1.1,
+                    ),
                   ),
                 ),
               ],
@@ -633,7 +680,7 @@ class PimpoBadge extends StatelessWidget {
             label,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: context.pStyle(size: fontSize, weight: FontWeight.w700, color: fg, height: 1.1),
+            style: context.pMono(size: fontSize, weight: FontWeight.w700, color: fg, height: 1.1),
           ),
         ],
       ),
@@ -760,19 +807,10 @@ class GradientRingAvatar extends StatelessWidget {
         shape: BoxShape.circle,
         gradient: showRing
             ? LinearGradient(
-                colors: ringColors ?? const <Color>[PimpoColors.teal, PimpoColors.warmCoral, PimpoColors.coral],
+                colors: ringColors ?? const <Color>[PimpoColors.lime, PimpoColors.coral],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
               )
-            : null,
-        boxShadow: showRing
-            ? <BoxShadow>[
-                BoxShadow(
-                  color: (ringColors?.last ?? PimpoColors.coral).withValues(alpha: 0.24),
-                  blurRadius: 14,
-                  spreadRadius: 0.5,
-                ),
-              ]
             : null,
       ),
       child: Container(
@@ -818,9 +856,9 @@ class PimpoToggle extends StatelessWidget {
           height: height,
           padding: const EdgeInsets.all(3),
           decoration: BoxDecoration(
-            color: value ? (activeColor ?? PimpoColors.mint) : context.pField,
+            color: value ? (activeColor ?? PimpoColors.lime) : context.pField,
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: value ? Colors.transparent : context.pLine),
+            border: Border.all(color: value ? Colors.transparent : context.pLine, width: 1),
           ),
           child: AnimatedAlign(
             duration: const Duration(milliseconds: 180),
@@ -831,14 +869,7 @@ class PimpoToggle extends StatelessWidget {
               height: thumb,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: value ? Colors.white : context.pMuted,
-                boxShadow: <BoxShadow>[
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.16),
-                    blurRadius: 4,
-                    offset: const Offset(0, 1),
-                  ),
-                ],
+                color: value ? PimpoColors.bg : context.pMuted,
               ),
             ),
           ),
@@ -882,17 +913,8 @@ class PimpoSegmented extends StatelessWidget {
             curve: Curves.easeOut,
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             decoration: BoxDecoration(
-              gradient: selected ? gradient : null,
-              borderRadius: BorderRadius.circular(10),
-              boxShadow: selected
-                  ? <BoxShadow>[
-                      BoxShadow(
-                        color: gradient.colors.first.withValues(alpha: 0.25),
-                        blurRadius: 10,
-                        offset: const Offset(0, 4),
-                      ),
-                    ]
-                  : null,
+              color: selected ? gradient.colors.first : null,
+              borderRadius: BorderRadius.circular(999),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -934,7 +956,7 @@ class PimpoSegmented extends StatelessWidget {
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: context.pField,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(999),
         border: Border.all(color: context.pLine),
       ),
       child: Row(
@@ -966,11 +988,7 @@ class PimpoChoiceChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Color base = accent ?? PimpoColors.teal;
-    final bool isCoral = base == PimpoColors.coral || base == PimpoColors.warmCoral;
-    final Gradient selectedGradient = isCoral
-        ? PimpoColors.coralGradient
-        : LinearGradient(colors: <Color>[Color.lerp(PimpoColors.teal, base, 0.4)!, base]);
-    final Color selectedFg = base.computeLuminance() > 0.5 ? PimpoColors.ink : Colors.white;
+    final Color selectedFg = base.computeLuminance() > 0.5 ? PimpoColors.bg : Colors.white;
     final Color fg = selected ? selectedFg : (dark ? PimpoColors.darkMuted : context.pMuted);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -982,21 +1000,11 @@ class PimpoChoiceChip extends StatelessWidget {
           curve: Curves.easeOut,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
           decoration: BoxDecoration(
-            gradient: selected ? selectedGradient : null,
-            color: selected ? null : (dark ? PimpoColors.darkCardAlt : context.pCard),
+            color: selected ? base : (dark ? PimpoColors.darkCardAlt : context.pCard),
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
               color: selected ? Colors.transparent : (dark ? PimpoColors.darkBorder : context.pLine),
             ),
-            boxShadow: selected
-                ? <BoxShadow>[
-                    BoxShadow(
-                      color: base.withValues(alpha: 0.24),
-                      blurRadius: 12,
-                      offset: const Offset(0, 5),
-                    ),
-                  ]
-                : null,
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1187,22 +1195,21 @@ class _WaveformPlayerState extends State<WaveformPlayer> {
 
 void showPimpoToast(BuildContext context, String message, {bool coral = false}) {
   final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
-  final TextStyle base = Theme.of(context).textTheme.bodyMedium ?? const TextStyle();
-  final Color accent = coral ? PimpoColors.coral : PimpoColors.teal;
+  final Color accent = coral ? PimpoColors.coral : PimpoColors.lime;
   final double screenWidth = MediaQuery.sizeOf(context).width;
   final bool wide = screenWidth > 560;
   messenger.hideCurrentSnackBar();
   messenger.showSnackBar(
     SnackBar(
       behavior: SnackBarBehavior.floating,
-      backgroundColor: PimpoColors.darkCard,
-      elevation: 14,
+      backgroundColor: PimpoColors.card,
+      elevation: 0,
       width: wide ? 440 : null,
       margin: wide ? null : const EdgeInsets.fromLTRB(16, 0, 16, 18),
       padding: EdgeInsets.zero,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: BorderSide(color: accent.withValues(alpha: 0.5)),
+        side: BorderSide(color: accent.withValues(alpha: 0.65)),
       ),
       duration: const Duration(milliseconds: 2200),
       content: Padding(
@@ -1214,10 +1221,10 @@ void showPimpoToast(BuildContext context, String message, {bool coral = false}) 
             Expanded(
               child: Text(
                 message,
-                style: base.copyWith(
+                style: GoogleFonts.spaceGrotesk(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
-                  color: Colors.white,
+                  color: PimpoColors.text,
                   height: 1.3,
                 ),
               ),
@@ -1282,6 +1289,143 @@ class PimpoEmptyState extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+
+// -----------------------------------------------------------------------------
+// v0.7.0 presence & scanning pills
+// -----------------------------------------------------------------------------
+
+/// Lime-dot SCANNING pill shown in the Home header while background scan is on.
+class PimpoScanningPill extends StatelessWidget {
+  const PimpoScanningPill({super.key, this.label = 'SCANNING'});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: PimpoColors.lime.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: PimpoColors.lime.withValues(alpha: 0.55)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 7,
+            height: 7,
+            decoration: const BoxDecoration(shape: BoxShape.circle, color: PimpoColors.lime),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: context.pMono(size: 9.5, weight: FontWeight.w800, color: PimpoColors.lime, letterSpacing: 0.6),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PresenceGlyph extends StatelessWidget {
+  const _PresenceGlyph({required this.tag, required this.color});
+
+  final String tag;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    const double size = 11;
+    if (tag == 'DND') {
+      return Icon(Icons.dark_mode_rounded, size: size + 1, color: color);
+    }
+    if (tag == 'OFFLINE') {
+      return Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: color, width: 1.6),
+        ),
+      );
+    }
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+    );
+  }
+}
+
+/// Presence pill. Regular users see only the chosen mode; admin views show
+/// both `MODE: ...` and `REAL: ONLINE/OFFLINE`.
+class PimpoPresencePill extends StatelessWidget {
+  const PimpoPresencePill({
+    super.key,
+    required this.mode,
+    this.realOnline,
+    this.adminView = false,
+  });
+
+  final String mode;
+  final bool? realOnline;
+  final bool adminView;
+
+  @override
+  Widget build(BuildContext context) {
+    final String tag = pimpoPresenceTag(mode);
+    final Color color = pimpoPresenceColor(tag);
+    final Widget modePill = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _PresenceGlyph(tag: tag, color: color),
+          const SizedBox(width: 5),
+          Text(
+            adminView ? 'MODE: $tag' : tag,
+            style: context.pMono(size: 9.5, weight: FontWeight.w800, color: color, letterSpacing: 0.4),
+          ),
+        ],
+      ),
+    );
+    if (!adminView) return modePill;
+    final bool online = realOnline ?? false;
+    final Color realColor = online ? PimpoColors.lime : PimpoColors.textMuted;
+    final Widget realPill = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: realColor.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: realColor.withValues(alpha: 0.42)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _PresenceGlyph(tag: online ? 'ONLINE' : 'OFFLINE', color: realColor),
+          const SizedBox(width: 5),
+          Text(
+            online ? 'REAL: ONLINE' : 'REAL: OFFLINE',
+            style: context.pMono(size: 9.5, weight: FontWeight.w800, color: realColor, letterSpacing: 0.4),
+          ),
+        ],
+      ),
+    );
+    return Wrap(
+      spacing: 6,
+      runSpacing: 5,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[modePill, realPill],
     );
   }
 }

@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/app_state.dart';
 import 'core/backup_service.dart';
+import 'core/notification_service.dart';
 import 'core/platform_links.dart';
 import 'core/supabase_service.dart';
 import 'core/theme.dart';
@@ -30,6 +31,8 @@ Future<void> main() async {
       systemNavigationBarColor: Colors.transparent,
     ),
   );
+  await NotificationService.init();
+  unawaited(NotificationService.requestPermission());
   await SupabaseService.init();
   final SharedPreferences prefs = await SharedPreferences.getInstance();
   final PimpoController controller = PimpoController(prefs);
@@ -115,6 +118,7 @@ class PimpoShell extends StatefulWidget {
 
 class _PimpoShellState extends State<PimpoShell> {
   bool _showingUpdateDialog = false;
+  String? _approvalDialogUserId;
 
   @override
   void initState() {
@@ -122,6 +126,29 @@ class _PimpoShellState extends State<PimpoShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       widget.controller.startMesh();
+    });
+  }
+
+  void _maybeShowApprovalDialog() {
+    if (!mounted) return;
+    final PimpoController c = widget.controller;
+    final UserProfile? pending = c.pendingApprovalProfile;
+    if (!c.isAdmin || pending == null) {
+      return;
+    }
+    if (_approvalDialogUserId == pending.id) return;
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    _approvalDialogUserId = pending.id;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext dialogContext) => _ApprovalPopup(controller: c, profile: pending),
+    ).whenComplete(() {
+      _approvalDialogUserId = null;
+      if (!mounted) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _maybeShowApprovalDialog();
+      });
     });
   }
 
@@ -162,6 +189,9 @@ class _PimpoShellState extends State<PimpoShell> {
     final PimpoController c = widget.controller;
     if (c.shouldPromptUpdate) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowUpdateDialog());
+    }
+    if (c.isAdmin && c.pendingApprovalProfile != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowApprovalDialog());
     }
     return Scaffold(
       backgroundColor: context.pBg,
@@ -229,7 +259,30 @@ class _TopBar extends StatelessWidget {
             children: <Widget>[
               PimpoLogo(iconSize: 32, showWordmark: showWordmark),
               const SizedBox(width: 12),
-              Expanded(child: _StatusPill(controller: controller)),
+              Expanded(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: <Widget>[
+                      _StatusPill(controller: controller),
+                      const SizedBox(width: 6),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => controller.selectTab(4),
+                        child: PimpoPresencePill(
+                          mode: controller.presenceMode,
+                          realOnline: controller.myRealOnline,
+                          adminView: controller.isAdmin,
+                        ),
+                      ),
+                      if (controller.backgroundScanEnabled) ...<Widget>[
+                        const SizedBox(width: 6),
+                        const PimpoScanningPill(),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
               const SizedBox(width: 8),
               if (controller.isAdmin) ...<Widget>[
                 PimpoIconButton(
@@ -279,41 +332,30 @@ class _StatusPill extends StatelessWidget {
         ? (queued > 0 ? 'Online • $queued waiting to sync' : 'Online')
         : (queued > 0 ? 'Offline • $queued waiting to sync' : 'Offline');
     final Color dot = online ? PimpoColors.mint : PimpoColors.amber;
-    return Align(
-      alignment: Alignment.centerLeft,
-      child: Container(
-        height: 32,
-        padding: const EdgeInsets.symmetric(horizontal: 11),
-        decoration: BoxDecoration(
-          color: context.pCard,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: context.pLine),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: dot,
-                boxShadow: <BoxShadow>[
-                  BoxShadow(color: dot.withValues(alpha: 0.55), blurRadius: 7, spreadRadius: 1),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: context.pStyle(size: 11, weight: FontWeight.w700, color: context.pInk),
-              ),
-            ),
-          ],
-        ),
+    return Container(
+      height: 30,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: context.pCard,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: context.pLine),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(shape: BoxShape.circle, color: dot),
+          ),
+          const SizedBox(width: 7),
+          Text(
+            text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: context.pMono(size: 9.5, weight: FontWeight.w700, color: context.pInk),
+          ),
+        ],
       ),
     );
   }
@@ -841,17 +883,8 @@ class _RailItem extends StatelessWidget {
           margin: const EdgeInsets.only(bottom: 6),
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
-            gradient: selected ? PimpoColors.tealGradient : null,
+            color: selected ? PimpoColors.lime : Colors.transparent,
             borderRadius: BorderRadius.circular(14),
-            boxShadow: selected
-                ? <BoxShadow>[
-                    BoxShadow(
-                      color: PimpoColors.teal.withValues(alpha: 0.26),
-                      blurRadius: 15,
-                      offset: const Offset(0, 6),
-                    ),
-                  ]
-                : null,
           ),
           child: Row(
             children: <Widget>[
@@ -901,25 +934,29 @@ class _BottomNav extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final int unread = controller.threads.fold<int>(0, (int sum, CircleThread t) => sum + t.unread);
-    return Container(
-      decoration: BoxDecoration(
-        color: context.pCard,
-        border: Border(top: BorderSide(color: context.pLine)),
-      ),
-      padding: const EdgeInsets.fromLTRB(4, 6, 4, 6),
-      child: Row(
-        children: <Widget>[
-          for (int i = 0; i < _tabLabels.length; i++)
-            Expanded(
-              child: _BottomNavItem(
-                label: _tabLabels[i],
-                icon: _tabIcons[i],
-                selected: controller.tabIndex == i,
-                indicator: i == 1 && unread > 0 ? '$unread' : null,
-                onTap: () => controller.selectTab(i),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+      child: Container(
+        decoration: BoxDecoration(
+          color: context.pCard,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: context.pLine),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+        child: Row(
+          children: <Widget>[
+            for (int i = 0; i < _tabLabels.length; i++)
+              Expanded(
+                child: _BottomNavItem(
+                  label: _tabLabels[i],
+                  icon: _tabIcons[i],
+                  selected: controller.tabIndex == i,
+                  indicator: i == 1 && unread > 0 ? '$unread' : null,
+                  onTap: () => controller.selectTab(i),
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -942,14 +979,13 @@ class _BottomNavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color accent = context.pAccent;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 1),
+          padding: const EdgeInsets.symmetric(vertical: 3, horizontal: 1),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
@@ -958,14 +994,14 @@ class _BottomNavItem extends StatelessWidget {
                 children: <Widget>[
                   AnimatedContainer(
                     duration: const Duration(milliseconds: 160),
-                    width: 40,
+                    width: 42,
                     height: 28,
                     decoration: BoxDecoration(
-                      color: selected ? PimpoColors.teal.withValues(alpha: 0.20) : Colors.transparent,
-                      borderRadius: BorderRadius.circular(10),
+                      color: selected ? PimpoColors.lime : Colors.transparent,
+                      borderRadius: BorderRadius.circular(12),
                     ),
                     alignment: Alignment.center,
-                    child: Icon(icon, size: 20, color: selected ? accent : context.pMuted),
+                    child: Icon(icon, size: 19, color: selected ? PimpoColors.ink : context.pMuted),
                   ),
                   if (indicator != null)
                     Positioned(
@@ -998,6 +1034,249 @@ class _BottomNavItem extends StatelessWidget {
                   weight: selected ? FontWeight.w800 : FontWeight.w600,
                   color: selected ? context.pInk : context.pMuted,
                   height: 1.1,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+
+// -----------------------------------------------------------------------------
+// Admin approval pop-up (v0.7.0)
+// -----------------------------------------------------------------------------
+
+class _ApprovalPopup extends StatefulWidget {
+  const _ApprovalPopup({required this.controller, required this.profile});
+
+  final PimpoController controller;
+  final UserProfile profile;
+
+  @override
+  State<_ApprovalPopup> createState() => _ApprovalPopupState();
+}
+
+class _ApprovalPopupState extends State<_ApprovalPopup> {
+  bool _busy = false;
+  String? _error;
+
+  Future<void> _resolve(String status) async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final bool ok = await widget.controller.setProfileStatus(widget.profile.id, status);
+    if (!mounted) return;
+    if (ok) {
+      Navigator.of(context).pop();
+      return;
+    }
+    setState(() {
+      _busy = false;
+      _error = widget.controller.adminActionError ?? 'Could not update status. Check connection and try again.';
+    });
+  }
+
+  void _reviewLater() {
+    widget.controller.reviewLaterApproval(widget.profile.id);
+    Navigator.of(context).pop();
+  }
+
+  String _formatWhen(DateTime? when) {
+    if (when == null) return 'REQUEST TIME UNKNOWN';
+    final DateTime local = when.toLocal();
+    String two(int v) => v.toString().padLeft(2, '0');
+    return 'REQUESTED ${local.year}-${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)} • ${pimpoAgo(local)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final UserProfile profile = widget.profile;
+    final String device = profile.deviceName.trim().isEmpty ? 'Unknown device' : profile.deviceName.trim();
+    final String os = profile.deviceOs.trim().isEmpty ? 'Unknown OS' : profile.deviceOs.trim();
+    final String app = profile.appVersion.trim().isEmpty ? '' : ' • v${profile.appVersion.trim()}';
+    final String email = profile.email.trim();
+    final bool verified = profile.emailConfirmed;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 430),
+        child: PimpoCard(
+          radius: 24,
+          padding: EdgeInsets.zero,
+          borderColor: PimpoColors.border,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Container(
+                padding: const EdgeInsets.fromLTRB(18, 15, 12, 15),
+                decoration: const BoxDecoration(
+                  color: PimpoColors.lime,
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(23)),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    const Icon(Icons.shield_rounded, size: 20, color: PimpoColors.ink),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Text(
+                        'APPROVAL REQUIRED',
+                        style: GoogleFonts.jetBrainsMono(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800,
+                          color: PimpoColors.ink,
+                          letterSpacing: 0.7,
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: PimpoColors.ink.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        'PENDING',
+                        style: GoogleFonts.jetBrainsMono(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w800,
+                          color: PimpoColors.ink,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: <Widget>[
+                        AvatarCircle(name: profile.displayName, size: 52, imageBase64: profile.avatarBase64),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                profile.displayName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: context.pStyle(size: 17, weight: FontWeight.w800),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '@${profile.handle.isEmpty ? 'unknown' : profile.handle}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: context.pMono(size: 12, weight: FontWeight.w700, color: PimpoColors.lime),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 7,
+                      runSpacing: 6,
+                      children: <Widget>[
+                        PimpoBadge(
+                          label: verified ? (email.isEmpty ? 'EMAIL VERIFIED' : email) : 'EMAIL UNVERIFIED',
+                          color: verified ? PimpoColors.mint : PimpoColors.coral,
+                          icon: verified ? Icons.verified_rounded : Icons.error_outline_rounded,
+                          fontSize: 9.5,
+                        ),
+                        PimpoPresencePill(
+                          mode: profile.presenceMode,
+                          realOnline: pimpoProfileRealOnline(profile),
+                          adminView: true,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+                      decoration: BoxDecoration(
+                        color: context.pField,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: context.pLine),
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          const Icon(Icons.smartphone_rounded, size: 15, color: PimpoColors.textMuted),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              '$device • $os$app',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.pMono(size: 10.5, weight: FontWeight.w600, color: context.pInk, height: 1.35),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _formatWhen(profile.lastSeen),
+                      style: context.pMono(size: 9.5, weight: FontWeight.w600, color: PimpoColors.textMuted, letterSpacing: 0.2),
+                    ),
+                    if (_error != null) ...<Widget>[
+                      const SizedBox(height: 10),
+                      Text(
+                        _error!,
+                        style: context.pStyle(size: 11.5, weight: FontWeight.w600, color: PimpoColors.coral, height: 1.35),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    GradientButton(
+                      label: _busy ? 'APPROVING…' : 'APPROVE',
+                      icon: Icons.check_rounded,
+                      height: 46,
+                      expand: true,
+                      radius: 14,
+                      fontSize: 12.5,
+                      onPressed: _busy ? null : () => _resolve('approved'),
+                    ),
+                    const SizedBox(height: 9),
+                    PimpoOutlineButton(
+                      label: _busy ? 'WORKING…' : 'REJECT',
+                      icon: Icons.close_rounded,
+                      color: PimpoColors.coral,
+                      height: 44,
+                      radius: 14,
+                      expand: true,
+                      onPressed: _busy ? null : () => _resolve('rejected'),
+                    ),
+                    const SizedBox(height: 9),
+                    PimpoOutlineButton(
+                      label: 'REVIEW LATER',
+                      icon: Icons.schedule_rounded,
+                      color: PimpoColors.textMuted,
+                      height: 42,
+                      radius: 14,
+                      expand: true,
+                      onPressed: _busy ? null : _reviewLater,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Review Later keeps this account in the Pending queue. It will re-prompt on restart or manual refresh.',
+                      style: context.pStyle(size: 10.5, color: PimpoColors.textMuted, height: 1.35),
+                    ),
+                  ],
                 ),
               ),
             ],

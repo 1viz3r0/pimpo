@@ -13,8 +13,17 @@ import 'backup_service.dart';
 import 'crypto_bridge.dart';
 import 'mesh_engine.dart';
 import 'mesh_models.dart';
+import 'notification_service.dart';
 import 'supabase_service.dart';
 import 'update_checker.dart';
+
+String pimpoNormalizePresenceMode(Object? raw, {String fallback = 'online'}) {
+  final String value = (raw ?? '').toString().trim().toLowerCase();
+  if (value == 'dnd' || value == 'do_not_disturb' || value == 'do not disturb') return 'dnd';
+  if (value == 'offline' || value == 'inactive') return 'offline';
+  if (value == 'online' || value == 'active') return 'online';
+  return fallback;
+}
 
 class UserProfile {
   UserProfile({
@@ -38,6 +47,10 @@ class UserProfile {
     this.appVersion = '',
     this.showOnRadar = false,
     this.emailConfirmed = true,
+    this.presenceMode = 'online',
+    this.realOnline = true,
+    this.realLastSeen,
+    this.email = '',
   });
 
   final String id;
@@ -60,10 +73,149 @@ class UserProfile {
   String appVersion;
   bool showOnRadar;
   bool emailConfirmed;
+  String presenceMode;
+  bool realOnline;
+  DateTime? realLastSeen;
+  String email;
 
   bool get isApproved => status.isEmpty || status == 'approved';
   bool get isPending => status == 'pending';
   bool get isRejected => status == 'rejected';
+  bool get isDnd => presenceMode == 'dnd';
+  bool get isPresenceOffline => presenceMode == 'offline';
+  bool get isOnlinePresence => !isDnd && !isPresenceOffline;
+}
+
+/// True when the last real heartbeat is recent enough (admins only).
+bool pimpoProfileRealOnline(UserProfile profile, [DateTime? now]) {
+  if (!profile.realOnline) return false;
+  final DateTime? seen = profile.realLastSeen;
+  if (seen == null) return true;
+  return (now ?? DateTime.now()).difference(seen) <= const Duration(minutes: 3);
+}
+
+/// Ephemeral in-app activity feed entry with inline actions.
+class ActivityItem {
+  ActivityItem({
+    required this.id,
+    required this.type,
+    required this.category,
+    required this.title,
+    required this.body,
+    required this.createdAt,
+    this.handle = '',
+    this.profileId = '',
+    this.threadId = '',
+    this.postId = '',
+    this.friendRequestId = '',
+    this.resolved = false,
+  });
+
+  final String id;
+  final String type;
+  final String category;
+  final String title;
+  final String body;
+  final DateTime createdAt;
+  final String handle;
+  final String profileId;
+  final String threadId;
+  final String postId;
+  final String friendRequestId;
+  bool resolved;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'type': type,
+        'category': category,
+        'title': title,
+        'body': body,
+        'createdAt': createdAt.millisecondsSinceEpoch,
+        'handle': handle,
+        'profileId': profileId,
+        'threadId': threadId,
+        'postId': postId,
+        'friendRequestId': friendRequestId,
+        'resolved': resolved,
+      };
+
+  static ActivityItem? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final String id = (raw['id'] ?? '').toString().trim();
+    final String type = (raw['type'] ?? '').toString().trim();
+    if (id.isEmpty || type.isEmpty) return null;
+    final Object? when = raw['createdAt'];
+    final DateTime createdAt = when is num
+        ? DateTime.fromMillisecondsSinceEpoch(when.toInt())
+        : (DateTime.tryParse(when?.toString() ?? '') ?? DateTime.now());
+    return ActivityItem(
+      id: id,
+      type: type,
+      category: (raw['category'] ?? 'social').toString(),
+      title: (raw['title'] ?? '').toString(),
+      body: (raw['body'] ?? '').toString(),
+      createdAt: createdAt,
+      handle: (raw['handle'] ?? '').toString(),
+      profileId: (raw['profileId'] ?? '').toString(),
+      threadId: (raw['threadId'] ?? '').toString(),
+      postId: (raw['postId'] ?? '').toString(),
+      friendRequestId: (raw['friendRequestId'] ?? '').toString(),
+      resolved: raw['resolved'] == true,
+    );
+  }
+}
+
+/// Row from the admin-only public.activity_logs table.
+class ActivityLogEntry {
+  const ActivityLogEntry({
+    required this.id,
+    required this.userId,
+    required this.handle,
+    required this.eventType,
+    required this.category,
+    required this.summary,
+    required this.realOnline,
+    required this.presenceMode,
+    required this.deviceName,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String userId;
+  final String handle;
+  final String eventType;
+  final String category;
+  final String summary;
+  final bool realOnline;
+  final String presenceMode;
+  final String deviceName;
+  final DateTime createdAt;
+
+  static ActivityLogEntry? fromRow(Map<String, dynamic> row) {
+    final String id = (row['id'] ?? '').toString().trim();
+    if (id.isEmpty) return null;
+    final String rawOnline = (row['real_online'] ?? '').toString().toLowerCase();
+    final Object? created = row['created_at'];
+    DateTime when = DateTime.now();
+    if (created is num) {
+      when = DateTime.fromMillisecondsSinceEpoch(created.toInt());
+    } else if (created != null) {
+      when = DateTime.tryParse(created.toString())?.toLocal() ?? when;
+    }
+    final String rawCategory = (row['category'] ?? '').toString().trim().toLowerCase();
+    return ActivityLogEntry(
+      id: id,
+      userId: (row['user_id'] ?? '').toString().trim(),
+      handle: (row['handle'] ?? '').toString().trim(),
+      eventType: (row['event_type'] ?? '').toString().trim(),
+      category: rawCategory.isEmpty ? 'auth' : rawCategory,
+      summary: (row['summary'] ?? '').toString().trim(),
+      realOnline: row['real_online'] == true || rawOnline == 'true',
+      presenceMode: pimpoNormalizePresenceMode(row['presence_mode']),
+      deviceName: (row['device_name'] ?? '').toString().trim(),
+      createdAt: when,
+    );
+  }
 }
 
 class FriendRequest {
@@ -627,6 +779,10 @@ class PimpoController extends ChangeNotifier {
   static const String _kPendingEmail = 'pimpo_pending_email_v1';
   static const String _kPendingSignup = 'pimpo_pending_signup_v1';
   static const String _kFriendRequests = 'pimpo_friend_requests_v1';
+  static const String _kPresenceMode = 'pimpo_presence_mode_v1';
+  static const String _kActivity = 'pimpo_activity_v1';
+  static const String _kBackgroundScan = 'pimpo_background_scan_v1';
+  static const String _kSignupLogPending = 'pimpo_signup_log_pending_v1';
 
   final SharedPreferences prefs;
   late MeshIdentity identity;
@@ -638,6 +794,8 @@ class PimpoController extends ChangeNotifier {
   Timer? _agentTimer;
   Timer? _healthTimer;
   Timer? _updateTimer;
+  Timer? _presenceTimer;
+  Timer? _scanTimer;
   int _tickCount = 0;
   final List<Timer> _sosTimers = <Timer>[];
   final Map<String, Timer> _deliveryTimers = <String, Timer>{};
@@ -710,6 +868,20 @@ class PimpoController extends ChangeNotifier {
   bool adminLoading = false;
   String? adminError;
   String? adminActionError;
+
+  // v0.7.0 presence, notifications, activity, background scan & approvals.
+  String _presenceMode = 'online';
+  bool backgroundScanEnabled = false;
+  DateTime? lastBackgroundScanAt;
+  final List<ActivityItem> activityFeed = <ActivityItem>[];
+  final List<ActivityLogEntry> activityLogs = <ActivityLogEntry>[];
+  bool activityLogsLoading = false;
+  String? activityLogsError;
+  final List<String> _approvalQueue = <String>[];
+  final Set<String> _reviewLaterIds = <String>{};
+  final Set<String> _approvalNotifiedIds = <String>{};
+  final Set<String> _radarPingSeen = <String>{};
+
   final Map<String, Contact> contacts = <String, Contact>{};
   final List<Map<String, dynamic>> _outbox = <Map<String, dynamic>>[];
   UpdateInfo? availableUpdate;
@@ -809,6 +981,11 @@ class PimpoController extends ChangeNotifier {
   String get selfId => isLoggedIn ? authUserId : identity.id;
   UserProfile? get myProfile => profiles[selfId];
   bool get isAdmin => myProfile?.isAdmin ?? false;
+  String get presenceMode => _presenceMode;
+  bool get notificationsMuted => _presenceMode == 'dnd';
+  bool get myRealOnline => myProfile?.realOnline ?? false;
+  List<ActivityItem> get visibleActivityItems =>
+      activityFeed.where((ActivityItem item) => !item.resolved).toList(growable: false);
   bool get accountSyncing => _accountSyncing;
   int get outboxCount => _outbox.length;
   bool get hasUpdate => availableUpdate != null;
@@ -903,6 +1080,7 @@ class PimpoController extends ChangeNotifier {
     final DateTime now = DateTime.now();
     final List<UserProfile> list = profiles.values.where((UserProfile p) {
       if (p.id == selfId || p.id == identity.id || !p.isApproved) return false;
+      if (p.isPresenceOffline && !isAdmin) return false;
       if (!p.showOnRadar || p.lat == null || p.lng == null) return false;
       if (p.lastSeen != null && now.difference(p.lastSeen!) > const Duration(hours: 24)) return false;
       final double km = haversineKm(myLat!, myLng!, p.lat!, p.lng!);
@@ -957,7 +1135,12 @@ class PimpoController extends ChangeNotifier {
 
   List<UserProfile> get approvedProfiles {
     final List<UserProfile> list = profiles.values
-        .where((UserProfile p) => p.id != selfId && p.id != identity.id && p.isApproved && p.handle.isNotEmpty)
+        .where((UserProfile p) =>
+            p.id != selfId &&
+            p.id != identity.id &&
+            p.isApproved &&
+            p.handle.isNotEmpty &&
+            (isAdmin || !p.isPresenceOffline))
         .toList();
     list.sort((UserProfile a, UserProfile b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
     return list;
@@ -994,6 +1177,9 @@ class PimpoController extends ChangeNotifier {
     radarRadiusKm = (prefs.getDouble(_kRadarRadius) ?? 10).clamp(1.0, 50.0);
     awaitingVerification = prefs.getBool(_kAwaitingVerification) ?? false;
     pendingVerificationEmail = prefs.getString(_kPendingEmail) ?? '';
+    _presenceMode = pimpoNormalizePresenceMode(prefs.getString(_kPresenceMode));
+    backgroundScanEnabled = prefs.getBool(_kBackgroundScan) ?? false;
+    _loadActivity();
     await BackupService.ensureFirstRun(prefs);
     _backupStatus = BackupService.statusFor(prefs);
     _loadStoredLocation();
@@ -1056,6 +1242,10 @@ class PimpoController extends ChangeNotifier {
       appVersion: appVersion,
       showOnRadar: showOnRadar,
       emailConfirmed: loadedOwn?.emailConfirmed ?? true,
+      presenceMode: _presenceMode,
+      realOnline: true,
+      realLastSeen: DateTime.now(),
+      email: loadedOwn?.email ?? (isLoggedIn ? accountEmail : ''),
     );
     if (selfId != identity.id) profiles.remove(identity.id);
     SupabaseService.onStatusChanged = (bool online) {
@@ -1071,6 +1261,8 @@ class PimpoController extends ChangeNotifier {
     _updateTimer = Timer.periodic(const Duration(minutes: 30), (_) {
       if (!_disposed) unawaited(checkForUpdates(silent: true));
     });
+    _startPresenceTimer();
+    if (backgroundScanEnabled) _startBackgroundScan();
     unawaited(SupabaseService.pingHealth());
     await _syncFromCloud();
     if (isLoggedIn) {
@@ -1089,6 +1281,11 @@ class PimpoController extends ChangeNotifier {
         if (!_disposed) unawaited(_requestLocationAndSync());
       });
     }
+    unawaited(_flushPendingSignupLog());
+    unawaited(_heartbeatPresence());
+    _syncRadarPingSeen();
+    _applyScanNotification();
+    if (isAdmin) unawaited(refreshAdminUsers());
   }
 
   void _syncActiveThreadTabs() {
@@ -1192,11 +1389,15 @@ class PimpoController extends ChangeNotifier {
     for (final Map<String, dynamic> row in data['reports'] ?? const <Map<String, dynamic>>[]) {
       if (_upsertCloudReport(row)) changed = true;
     }
+    for (final Map<String, dynamic> row in data['activity_logs'] ?? const <Map<String, dynamic>>[]) {
+      if (_upsertCloudActivityLog(row)) changed = true;
+    }
     if (isLoggedIn && !ownRowSeen && SupabaseService.online) {
       final Map<String, dynamic>? ownRow = await SupabaseService.fetchProfile(selfId);
       if (ownRow != null && _mergeProfileRow(ownRow)) changed = true;
     }
     _syncFriendThreads();
+    _ensureFriendRequestActivities();
     SupabaseService.subscribeRealtime(handler: _handleCloudRow);
     if (changed) {
       _persistAll();
@@ -1211,12 +1412,14 @@ class PimpoController extends ChangeNotifier {
       case 'profiles':
         changed = _mergeProfileRow(row);
         unawaited(_refreshProfiles());
+        if (isAdmin) _evaluatePendingApprovals();
+        _syncRadarPingSeen(announce: true);
       case 'pulse_posts':
-        changed = _upsertCloudPost(row);
+        changed = _upsertCloudPost(row, live: true);
       case 'pulse_comments':
-        changed = _upsertCloudComment(row);
+        changed = _upsertCloudComment(row, live: true);
       case 'circle_messages':
-        changed = _ingestCloudMessage(row);
+        changed = _ingestCloudMessage(row, live: true);
       case 'swaps':
         changed = _upsertCloudSwap(row);
       case 'sos_alerts':
@@ -1226,10 +1429,12 @@ class PimpoController extends ChangeNotifier {
       case 'rooms':
         changed = _upsertCloudRoom(row);
       case 'friend_requests':
-        changed = _upsertCloudFriendRequest(row);
+        changed = _upsertCloudFriendRequest(row, live: true);
         _syncFriendThreads();
       case 'reports':
         changed = _upsertCloudReport(row);
+      case 'activity_logs':
+        changed = _upsertCloudActivityLog(row);
     }
     if (changed) {
       _persistAll();
@@ -1279,6 +1484,16 @@ class PimpoController extends ChangeNotifier {
     final bool? rowRadar = row.containsKey('show_on_radar')
         ? (_bool(row['show_on_radar']) || _str(row['show_on_radar']).toLowerCase() == 'true')
         : null;
+    final String rowPresence = pimpoNormalizePresenceMode(row['presence_mode']);
+    final bool own = id == selfId;
+    if (own && row.containsKey('presence_mode')) {
+      _presenceMode = rowPresence;
+      unawaited(prefs.setString(_kPresenceMode, _presenceMode));
+    }
+    final bool realOnline = row.containsKey('real_online')
+        ? (_bool(row['real_online']) || _str(row['real_online']).toLowerCase() == 'true')
+        : (own ? true : false);
+    final DateTime? realLastSeen = row['real_last_seen'] == null ? null : _cloudDate(row['real_last_seen']);
     final UserProfile profile = UserProfile(
       id: id,
       handle: _sanitizeHandle(_str(row['handle'])),
@@ -1300,6 +1515,10 @@ class PimpoController extends ChangeNotifier {
       appVersion: _str(row['app_version']).trim(),
       showOnRadar: id == selfId ? showOnRadar : (rowRadar ?? false),
       emailConfirmed: row.containsKey('email_confirmed') ? _bool(row['email_confirmed'], true) : true,
+      presenceMode: own ? _presenceMode : rowPresence,
+      realOnline: realOnline,
+      realLastSeen: realLastSeen,
+      email: _str(row['email']).trim(),
     );
     profiles[id] = profile;
     if (id == selfId) {
@@ -1376,7 +1595,7 @@ class PimpoController extends ChangeNotifier {
     return result;
   }
 
-  bool _upsertCloudPost(Map<String, dynamic> row) {
+  bool _upsertCloudPost(Map<String, dynamic> row, {bool live = false}) {
     final String id = _str(row['id']).trim();
     if (id.isEmpty) return false;
     if (_bool(row['_deleted'], false)) {
@@ -1393,6 +1612,7 @@ class PimpoController extends ChangeNotifier {
     final PulsePoll? poll = PulsePoll.fromJson(row['poll']);
     final PulsePost? existing = postById(id);
     if (existing != null) {
+      final Map<String, int> previousReactions = Map<String, int>.from(existing.reactions);
       bool changed = false;
       if (rowContent.isNotEmpty && existing.text != rowContent) {
         existing.text = rowContent;
@@ -1426,6 +1646,24 @@ class PimpoController extends ChangeNotifier {
           }
         }
         existing.reactions.removeWhere((String key, int value) => value <= 0);
+        if (live && existing.authorId == selfId) {
+          for (final MapEntry<String, int> entry in reactions.entries) {
+            final int before = previousReactions[entry.key] ?? 0;
+            if (entry.value > before && !existing.myReactions.contains(entry.key)) {
+              final String preview =
+                  existing.text.length > 60 ? '${existing.text.substring(0, 60)}…' : existing.text;
+              _pushActivity(
+                type: 'reaction',
+                category: 'social',
+                title: 'New reaction on your pulse',
+                body: '${entry.key} on "$preview"',
+                handle: existing.authorHandle,
+                postId: id,
+              );
+              break;
+            }
+          }
+        }
       }
       if (poll != null) {
         final List<int> nextVotes = poll.votes;
@@ -1573,24 +1811,42 @@ class PimpoController extends ChangeNotifier {
     return true;
   }
 
-  bool _upsertCloudComment(Map<String, dynamic> row) {
+  bool _upsertCloudComment(Map<String, dynamic> row, {bool live = false}) {
     final String id = _str(row['id']).trim();
     final String postId = _str(row['post_id']).trim();
     final PulsePost? post = postById(postId);
     if (id.isEmpty || post == null) return false;
     if (post.comments.any((PulseComment c) => c.id == id)) return false;
+    final String authorName = _str(row['author_name'], 'Neighbour');
+    final String commentText = _str(row['content']);
     post.comments.add(
       PulseComment(
         id: id,
-        author: _str(row['author_name'], 'Neighbour'),
-        text: _str(row['content']),
+        author: authorName,
+        text: commentText,
         createdAt: _cloudDate(row['created_at']),
       ),
     );
+    final String authorId = _str(row['author_id']).trim();
+    if (live && post.authorId == selfId && authorId != selfId && authorId.isNotEmpty) {
+      final UserProfile? commenter = profiles[authorId];
+      final String h = commenter?.handle ?? '';
+      final String who = commenter?.displayName.trim().isNotEmpty == true ? commenter!.displayName.trim() : authorName;
+      final String preview = commentText.length > 80 ? '${commentText.substring(0, 80)}…' : commentText;
+      _pushActivity(
+        type: 'comment',
+        category: 'social',
+        title: '$who commented on your pulse',
+        body: preview,
+        handle: h,
+        profileId: authorId,
+        postId: postId,
+      );
+    }
     return true;
   }
 
-  bool _ingestCloudMessage(Map<String, dynamic> row) {
+  bool _ingestCloudMessage(Map<String, dynamic> row, {bool live = false}) {
     final String id = _str(row['id']).trim();
     if (id.isEmpty) return false;
     if (_bool(row['_deleted'], false)) {
@@ -1684,10 +1940,25 @@ class PimpoController extends ChangeNotifier {
     );
     final CircleThread? active = activeThreadForTab(circleTab);
     if (!mine && (active == null || active.id != thread.id)) thread.unread += 1;
+    if (live && !mine && senderId != selfId && senderId.isNotEmpty) {
+      final UserProfile? sender = profiles[senderId];
+      final String who = sender?.displayName.trim().isNotEmpty == true ? sender!.displayName.trim() : senderName;
+      final String h = sender?.handle ?? '';
+      final String preview = content.length > 80 ? '${content.substring(0, 80)}…' : content;
+      _pushActivity(
+        type: 'message',
+        category: 'messages',
+        title: 'New message from $who',
+        body: preview,
+        handle: h,
+        profileId: senderId,
+        threadId: thread.id,
+      );
+    }
     return true;
   }
 
-  bool _upsertCloudFriendRequest(Map<String, dynamic> row) {
+  bool _upsertCloudFriendRequest(Map<String, dynamic> row, {bool live = false}) {
     final String id = _str(row['id']).trim();
     if (id.isEmpty) return false;
     if (_bool(row['_deleted'], false)) {
@@ -1707,14 +1978,44 @@ class PimpoController extends ChangeNotifier {
         if (status == 'accepted') _ensureDirectThreadForFriend(from == selfId ? to : from);
         return false;
       }
+      final String oldStatus = old.status;
       old.status = status;
       if (status == 'accepted') _ensureDirectThreadForFriend(from == selfId ? to : from);
+      if (live && oldStatus == 'pending' && status == 'accepted' && from == selfId && to != selfId) {
+        final UserProfile? other = profiles[to];
+        final String h = other?.handle ?? '';
+        final String who = other?.displayName.trim().isNotEmpty == true
+            ? other!.displayName.trim()
+            : (h.isEmpty ? 'A neighbour' : '@$h');
+        _pushActivity(
+          type: 'friend_accepted',
+          category: 'social',
+          title: 'Friend request accepted',
+          body: '$who accepted your friend request.',
+          handle: h,
+          profileId: to,
+        );
+      }
       return true;
     }
     friendRequests.add(
       FriendRequest(id: id, fromUserId: from, toUserId: to, status: status, createdAt: created),
     );
     if (status == 'accepted') _ensureDirectThreadForFriend(from == selfId ? to : from);
+    if (live && status == 'pending' && to == selfId && from != selfId) {
+      final UserProfile? sender = profiles[from];
+      final String h = sender?.handle ?? '';
+      final String who = sender?.displayName.trim().isNotEmpty == true ? sender!.displayName.trim() : 'A neighbour';
+      _pushActivity(
+        type: 'friend_request',
+        category: 'social',
+        title: 'New friend request',
+        body: '$who${h.isEmpty ? '' : ' (@$h)'} wants to connect.',
+        handle: h,
+        profileId: from,
+        friendRequestId: id,
+      );
+    }
     return true;
   }
 
@@ -1979,6 +2280,10 @@ class PimpoController extends ChangeNotifier {
         appVersion: appVersion,
         showOnRadar: true,
         emailConfirmed: own?.emailConfirmed ?? true,
+        presenceMode: own?.presenceMode ?? _presenceMode,
+        realOnline: own?.realOnline ?? true,
+        realLastSeen: own?.realLastSeen,
+        email: own?.email ?? (isLoggedIn ? accountEmail : ''),
       );
       await _saveStoredLocation();
       if (isLoggedIn) {
@@ -2016,6 +2321,8 @@ class PimpoController extends ChangeNotifier {
       await _clearRadarLocation();
       if (isLoggedIn) unawaited(_updateDeviceInfoInCloud());
     }
+    _logEvent('radar_toggle', 'radar', value ? 'Turned Show on Radar ON' : 'Turned Show on Radar OFF');
+    _syncRadarPingSeen();
   }
 
   void setRadarRadiusKm(double km) {
@@ -2040,6 +2347,7 @@ class PimpoController extends ChangeNotifier {
     }
     await _refreshProfiles();
     if (isAdmin) await refreshAdminUsers();
+    _syncRadarPingSeen(announce: true);
     if (!_disposed) _notify();
   }
 
@@ -2075,6 +2383,7 @@ class PimpoController extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void _loadProfile() {
+    _presenceMode = pimpoNormalizePresenceMode(prefs.getString(_kPresenceMode), fallback: _presenceMode);
     String name = identity.name;
     String loadedHandle = '';
     String bio = '';
@@ -2139,6 +2448,10 @@ class PimpoController extends ChangeNotifier {
       deviceOs: deviceOs,
       appVersion: appVersion,
       showOnRadar: storedRadar,
+      presenceMode: _presenceMode,
+      realOnline: true,
+      realLastSeen: DateTime.now(),
+      email: isLoggedIn ? accountEmail : '',
     );
     if (name != identity.name) {
       identity = MeshIdentity(
@@ -2173,9 +2486,440 @@ class PimpoController extends ChangeNotifier {
           'deviceName': own.deviceName,
           'deviceOs': own.deviceOs,
           'appVersion': own.appVersion,
+          'presenceMode': own.presenceMode,
+          'realOnline': own.realOnline,
+          'realLastSeen': own.realLastSeen?.millisecondsSinceEpoch,
+          'email': own.email,
         }),
       ),
     );
+  }
+
+  // ---------------------------------------------------------------------------
+  // v0.7.0 presence, local notifications, activity feed, scan & approvals
+  // ---------------------------------------------------------------------------
+
+  void _startPresenceTimer() {
+    _presenceTimer?.cancel();
+    _presenceTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (!_disposed && isLoggedIn) unawaited(_heartbeatPresence());
+    });
+  }
+
+  Future<void> setPresenceMode(String raw) async {
+    final String next = pimpoNormalizePresenceMode(raw);
+    if (next == _presenceMode) return;
+    final String previous = _presenceMode;
+    _presenceMode = next;
+    final UserProfile? own = profiles[selfId];
+    if (own != null) own.presenceMode = next;
+    await prefs.setString(_kPresenceMode, next);
+    _persistOwnProfile();
+    _applyScanNotification();
+    _logEvent(
+      'presence_change',
+      'auth',
+      'Changed presence from ${pimpoNormalizePresenceMode(previous).toUpperCase()} to ${next.toUpperCase()}',
+    );
+    if (isLoggedIn) unawaited(_syncPresenceToCloud());
+    _notify();
+  }
+
+  Future<void> _heartbeatPresence() async {
+    if (!isLoggedIn || _disposed) return;
+    await _syncPresenceToCloud(online: true);
+  }
+
+  Future<void> _syncPresenceToCloud({bool online = true}) async {
+    if (!isLoggedIn) return;
+    final DateTime now = DateTime.now();
+    final UserProfile? own = profiles[selfId];
+    if (own != null) {
+      own.presenceMode = _presenceMode;
+      own.realOnline = online;
+      own.realLastSeen = now;
+    }
+    _persistOwnProfile();
+    await SupabaseService.syncPresence(
+      id: selfId,
+      presenceMode: _presenceMode,
+      realOnline: online,
+      realLastSeen: now,
+    );
+  }
+
+  Future<void> _flushPendingSignupLog() async {
+    if (!isLoggedIn) return;
+    try {
+      final bool pending = prefs.getBool(_kSignupLogPending) ?? false;
+      if (!pending) return;
+      await prefs.remove(_kSignupLogPending);
+      _logEvent('signup', 'auth', 'Created account @${handle.isEmpty ? 'user' : handle}');
+    } catch (_) {}
+  }
+
+  void _applyScanNotification() {
+    if (backgroundScanEnabled && _presenceMode != 'dnd') {
+      unawaited(NotificationService.showScanning(true));
+    } else {
+      unawaited(NotificationService.showScanning(false));
+    }
+  }
+
+  void toggleBackgroundScan() {
+    unawaited(setBackgroundScanEnabled(!backgroundScanEnabled));
+  }
+
+  Future<void> setBackgroundScanEnabled(bool value) async {
+    if (backgroundScanEnabled == value) return;
+    backgroundScanEnabled = value;
+    await prefs.setBool(_kBackgroundScan, value);
+    if (value) {
+      _startBackgroundScan();
+      _applyScanNotification();
+      lastBackgroundScanAt = DateTime.now();
+      _logEvent('radar_background_scan', 'radar', 'Turned background Radar scanning ON');
+      unawaited(_runBackgroundScan());
+    } else {
+      _scanTimer?.cancel();
+      _scanTimer = null;
+      unawaited(NotificationService.showScanning(false));
+      _logEvent('radar_background_scan', 'radar', 'Turned background Radar scanning OFF');
+    }
+    _notify();
+  }
+
+  void _startBackgroundScan() {
+    _scanTimer?.cancel();
+    _scanTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+      if (!_disposed && backgroundScanEnabled) unawaited(_runBackgroundScan());
+    });
+  }
+
+  Future<void> _runBackgroundScan() async {
+    if (_disposed || !backgroundScanEnabled || !isLoggedIn) return;
+    lastBackgroundScanAt = DateTime.now();
+    if (showOnRadar) {
+      await refreshRadarLocation();
+    }
+    await _refreshProfiles();
+    _syncRadarPingSeen(announce: true);
+    if (!_disposed) _notify();
+  }
+
+  void _loadActivity() {
+    activityFeed.clear();
+    try {
+      final String? raw = prefs.getString(_kActivity);
+      if (raw == null || raw.isEmpty) return;
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+      for (final Object? entry in decoded) {
+        final ActivityItem? item = ActivityItem.fromJson(entry);
+        if (item != null) activityFeed.add(item);
+      }
+    } catch (_) {
+      activityFeed.clear();
+    }
+  }
+
+  Future<void> _persistActivity() async {
+    try {
+      await prefs.setString(
+        _kActivity,
+        jsonEncode(activityFeed.map((ActivityItem item) => item.toJson()).toList()),
+      );
+    } catch (_) {}
+  }
+
+  ActivityItem _pushActivity({
+    required String type,
+    required String category,
+    required String title,
+    required String body,
+    String handle = '',
+    String profileId = '',
+    String threadId = '',
+    String postId = '',
+    String friendRequestId = '',
+    bool notify = true,
+    bool highPriority = false,
+  }) {
+    final ActivityItem item = ActivityItem(
+      id: newMeshId('act'),
+      type: type,
+      category: category,
+      title: title,
+      body: body,
+      createdAt: DateTime.now(),
+      handle: handle,
+      profileId: profileId,
+      threadId: threadId,
+      postId: postId,
+      friendRequestId: friendRequestId,
+    );
+    activityFeed.insert(0, item);
+    if (activityFeed.length > 80) {
+      activityFeed.removeRange(80, activityFeed.length);
+    }
+    unawaited(_persistActivity());
+    if (notify && _presenceMode != 'dnd') {
+      unawaited(NotificationService.showActivity(
+        title: title,
+        body: body,
+        payload: type,
+        highPriority: highPriority,
+      ));
+    }
+    if (!_disposed) _notify();
+    return item;
+  }
+
+  void dismissActivity(String id) {
+    bool changed = false;
+    for (final ActivityItem item in activityFeed) {
+      if (item.id == id && !item.resolved) {
+        item.resolved = true;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    unawaited(_persistActivity());
+    _notify();
+  }
+
+  void _resolveFriendRequestActivities(String requestId) {
+    bool changed = false;
+    for (final ActivityItem item in activityFeed) {
+      if (item.friendRequestId == requestId && !item.resolved) {
+        item.resolved = true;
+        changed = true;
+      }
+    }
+    if (changed) {
+      unawaited(_persistActivity());
+      _notify();
+    }
+  }
+
+  void _ensureFriendRequestActivities() {
+    if (!isLoggedIn) return;
+    for (final FriendRequest req in friendRequests) {
+      if (req.status != 'pending' || req.toUserId != selfId || req.fromUserId == selfId) continue;
+      if (activityFeed.any((ActivityItem item) => item.friendRequestId == req.id)) continue;
+      final UserProfile? sender = profiles[req.fromUserId];
+      final String h = sender?.handle ?? '';
+      final String who = (sender?.displayName.trim().isNotEmpty ?? false) ? sender!.displayName.trim() : 'A neighbour';
+      _pushActivity(
+        type: 'friend_request',
+        category: 'social',
+        title: 'New friend request',
+        body: '$who${h.isEmpty ? '' : ' (@$h)'} wants to connect.',
+        handle: h,
+        profileId: req.fromUserId,
+        friendRequestId: req.id,
+        notify: false,
+      );
+    }
+  }
+
+  void openActivity(ActivityItem item) {
+    switch (item.type) {
+      case 'message':
+        if (item.threadId.isNotEmpty) {
+          final CircleThread? thread = threadById(item.threadId);
+          if (thread != null) {
+            circleTab = thread.kind == CircleKind.direct ? 0 : 1;
+            selectCircleThread(thread.id);
+          }
+        }
+        selectTab(1);
+      case 'radar_ping':
+        selectTab(3);
+      case 'friend_request':
+      case 'friend_accepted':
+        selectTab(2);
+      case 'approval':
+        selectTab(4);
+      default:
+        selectTab(0);
+    }
+  }
+
+  void _logEvent(String eventType, String category, String summary) {
+    if (!isLoggedIn) return;
+    final UserProfile? own = profiles[selfId];
+    unawaited(SupabaseService.logActivity(
+      eventType: eventType,
+      category: category,
+      summary: summary,
+      userId: selfId,
+      handle: own?.handle.isNotEmpty == true ? own!.handle : handle,
+      realOnline: own?.realOnline ?? false,
+      presenceMode: _presenceMode,
+      deviceName: deviceName,
+    ));
+  }
+
+  void _syncRadarPingSeen({bool announce = false}) {
+    final Set<String> current = <String>{};
+    if (showOnRadar && myLat != null && myLng != null) {
+      for (final UserProfile p in profiles.values) {
+        if (p.id == selfId || p.id == identity.id) continue;
+        if (!p.isApproved || p.isPresenceOffline || !p.showOnRadar) continue;
+        if (p.lat == null || p.lng == null) continue;
+        final double km = haversineKm(myLat!, myLng!, p.lat!, p.lng!);
+        if (km > radarRadiusKm) continue;
+        current.add(p.id);
+        if (!announce || _radarPingSeen.contains(p.id)) continue;
+        final String h = p.handle;
+        final String who = p.displayName.trim().isEmpty ? (h.isEmpty ? 'A neighbour' : '@$h') : p.displayName.trim();
+        _pushActivity(
+          type: 'radar_ping',
+          category: 'radar',
+          title: 'Radar ping',
+          body: '$who${h.isEmpty ? '' : ' (@$h)'} is ${km.toStringAsFixed(1)} km away.',
+          handle: h,
+          profileId: p.id,
+        );
+      }
+    }
+    _radarPingSeen
+      ..clear()
+      ..addAll(current);
+  }
+
+  UserProfile? get pendingApprovalProfile {
+    _approvalQueue.removeWhere(
+      (String id) => _reviewLaterIds.contains(id) || profiles[id]?.isPending != true,
+    );
+    while (_approvalQueue.isNotEmpty) {
+      final UserProfile? candidate = profiles[_approvalQueue.first];
+      if (candidate != null && candidate.isPending) return candidate;
+      _approvalQueue.removeAt(0);
+    }
+    return null;
+  }
+
+  void _evaluatePendingApprovals({bool manual = false}) {
+    if (!isAdmin) {
+      _approvalQueue.clear();
+      _reviewLaterIds.clear();
+      return;
+    }
+    if (manual) _reviewLaterIds.clear();
+    final List<UserProfile> pending = profiles.values
+        .where((UserProfile p) => p.id != selfId && p.isPending)
+        .toList()
+      ..sort((UserProfile a, UserProfile b) {
+        final DateTime ad = a.lastSeen ?? DateTime.fromMillisecondsSinceEpoch(0);
+        final DateTime bd = b.lastSeen ?? DateTime.fromMillisecondsSinceEpoch(0);
+        return bd.compareTo(ad);
+      });
+    bool changed = false;
+    for (final UserProfile p in pending) {
+      if (_reviewLaterIds.contains(p.id)) continue;
+      if (!_approvalQueue.contains(p.id)) {
+        _approvalQueue.add(p.id);
+        changed = true;
+      }
+      if (_approvalNotifiedIds.contains(p.id)) continue;
+      _approvalNotifiedIds.add(p.id);
+      changed = true;
+      final String h = p.handle.isEmpty ? 'unknown' : p.handle;
+      final String device = p.deviceName.trim().isEmpty ? 'Unknown device' : p.deviceName.trim();
+      final String os = p.deviceOs.trim().isEmpty ? 'Unknown OS' : p.deviceOs.trim();
+      final String emailLabel = p.email.isNotEmpty ? p.email : 'Email verified';
+      if (_presenceMode != 'dnd') {
+        unawaited(NotificationService.showApproval(
+          handle: h,
+          email: p.emailConfirmed ? emailLabel : 'Email unverified',
+          device: '$device • $os',
+        ));
+      }
+      _pushActivity(
+        type: 'approval',
+        category: 'admin',
+        title: 'APPROVAL REQUIRED',
+        body: '@$h • ${p.displayName} • $device • $os',
+        handle: h,
+        profileId: p.id,
+        notify: false,
+        highPriority: true,
+      );
+    }
+    _approvalQueue.removeWhere(
+      (String id) => _reviewLaterIds.contains(id) || profiles[id]?.isPending != true,
+    );
+    if (changed && !_disposed) _notify();
+  }
+
+  void reviewLaterApproval(String userId) {
+    if (userId.isEmpty) return;
+    _reviewLaterIds.add(userId);
+    _approvalNotifiedIds.add(userId);
+    _approvalQueue.remove(userId);
+    _notify();
+  }
+
+  void _resolveApproval(String userId) {
+    _approvalQueue.remove(userId);
+    _reviewLaterIds.remove(userId);
+    bool changed = false;
+    for (final ActivityItem item in activityFeed) {
+      if (item.type == 'approval' && item.profileId == userId && !item.resolved) {
+        item.resolved = true;
+        changed = true;
+      }
+    }
+    if (changed) unawaited(_persistActivity());
+  }
+
+  Future<void> refreshActivityLogs() async {
+    if (!isLoggedIn || !isAdmin) return;
+    activityLogsLoading = true;
+    activityLogsError = null;
+    _notify();
+    try {
+      final ActivityLogFetchResult result = await SupabaseService.fetchActivityLogs(limit: 300);
+      if (_disposed) return;
+      if (!result.ok) {
+        activityLogsError = result.error;
+        return;
+      }
+      final Set<String> seen = <String>{};
+      final List<ActivityLogEntry> parsed = <ActivityLogEntry>[];
+      for (final Map<String, dynamic> row in result.rows) {
+        final ActivityLogEntry? entry = ActivityLogEntry.fromRow(row);
+        if (entry == null) continue;
+        if (!seen.add(entry.id)) continue;
+        parsed.add(entry);
+      }
+      activityLogs
+        ..clear()
+        ..addAll(parsed);
+    } finally {
+      activityLogsLoading = false;
+      if (!_disposed) _notify();
+    }
+  }
+
+  bool _upsertCloudActivityLog(Map<String, dynamic> row) {
+    final String id = _str(row['id']).trim();
+    if (id.isEmpty) return false;
+    if (_bool(row['_deleted'], false)) {
+      final int before = activityLogs.length;
+      activityLogs.removeWhere((ActivityLogEntry e) => e.id == id);
+      return activityLogs.length != before;
+    }
+    final ActivityLogEntry? entry = ActivityLogEntry.fromRow(row);
+    if (entry == null) return false;
+    final int index = activityLogs.indexWhere((ActivityLogEntry e) => e.id == id);
+    if (index >= 0) return false;
+    activityLogs.insert(0, entry);
+    activityLogs.sort((ActivityLogEntry a, ActivityLogEntry b) => b.createdAt.compareTo(a.createdAt));
+    if (activityLogs.length > 500) activityLogs.removeRange(500, activityLogs.length);
+    return true;
   }
 
   static String _sanitizeHandle(String raw) {
@@ -2220,6 +2964,11 @@ class PimpoController extends ChangeNotifier {
     _cachedOwnStatus = 'pending';
     await _loadAccountAfterAuth();
     if (isLoggedIn) await _updateDeviceInfoInCloud();
+    if (isLoggedIn) {
+      _startPresenceTimer();
+      unawaited(_heartbeatPresence());
+      _logEvent('login', 'auth', 'Signed in${accountEmail.isEmpty ? '' : ' as $accountEmail'}');
+    }
     return outcome;
   }
 
@@ -2266,6 +3015,7 @@ class PimpoController extends ChangeNotifier {
     }
     accountEmail = cleanEmail;
     _cachedOwnStatus = 'pending';
+    await prefs.setBool(_kSignupLogPending, true);
     await prefs.setString(
       _kPendingSignup,
       jsonEncode(<String, dynamic>{
@@ -2309,6 +3059,10 @@ class PimpoController extends ChangeNotifier {
       deviceOs: deviceOs,
       appVersion: appVersion,
       showOnRadar: showOnRadar,
+      presenceMode: _presenceMode,
+      realOnline: true,
+      realLastSeen: DateTime.now(),
+      email: cleanEmail,
     );
     profiles[selfId] = pending;
     handle = cleanHandle;
@@ -2322,6 +3076,10 @@ class PimpoController extends ChangeNotifier {
     engine.updateIdentity(identity);
     _persistOwnProfile();
     await _loadAccountAfterAuth(seed: pending);
+    if (isLoggedIn) {
+      _startPresenceTimer();
+      unawaited(_heartbeatPresence());
+    }
     return outcome;
   }
 
@@ -2369,6 +3127,13 @@ class PimpoController extends ChangeNotifier {
     await _flushOutbox();
     _accountSyncing = false;
     _notify();
+    await _flushPendingSignupLog();
+    _startPresenceTimer();
+    _syncRadarPingSeen();
+    if (isLoggedIn) {
+      unawaited(_heartbeatPresence());
+      if (isAdmin) unawaited(refreshAdminUsers());
+    }
   }
 
   /// Reliably creates the signed-in user's `public.profiles` row with
@@ -2460,6 +3225,10 @@ class PimpoController extends ChangeNotifier {
         appVersion: appVersion,
         showOnRadar: showOnRadar,
         emailConfirmed: local?.emailConfirmed ?? true,
+        presenceMode: local?.presenceMode ?? _presenceMode,
+        realOnline: local?.realOnline ?? true,
+        realLastSeen: local?.realLastSeen ?? DateTime.now(),
+        email: local?.email ?? (isLoggedIn ? accountEmail : ''),
       );
       final bool replaceLocal = local == null || pendingMatches || local.handle.trim().isEmpty;
       if (replaceLocal) {
@@ -2591,6 +3360,16 @@ class PimpoController extends ChangeNotifier {
       profile.status = status;
     }
     adminActionError = null;
+    final String label = profile?.handle.isNotEmpty == true ? '@${profile!.handle}' : userId;
+    final String summary = status == 'approved'
+        ? 'Approved $label'
+        : (status == 'rejected' ? 'Rejected $label' : 'Set $label to $status');
+    _logEvent(
+      status == 'approved' ? 'user_approved' : (status == 'rejected' ? 'user_rejected' : 'user_status'),
+      'admin',
+      summary,
+    );
+    _resolveApproval(userId);
     _notify();
     return true;
   }
@@ -2625,6 +3404,8 @@ class PimpoController extends ChangeNotifier {
     }
     _upsertCloudFriendRequest(row);
     await _persistFriendRequests();
+    final String targetHandle = profiles[target]?.handle ?? target;
+    _logEvent('friend_request_sent', 'social', 'Sent a friend request to @$targetHandle');
     _notify();
     return true;
   }
@@ -2642,6 +3423,13 @@ class PimpoController extends ChangeNotifier {
     req.status = status;
     if (accept) _ensureDirectThreadForFriend(req.fromUserId);
     await _persistFriendRequests();
+    _resolveFriendRequestActivities(requestId);
+    final String fromHandle = profiles[req.fromUserId]?.handle ?? req.fromUserId;
+    _logEvent(
+      accept ? 'friend_request_accepted' : 'friend_request_rejected',
+      'social',
+      '${accept ? 'Accepted' : 'Rejected'} friend request from @$fromHandle',
+    );
     _notify();
     return true;
   }
@@ -2652,7 +3440,27 @@ class PimpoController extends ChangeNotifier {
 
   Future<void> signOut() async {
     final String oldId = selfId;
+    _logEvent('signout', 'auth', 'Signed out');
+    if (isLoggedIn) await _syncPresenceToCloud(online: false);
     await SupabaseService.signOut();
+    _presenceTimer?.cancel();
+    _presenceTimer = null;
+    _scanTimer?.cancel();
+    _scanTimer = null;
+    backgroundScanEnabled = false;
+    unawaited(prefs.setBool(_kBackgroundScan, false));
+    unawaited(NotificationService.showScanning(false));
+    _presenceMode = 'online';
+    unawaited(prefs.setString(_kPresenceMode, 'online'));
+    _approvalQueue.clear();
+    _reviewLaterIds.clear();
+    _approvalNotifiedIds.clear();
+    _radarPingSeen.clear();
+    activityFeed.clear();
+    unawaited(prefs.remove(_kActivity));
+    activityLogs.clear();
+    activityLogsError = null;
+    unawaited(prefs.remove(_kSignupLogPending));
     accountEmail = '';
     _cachedOwnStatus = 'approved';
     profiles.remove(oldId);
@@ -2731,6 +3539,10 @@ class PimpoController extends ChangeNotifier {
       appVersion: appVersion,
       showOnRadar: showOnRadar,
       emailConfirmed: old?.emailConfirmed ?? true,
+      presenceMode: old?.presenceMode ?? _presenceMode,
+      realOnline: old?.realOnline ?? true,
+      realLastSeen: old?.realLastSeen ?? DateTime.now(),
+      email: old?.email ?? (isLoggedIn ? accountEmail : ''),
     );
     profiles[selfId] = updated;
     await prefs.setString(MeshIdentity.prefsKey, jsonEncode(identity.toJson()));
@@ -2855,6 +3667,7 @@ class PimpoController extends ChangeNotifier {
     post.editedAt = now;
     _persistPulse();
     _notify();
+    _logEvent('post_edit', 'social', 'Edited a pulse${text.isEmpty ? '' : ': ${text.length > 60 ? '${text.substring(0, 60)}…' : text}'}');
     final bool ok = await SupabaseService.updatePostContent(postId, text, now);
     if (!ok) {
       _enqueueOutbox('update_post', <String, dynamic>{
@@ -2873,6 +3686,7 @@ class PimpoController extends ChangeNotifier {
     pulsePosts.removeWhere((PulsePost p) => p.id == postId);
     _persistPulse();
     _notify();
+    _logEvent('post_delete', 'social', 'Deleted a pulse');
     final bool ok = await SupabaseService.deletePost(postId);
     if (!ok) _enqueueOutbox('delete_post', <String, dynamic>{'id': postId});
     return true;
@@ -2973,7 +3787,7 @@ class PimpoController extends ChangeNotifier {
   /// Fetches ALL profiles (paginated, including `status = 'pending'`) for the
   /// admin dashboard and merges them into local state. Errors are surfaced via
   /// [adminError] instead of looking like an empty user list.
-  Future<void> refreshAdminUsers() async {
+  Future<void> refreshAdminUsers({bool manual = false}) async {
     if (!isLoggedIn || !isAdmin || _fetchingAdminProfiles) return;
     _fetchingAdminProfiles = true;
     adminLoading = true;
@@ -2991,6 +3805,7 @@ class PimpoController extends ChangeNotifier {
         if (_mergeProfileRow(row)) changed = true;
       }
       adminError = null;
+      _evaluatePendingApprovals(manual: manual);
       if (changed) _persistAll();
     } finally {
       _fetchingAdminProfiles = false;
@@ -4123,6 +4938,9 @@ class PimpoController extends ChangeNotifier {
     _healthTimer?.cancel();
     _agentTimer?.cancel();
     _updateTimer?.cancel();
+    _presenceTimer?.cancel();
+    _scanTimer?.cancel();
+    unawaited(NotificationService.showScanning(false));
     for (final Timer timer in _sosTimers) {
       timer.cancel();
     }
@@ -4806,6 +5624,11 @@ class PimpoController extends ChangeNotifier {
     pulsePosts.insert(0, post);
     _persistPulse();
     _notify();
+    _logEvent(
+      'post_create',
+      'social',
+      'Published a pulse${text.isEmpty ? '' : ': ${text.length > 60 ? '${text.substring(0, 60)}…' : text}'}',
+    );
     final Map<String, dynamic> postPayload = <String, dynamic>{
       'id': post.id,
       'author_id': selfId,
@@ -5479,6 +6302,14 @@ class PimpoController extends ChangeNotifier {
     thread.messages.add(message);
     _persistCircles();
     _notify();
+    final String logPreview = text.length > 60 ? '${text.substring(0, 60)}…' : text;
+    _logEvent(
+      'message_sent',
+      'messages',
+      thread.kind == CircleKind.direct
+          ? 'Sent a direct message to ${thread.title}'
+          : 'Sent a message in ${thread.title}: $logPreview',
+    );
     final String roomId = thread.kind == CircleKind.direct
         ? _directRoomId(selfId, thread.peerId ?? '')
         : thread.id;
@@ -5648,8 +6479,18 @@ class PimpoController extends ChangeNotifier {
     } else if (kind == 'like') {
       final PulsePost? post = postById(_str(payload['postId']));
       if (post == null) return;
-      post.likes += _bool(payload['liked'], true) ? 1 : -1;
+      final bool liked = _bool(payload['liked'], true);
+      post.likes += liked ? 1 : -1;
       if (post.likes < 0) post.likes = 0;
+      if (liked && post.authorId == selfId && packet.senderId != selfId && packet.senderId != identity.id) {
+        _pushActivity(
+          type: 'reaction',
+          category: 'social',
+          title: 'New like on your pulse',
+          body: '${packet.senderName} liked your pulse.',
+          postId: post.id,
+        );
+      }
     } else if (kind == 'comment') {
       final PulsePost? post = postById(_str(payload['postId']));
       final String text = _str(payload['text']).trim();
@@ -5663,6 +6504,16 @@ class PimpoController extends ChangeNotifier {
           createdAt: DateTime.fromMillisecondsSinceEpoch(packet.timestamp),
         ),
       );
+      if (post.authorId == selfId && packet.senderId != selfId && packet.senderId != identity.id) {
+        final String preview = text.length > 80 ? '${text.substring(0, 80)}…' : text;
+        _pushActivity(
+          type: 'comment',
+          category: 'social',
+          title: '${packet.senderName} commented on your pulse',
+          body: preview,
+          postId: post.id,
+        );
+      }
     } else if (kind == 'boost') {
       final PulsePost? post = postById(_str(payload['postId']));
       if (post == null) return;
@@ -5717,6 +6568,17 @@ class PimpoController extends ChangeNotifier {
     );
     final CircleThread? active = activeThreadForTab(circleTab);
     if (active == null || active.id != thread.id) thread.unread += 1;
+    if (packet.senderId != selfId && packet.senderId != identity.id) {
+      final String preview = text.length > 80 ? '${text.substring(0, 80)}…' : text;
+      _pushActivity(
+        type: 'message',
+        category: 'messages',
+        title: 'New message from ${packet.senderName}',
+        body: preview,
+        profileId: packet.senderId,
+        threadId: thread.id,
+      );
+    }
   }
 
   // ---------------------------------------------------------------------------

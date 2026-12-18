@@ -773,9 +773,6 @@ class _QrScanPageState extends State<_QrScanPage> {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(24),
                 border: Border.all(color: PimpoColors.teal, width: 3),
-                boxShadow: <BoxShadow>[
-                  BoxShadow(color: PimpoColors.teal.withValues(alpha: 0.35), blurRadius: 24),
-                ],
               ),
             ),
           ),

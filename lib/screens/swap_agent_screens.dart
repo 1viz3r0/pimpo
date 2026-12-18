@@ -286,13 +286,6 @@ class _InstantMatchBanner extends StatelessWidget {
         ),
         borderRadius: BorderRadius.circular(22),
         border: Border.all(color: PimpoColors.darkBorder),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: PimpoColors.midnight.withValues(alpha: 0.18),
-            blurRadius: 24,
-            offset: const Offset(0, 12),
-          ),
-        ],
       ),
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {

@@ -197,6 +197,88 @@ class _RadarScreenState extends State<RadarScreen> {
                 ),
                 const SizedBox(height: 14),
                 PimpoCard(
+                  radius: 20,
+                  padding: const EdgeInsets.all(16),
+                  borderColor: c.backgroundScanEnabled ? PimpoColors.lime.withValues(alpha: 0.35) : null,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: PimpoColors.lime.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Icon(Icons.radar_rounded, size: 19, color: PimpoColors.lime),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  c.backgroundScanEnabled ? 'BACKGROUND SCAN ON' : 'BACKGROUND SCAN OFF',
+                                  style: context.pMono(size: 12, weight: FontWeight.w800, letterSpacing: 0.5),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  c.backgroundScanEnabled
+                                      ? 'Radar sweeps every 5 minutes while Pimpo is open.'
+                                      : 'Battery-safe periodic sweep. Off by default.',
+                                  style: context.pStyle(size: 11.5, color: context.pMuted),
+                                ),
+                              ],
+                            ),
+                          ),
+                          PimpoToggle(
+                            value: c.backgroundScanEnabled,
+                            onChanged: (bool value) async {
+                              await c.setBackgroundScanEnabled(value);
+                              if (!mounted) return;
+                              showPimpoToast(context, value ? 'Background Radar scanning on.' : 'Background Radar scanning off.');
+                            },
+                          ),
+                        ],
+                      ),
+                      if (c.backgroundScanEnabled) ...<Widget>[
+                        const SizedBox(height: 10),
+                        Row(
+                          children: <Widget>[
+                            const PimpoScanningPill(),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                c.lastBackgroundScanAt == null
+                                    ? 'Awaiting first sweep…'
+                                    : 'LAST SWEEP ${pimpoAgo(c.lastBackgroundScanAt!)}'.toUpperCase(),
+                                style: context.pMono(size: 9.5, weight: FontWeight.w600, color: PimpoColors.textMuted),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                      const SizedBox(height: 10),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          const Icon(Icons.battery_saver_rounded, size: 14, color: PimpoColors.textMuted),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Battery-safe: no wake-lock and no continuous GPS. Scans only run while Pimpo is open.',
+                              style: context.pStyle(size: 10.8, color: context.pMuted, height: 1.35),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                PimpoCard(
                   radius: 22,
                   padding: const EdgeInsets.all(16),
                   child: Column(
@@ -250,7 +332,7 @@ class _RadarScreenState extends State<RadarScreen> {
                                       size: Size.square(size),
                                       painter: RadarPainter(
                                         dark: context.pDark,
-                                        accent: PimpoColors.mint,
+                                        accent: PimpoColors.lime,
                                         dots: <RadarDot>[
                                           for (final UserProfile p in nearby)
                                             RadarDot(
@@ -258,9 +340,38 @@ class _RadarScreenState extends State<RadarScreen> {
                                                   .clamp(0.0, 1.0)
                                                   .toDouble(),
                                               angle: c.radarAngleFor(p),
-                                              color: PimpoColors.coral,
+                                              color: PimpoColors.lime,
                                             ),
                                         ],
+                                      ),
+                                    ),
+                                    Positioned(
+                                      left: 8,
+                                      top: 6,
+                                      child: IgnorePointer(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: <Widget>[
+                                            Text(
+                                              '${c.radarRadiusKm.round()} KM',
+                                              style: context.pStyle(
+                                                size: 27,
+                                                weight: FontWeight.w800,
+                                                letterSpacing: -1.2,
+                                                height: 1.0,
+                                              ),
+                                            ),
+                                            Text(
+                                              'SCAN RADIUS',
+                                              style: context.pMono(
+                                                size: 8.5,
+                                                weight: FontWeight.w800,
+                                                color: PimpoColors.textMuted,
+                                                letterSpacing: 1.1,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                     for (final UserProfile p in nearby)
@@ -380,6 +491,12 @@ class _RadarScreenState extends State<RadarScreen> {
                         ),
                       ),
                     ],
+                  ),
+                  const SizedBox(height: 10),
+                  PimpoPresencePill(
+                    mode: profile.presenceMode,
+                    realOnline: pimpoProfileRealOnline(profile),
+                    adminView: c.isAdmin,
                   ),
                   if (profile.area.trim().isNotEmpty) ...<Widget>[
                     const SizedBox(height: 10),
@@ -575,12 +692,24 @@ class _RadarUserRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: context.pStyle(size: 13, weight: FontWeight.w800),
                 ),
-                const SizedBox(height: 1),
-                Text(
-                  '@${profile.handle} • ${distanceKm.toStringAsFixed(1)} km away',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.pStyle(size: 11.5, weight: FontWeight.w600, color: context.pMuted),
+                const SizedBox(height: 3),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    PimpoPresencePill(
+                      mode: profile.presenceMode,
+                      realOnline: pimpoProfileRealOnline(profile),
+                      adminView: controller.isAdmin,
+                    ),
+                    Text(
+                      '@${profile.handle} • ${distanceKm.toStringAsFixed(1)} km away',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: context.pMono(size: 10.2, weight: FontWeight.w600, color: context.pMuted),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -618,7 +747,7 @@ class _RadarDotButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final double center = size / 2;
-    final double radius = center - 14;
+    final double radius = center - 8;
     final double distance = haversineKm(
       controller.myLat ?? 0,
       controller.myLng ?? 0,
@@ -644,11 +773,8 @@ class _RadarDotButton extends StatelessWidget {
             height: 14,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
-              color: PimpoColors.coral,
-              border: Border.all(color: Colors.white, width: 2),
-              boxShadow: <BoxShadow>[
-                BoxShadow(color: PimpoColors.coral.withValues(alpha: 0.5), blurRadius: 10, spreadRadius: 1),
-              ],
+              color: PimpoColors.lime,
+              border: Border.all(color: PimpoColors.ink, width: 2),
             ),
           ),
         ),
@@ -676,67 +802,71 @@ class RadarPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final Offset center = Offset(size.width / 2, size.height / 2);
     final double radius = size.shortestSide / 2 - 8;
-    final Paint fill = Paint()
-      ..shader = RadialGradient(
-        colors: <Color>[
-          accent.withValues(alpha: dark ? 0.20 : 0.13),
-          accent.withValues(alpha: dark ? 0.05 : 0.02),
-        ],
-      ).createShader(Rect.fromCircle(center: center, radius: radius));
+
+    // Flat dark field.
+    final Paint fill = Paint()..color = dark ? PimpoColors.field : const Color(0xFFF1F3F7);
     canvas.drawCircle(center, radius, fill);
 
-    final Paint ring = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2
-      ..color = accent.withValues(alpha: dark ? 0.42 : 0.35);
-    for (final double factor in <double>[0.33, 0.66, 1.0]) {
-      canvas.drawCircle(center, radius * factor, ring);
+    // Fine square grid clipped to the radar face.
+    canvas.save();
+    canvas.clipPath(Path()..addOval(Rect.fromCircle(center: center, radius: radius)));
+    final Paint grid = Paint()
+      ..color = PimpoColors.textMuted.withValues(alpha: dark ? 0.16 : 0.14)
+      ..strokeWidth = 1;
+    final double step = radius / 4;
+    for (double offset = -radius; offset <= radius; offset += step) {
+      canvas.drawLine(Offset(center.dx - radius, center.dy + offset), Offset(center.dx + radius, center.dy + offset), grid);
+      canvas.drawLine(Offset(center.dx + offset, center.dy - radius), Offset(center.dx + offset, center.dy + radius), grid);
     }
+    canvas.restore();
+
+    // Concentric lime / gray rings.
+    final Paint grayRing = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = PimpoColors.textMuted.withValues(alpha: dark ? 0.42 : 0.32);
+    final Paint limeRing = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6
+      ..color = accent.withValues(alpha: 0.85);
+    canvas.drawCircle(center, radius * 0.33, grayRing);
+    canvas.drawCircle(center, radius * 0.66, limeRing);
+    canvas.drawCircle(center, radius, grayRing);
+
+    // Flat crosshair axes.
     final Paint axis = Paint()
       ..strokeWidth = 1
-      ..color = accent.withValues(alpha: dark ? 0.16 : 0.14);
+      ..color = PimpoColors.textMuted.withValues(alpha: dark ? 0.30 : 0.24);
     canvas.drawLine(Offset(center.dx - radius, center.dy), Offset(center.dx + radius, center.dy), axis);
     canvas.drawLine(Offset(center.dx, center.dy - radius), Offset(center.dx, center.dy + radius), axis);
 
-    final Paint sweep = Paint()
-      ..shader = SweepGradient(
-        startAngle: 0,
-        endAngle: math.pi * 2,
-        colors: <Color>[
-          accent.withValues(alpha: 0.0),
-          accent.withValues(alpha: 0.0),
-          accent.withValues(alpha: dark ? 0.28 : 0.18),
-        ],
-        stops: const <double>[0.0, 0.78, 1.0],
-        transform: const GradientRotation(-math.pi / 2),
-      ).createShader(Rect.fromCircle(center: center, radius: radius));
-    canvas.drawCircle(center, radius, sweep);
+    // Self marker: solid lime dot with an ink ring.
+    canvas.drawCircle(center, 5.5, Paint()..color = accent);
+    canvas.drawCircle(
+      center,
+      8.5,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..color = dark ? PimpoColors.ink : Colors.white,
+    );
 
-    final Paint blip = Paint()
-      ..color = accent.withValues(alpha: 0.55)
-      ..style = PaintingStyle.fill;
-    canvas.drawCircle(center, 5, blip);
-    final Paint selfRing = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2
-      ..color = accent;
-    canvas.drawCircle(center, 7, selfRing);
-
+    // Solid lime pins, no glow.
     for (final RadarDot dot in dots) {
       final Offset p = center +
           Offset(
             math.cos(dot.angle) * dot.distanceFraction * radius,
             math.sin(dot.angle) * dot.distanceFraction * radius,
           );
-      final Paint glow = Paint()..color = dot.color.withValues(alpha: 0.28);
-      canvas.drawCircle(p, 10, glow);
-      final Paint point = Paint()..color = dot.color;
-      canvas.drawCircle(p, 5, point);
-      final Paint edge = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.6
-        ..color = Colors.white.withValues(alpha: 0.85);
-      canvas.drawCircle(p, 5, edge);
+      canvas.drawCircle(p, 5, Paint()..color = dot.color);
+      canvas.drawCircle(
+        p,
+        5,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6
+          ..color = dark ? PimpoColors.ink : Colors.white,
+      );
     }
   }
 

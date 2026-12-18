@@ -25,7 +25,7 @@ class _AccentOption {
 }
 
 const List<_AccentOption> _kAccentOptions = <_AccentOption>[
-  _AccentOption('#00F0C8', 'Teal', PimpoColors.teal),
+  _AccentOption('#C8FF3E', 'Lime', PimpoColors.lime),
   _AccentOption('#02C39A', 'Mint', PimpoColors.mint),
   _AccentOption('#FF6B4A', 'Coral', PimpoColors.coral),
   _AccentOption('#FF8A5B', 'Warm', PimpoColors.warmCoral),
@@ -41,7 +41,7 @@ Color _accentColorFromHex(String raw) {
     final int? value = int.tryParse('FF$clean', radix: 16);
     if (value != null) return Color(value);
   }
-  return PimpoColors.mint;
+  return PimpoColors.lime;
 }
 
 class ProfileScreen extends StatefulWidget {
@@ -61,7 +61,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   late final TextEditingController _area;
   late final TextEditingController _interests;
   String _avatarBase64 = '';
-  String _accentColor = '#02C39A';
+  String _accentColor = '#C8FF3E';
   bool _saving = false;
   bool _pickingAvatar = false;
   bool _backupBusy = false;
@@ -77,7 +77,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _area = TextEditingController(text: own?.area ?? widget.controller.myArea);
     _interests = TextEditingController(text: (own?.interests ?? const <String>[]).join(', '));
     _avatarBase64 = own?.avatarBase64 ?? '';
-    _accentColor = (own?.accentColor.trim().isNotEmpty == true) ? own!.accentColor.trim() : '#02C39A';
+    _accentColor = (own?.accentColor.trim().isNotEmpty == true) ? own!.accentColor.trim() : '#C8FF3E';
   }
 
   @override
@@ -409,13 +409,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   decoration: BoxDecoration(
                                     shape: BoxShape.circle,
                                     color: context.pCard,
-                                    boxShadow: <BoxShadow>[
-                                      BoxShadow(
-                                        color: accent.withValues(alpha: 0.32),
-                                        blurRadius: 18,
-                                        offset: const Offset(0, 6),
-                                      ),
-                                    ],
                                   ),
                                   child: avatarBytes != null
                                       ? ClipOval(
@@ -527,6 +520,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   ],
                 ),
               ),
+              const SizedBox(height: 12),
+              _PresenceCard(controller: c),
               const SizedBox(height: 12),
               PimpoCard(
                 radius: 20,
@@ -906,15 +901,6 @@ class _AccentSwatch extends StatelessWidget {
                 color: selected ? context.pInk : Colors.transparent,
                 width: 2.5,
               ),
-              boxShadow: selected
-                  ? <BoxShadow>[
-                      BoxShadow(
-                        color: option.color.withValues(alpha: 0.45),
-                        blurRadius: 10,
-                        spreadRadius: 1,
-                      ),
-                    ]
-                  : null,
             ),
             child: selected ? const Icon(Icons.check_rounded, size: 20, color: PimpoColors.ink) : null,
           ),
@@ -988,3 +974,108 @@ class _UpdateNotesCard extends StatelessWidget {
   }
 }
 
+
+
+class _PresenceCard extends StatelessWidget {
+  const _PresenceCard({required this.controller});
+
+  final PimpoController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final String mode = controller.presenceMode;
+    final String note = mode == 'dnd'
+        ? 'Do Not Disturb mutes every local notification. Messages, requests and pings are still recorded in Activity.'
+        : mode == 'offline'
+            ? 'Offline / Inactive hides you from regular users in Discover, Contacts and Radar. Admins can still see your real status.'
+            : 'Online / Active shows a lime presence dot. You can be found by approved neighbours.';
+    return PimpoCard(
+      radius: 20,
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: pimpoPresenceColor(mode).withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  mode == 'dnd'
+                      ? Icons.dark_mode_rounded
+                      : (mode == 'offline' ? Icons.visibility_off_rounded : Icons.bolt_rounded),
+                  size: 18,
+                  color: pimpoPresenceColor(mode),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text('Presence', style: context.pStyle(size: 15, weight: FontWeight.w800)),
+                    Text(
+                      'Choose how you appear and when alerts fire.',
+                      style: context.pStyle(size: 11.5, color: PimpoColors.textMuted),
+                    ),
+                  ],
+                ),
+              ),
+              PimpoPresencePill(mode: mode),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              PimpoChoiceChip(
+                label: 'ONLINE / ACTIVE',
+                selected: mode == 'online',
+                accent: PimpoColors.lime,
+                icon: Icons.bolt_rounded,
+                onTap: () => controller.setPresenceMode('online'),
+              ),
+              PimpoChoiceChip(
+                label: 'DO NOT DISTURB',
+                selected: mode == 'dnd',
+                accent: PimpoColors.coral,
+                icon: Icons.dark_mode_rounded,
+                onTap: () => controller.setPresenceMode('dnd'),
+              ),
+              PimpoChoiceChip(
+                label: 'OFFLINE / INACTIVE',
+                selected: mode == 'offline',
+                accent: PimpoColors.textMuted,
+                icon: Icons.visibility_off_rounded,
+                onTap: () => controller.setPresenceMode('offline'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(note, style: context.pStyle(size: 11, color: PimpoColors.textMuted, height: 1.4)),
+          if (controller.isAdmin) ...<Widget>[
+            const SizedBox(height: 12),
+            Row(
+              children: <Widget>[
+                Text('ADMIN VIEW', style: context.pMono(size: 9.5, weight: FontWeight.w800, color: PimpoColors.textMuted, letterSpacing: 0.7)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: PimpoPresencePill(
+                    mode: mode,
+                    realOnline: controller.myRealOnline,
+                    adminView: true,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

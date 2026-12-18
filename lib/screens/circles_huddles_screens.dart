@@ -1929,13 +1929,6 @@ class _HuddlesScreenState extends State<HuddlesScreen> with SingleTickerProvider
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         gradient: _holding ? PimpoColors.coralGradient : PimpoColors.tealGradient,
-                        boxShadow: <BoxShadow>[
-                          BoxShadow(
-                            color: (_holding ? PimpoColors.coral : PimpoColors.teal).withValues(alpha: 0.36),
-                            blurRadius: _holding ? 26 : 16,
-                            spreadRadius: _holding ? 2 : 0,
-                          ),
-                        ],
                       ),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -2009,13 +2002,6 @@ class _HuddlesScreenState extends State<HuddlesScreen> with SingleTickerProvider
         color: PimpoColors.darkCard,
         borderRadius: BorderRadius.circular(22),
         border: Border.all(color: PimpoColors.darkBorder),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.22),
-            blurRadius: 32,
-            offset: const Offset(0, 16),
-          ),
-        ],
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(

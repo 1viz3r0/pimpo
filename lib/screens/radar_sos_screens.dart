@@ -396,13 +396,6 @@ class _RadarCard extends StatelessWidget {
         ),
         borderRadius: BorderRadius.circular(24),
         border: Border.all(color: PimpoColors.darkBorder),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.32),
-            blurRadius: 30,
-            offset: const Offset(0, 16),
-          ),
-        ],
       ),
       clipBehavior: Clip.antiAlias,
       child: Stack(
@@ -480,13 +473,6 @@ class _RadarCard extends StatelessWidget {
                                     shape: BoxShape.circle,
                                     gradient: PimpoColors.coralGradient,
                                     border: Border.all(color: Colors.white.withValues(alpha: 0.75), width: 1.5),
-                                    boxShadow: <BoxShadow>[
-                                      BoxShadow(
-                                        color: PimpoColors.coral.withValues(alpha: 0.55),
-                                        blurRadius: 18,
-                                        spreadRadius: 1,
-                                      ),
-                                    ],
                                   ),
                                   alignment: Alignment.center,
                                   child: Text(
@@ -625,13 +611,6 @@ class _PeerBlip extends StatelessWidget {
                   color: selected ? Colors.white : color.withValues(alpha: 0.85),
                   width: selected ? 2.2 : 1.2,
                 ),
-                boxShadow: <BoxShadow>[
-                  BoxShadow(
-                    color: color.withValues(alpha: selected ? 0.62 : 0.22 + pulse * 0.2),
-                    blurRadius: selected ? 20 : 10 + pulse * 6,
-                    spreadRadius: selected ? 1.5 : 0,
-                  ),
-                ],
               ),
               alignment: Alignment.center,
               child: Text(
@@ -1532,13 +1511,6 @@ class _ActiveSosBanner extends StatelessWidget {
             decoration: BoxDecoration(
               gradient: PimpoColors.coralGradient,
               borderRadius: BorderRadius.circular(13),
-              boxShadow: <BoxShadow>[
-                BoxShadow(
-                  color: PimpoColors.coral.withValues(alpha: 0.45),
-                  blurRadius: 18,
-                  spreadRadius: 1,
-                ),
-              ],
             ),
             child: const Icon(Icons.warning_rounded, size: 22, color: Colors.white),
           ),
@@ -1910,13 +1882,6 @@ class _HoldToBroadcastButtonState extends State<_HoldToBroadcastButton>
                           color: Colors.white.withValues(alpha: _holding || widget.active ? 0.55 : 0.22),
                           width: 1.5,
                         ),
-                        boxShadow: <BoxShadow>[
-                          BoxShadow(
-                            color: PimpoColors.coral.withValues(alpha: _holding ? 0.62 : 0.34),
-                            blurRadius: _holding ? 34 : 22,
-                            spreadRadius: _holding ? 3 : 0,
-                          ),
-                        ],
                       ),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,

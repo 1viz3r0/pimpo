@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:open_filex/open_filex.dart';
 
-const String appVersion = '0.6.1';
+const String appVersion = '0.7.0';
 
 class UpdateInfo {
   const UpdateInfo({

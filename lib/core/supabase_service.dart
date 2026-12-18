@@ -49,6 +49,16 @@ class ProfilesFetchResult {
   bool get ok => error == null;
 }
 
+/// Result of an admin Activity Log fetch.
+class ActivityLogFetchResult {
+  const ActivityLogFetchResult({this.rows = const <Map<String, dynamic>>[], this.error});
+
+  final List<Map<String, dynamic>> rows;
+  final String? error;
+
+  bool get ok => error == null;
+}
+
 /// Thin, fail-safe wrapper around Supabase REST + Auth + Realtime + Storage.
 /// Every network path catches errors so the app boots and works offline.
 class SupabaseService {
@@ -69,6 +79,7 @@ class SupabaseService {
     'rooms',
     'friend_requests',
     'reports',
+    'activity_logs',
   ];
 
   static final RegExp _emailPattern = RegExp(
@@ -260,7 +271,7 @@ class SupabaseService {
     String publicKey = '',
     String deviceName = '',
     String deviceOs = '',
-    String appVersion = '0.6.1',
+    String appVersion = '0.7.0',
   }) async {
     final String? emailError = validateEmail(email);
     if (emailError != null) return AuthOutcome.failure(emailError);
@@ -488,6 +499,114 @@ class SupabaseService {
   static Future<bool> updateProfileStatus(String id, String status) async {
     if (id.isEmpty) return false;
     return updateProfileFields(id, <String, dynamic>{'status': status});
+  }
+
+  /// Best-effort presence heartbeat. Never touches the profile outbox/error
+  /// state, so a not-yet-applied `presence_mode`/`real_online` SQL migration
+  /// can never break existing profile syncing.
+  static Future<bool> syncPresence({
+    required String id,
+    required String presenceMode,
+    required bool realOnline,
+    DateTime? realLastSeen,
+  }) async {
+    if (!_ready || id.isEmpty) return false;
+    final DateTime now = DateTime.now().toUtc();
+    try {
+      await _client!
+          .from('profiles')
+          .update(<String, dynamic>{
+            'presence_mode': presenceMode,
+            'real_online': realOnline,
+            'real_last_seen': (realLastSeen ?? now.toLocal()).toUtc().toIso8601String(),
+            'last_seen': now.toIso8601String(),
+          })
+          .eq('id', id)
+          .timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      // Missing columns or RLS are tolerated until the SQL migration runs.
+      return false;
+    }
+  }
+
+  /// Appends an admin-visible activity log row. Best-effort: failures (for
+  /// example before the activity_logs SQL is applied) are silently ignored.
+  static Future<void> logActivity({
+    required String eventType,
+    required String category,
+    required String summary,
+    String? userId,
+    String? handle,
+    bool? realOnline,
+    String? presenceMode,
+    String? deviceName,
+    String? id,
+  }) async {
+    if (!_ready) return;
+    final String cleanEvent = eventType.trim();
+    final String cleanCategory = category.trim().toLowerCase();
+    final String cleanSummary = summary.trim();
+    if (cleanEvent.isEmpty || cleanCategory.isEmpty || cleanSummary.isEmpty) return;
+    try {
+      await _client!.from('activity_logs').insert(<String, dynamic>{
+        'id': id != null && id.isNotEmpty ? id : _uuidV4(),
+        'user_id': (userId ?? '').trim(),
+        'handle': (handle ?? '').trim(),
+        'event_type': cleanEvent,
+        'category': cleanCategory,
+        'summary': cleanSummary,
+        'real_online': realOnline,
+        'presence_mode': presenceMode,
+        'device_name': deviceName,
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      }).timeout(const Duration(seconds: 6));
+      _setOnline(true);
+    } catch (_) {
+      // Activity logging must never break user actions.
+    }
+  }
+
+  /// Admin-only Activity Log fetch (RLS restricts SELECT to public.is_admin()).
+  static Future<ActivityLogFetchResult> fetchActivityLogs({int limit = 300}) async {
+    if (!_ready) {
+      return const ActivityLogFetchResult(
+        error: 'Service unavailable. Check your internet and restart.',
+      );
+    }
+    try {
+      final List<dynamic> rows = await _client!
+          .from('activity_logs')
+          .select()
+          .order('created_at', ascending: false)
+          .limit(limit)
+          .timeout(const Duration(seconds: 8));
+      _setOnline(true);
+      return ActivityLogFetchResult(
+        rows: rows
+            .whereType<Map>()
+            .map((Map row) => Map<String, dynamic>.from(row))
+            .toList(growable: false),
+      );
+    } catch (error) {
+      final String raw = error.toString().toLowerCase();
+      final String message;
+      if (raw.contains('row-level security') || raw.contains('permission denied')) {
+        message = 'Activity Log blocked by RLS. Apply the admin-only SELECT policy on public.activity_logs.';
+      } else if (raw.contains('does not exist') || raw.contains('undefined table')) {
+        message = 'public.activity_logs table is missing. Run the v0.7.0 SQL in Supabase.';
+      } else if (raw.contains('network') ||
+          raw.contains('socket') ||
+          raw.contains('failed host lookup') ||
+          raw.contains('timeout') ||
+          raw.contains('timed out')) {
+        message = 'No internet connection. Could not load the Activity Log.';
+      } else {
+        message = 'Could not load the Activity Log from Supabase.';
+      }
+      return ActivityLogFetchResult(error: message);
+    }
   }
 
   static Future<bool> pingHealth() async {

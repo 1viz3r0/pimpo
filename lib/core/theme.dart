@@ -1,82 +1,89 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
-/// Locked pimpo brand palette.
+/// Flat dark acid-lime palette for Pimpo v0.7.0.
 class PimpoColors {
   PimpoColors._();
 
-  static const Color teal = Color(0xFF00F0C8);
-  static const Color mint = Color(0xFF02C39A);
-  static const Color coral = Color(0xFFFF6B4A);
-  static const Color warmCoral = Color(0xFFFF8A5B);
-  static const Color frost = Color(0xFFF7FAFA);
-  static const Color midnight = Color(0xFF0B131A);
-  static const Color darkCard = Color(0xFF121E29);
-  static const Color darkCardAlt = Color(0xFF172633);
-  static const Color ink = Color(0xFF0E1B22);
-  static const Color muted = Color(0xFF65767F);
-  static const Color darkMuted = Color(0xFF8FA4B2);
-  static const Color lightBorder = Color(0xFFE0EAEA);
-  static const Color darkBorder = Color(0xFF203442);
-  static const Color fieldLight = Color(0xFFF0F5F5);
-  static const Color amber = Color(0xFFFFC857);
-  static const Color sky = Color(0xFF5CC8FF);
-  static const Color deepMintInk = Color(0xFF007D66);
+  // Core flat dark tokens.
+  static const Color bg = Color(0xFF0C0E12);
+  static const Color card = Color(0xFF141820);
+  static const Color cardAlt = Color(0xFF1A2029);
+  static const Color border = Color(0xFF242B38);
+  static const Color field = Color(0xFF0F131A);
+  static const Color lime = Color(0xFFC8FF3E);
+  static const Color coral = Color(0xFFFF5A36);
+  static const Color text = Color(0xFFF4F6F9);
+  static const Color textMuted = Color(0xFF8C95A6);
 
+  // Legacy aliases mapped onto the v0.7.0 tokens so every screen stays flat.
+  static const Color teal = lime;
+  static const Color mint = Color(0xFF6EE7A0);
+  static const Color warmCoral = Color(0xFFFF7A5C);
+  static const Color frost = text;
+  static const Color midnight = bg;
+  static const Color darkCard = card;
+  static const Color darkCardAlt = cardAlt;
+  static const Color ink = bg;
+  static const Color muted = textMuted;
+  static const Color darkMuted = textMuted;
+  static const Color lightBorder = border;
+  static const Color darkBorder = border;
+  static const Color fieldLight = field;
+  static const Color amber = Color(0xFFFFC857);
+  static const Color sky = Color(0xFF7CC8FF);
+  static const Color deepMintInk = bg;
+
+  // Solid, flat gradients (no neon glow / glass).
   static const LinearGradient tealGradient = LinearGradient(
-    colors: [teal, mint],
+    colors: <Color>[lime, lime],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
   static const LinearGradient coralGradient = LinearGradient(
-    colors: [coral, warmCoral],
+    colors: <Color>[coral, coral],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
   static const LinearGradient brandGradient = LinearGradient(
-    colors: [teal, coral],
+    colors: <Color>[lime, coral],
     begin: Alignment.centerLeft,
     end: Alignment.centerRight,
   );
   static const LinearGradient brandDiagGradient = LinearGradient(
-    colors: [teal, mint, warmCoral, coral],
+    colors: <Color>[lime, coral],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
 }
 
-ThemeData pimpoLightTheme() => _buildTheme(Brightness.light);
-ThemeData pimpoDarkTheme() => _buildTheme(Brightness.dark);
+ThemeData pimpoLightTheme() => _buildTheme();
+ThemeData pimpoDarkTheme() => _buildTheme();
 
-ThemeData _buildTheme(Brightness brightness) {
-  final bool dark = brightness == Brightness.dark;
-  final Color ink = dark ? const Color(0xFFF1F7F7) : PimpoColors.ink;
-  final Color surface = dark ? PimpoColors.midnight : PimpoColors.frost;
-  final Color card = dark ? PimpoColors.darkCard : Colors.white;
-  final Color line = dark ? PimpoColors.darkBorder : PimpoColors.lightBorder;
+ThemeData _buildTheme() {
+  const Color ink = PimpoColors.text;
+  const Color surface = PimpoColors.bg;
+  const Color card = PimpoColors.card;
+  const Color line = PimpoColors.border;
 
-  final TextTheme textTheme = GoogleFonts.plusJakartaSansTextTheme()
-      .apply(bodyColor: ink, displayColor: ink)
-      .copyWith(
-        bodyMedium: GoogleFonts.plusJakartaSans(
-          fontSize: 14,
-          height: 1.4,
-          color: ink,
-        ),
-        labelLarge: GoogleFonts.plusJakartaSans(
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          color: ink,
-          letterSpacing: 0.1,
-        ),
-      );
+  final TextTheme base = GoogleFonts.spaceGroteskTextTheme().apply(
+    bodyColor: ink,
+    displayColor: ink,
+  );
+  final TextTheme textTheme = base.copyWith(
+    bodyMedium: GoogleFonts.spaceGrotesk(fontSize: 14, height: 1.4, color: ink),
+    bodySmall: GoogleFonts.spaceGrotesk(fontSize: 12, height: 1.35, color: ink),
+    labelLarge: GoogleFonts.spaceGrotesk(
+      fontSize: 13,
+      fontWeight: FontWeight.w700,
+      color: ink,
+      letterSpacing: 0.1,
+    ),
+  );
 
-  final ColorScheme scheme = ColorScheme.fromSeed(
-    seedColor: PimpoColors.mint,
-    brightness: brightness,
-  ).copyWith(
-    primary: PimpoColors.mint,
-    onPrimary: PimpoColors.midnight,
+  const ColorScheme scheme = ColorScheme.dark(
+    primary: PimpoColors.lime,
+    onPrimary: PimpoColors.bg,
     secondary: PimpoColors.coral,
     onSecondary: Colors.white,
     surface: surface,
@@ -89,7 +96,7 @@ ThemeData _buildTheme(Brightness brightness) {
 
   return ThemeData(
     useMaterial3: true,
-    brightness: brightness,
+    brightness: Brightness.dark,
     colorScheme: scheme,
     scaffoldBackgroundColor: surface,
     canvasColor: surface,
@@ -97,22 +104,22 @@ ThemeData _buildTheme(Brightness brightness) {
     dividerColor: line,
     splashColor: Colors.transparent,
     highlightColor: Colors.transparent,
-    hoverColor: PimpoColors.teal.withValues(alpha: 0.06),
+    hoverColor: PimpoColors.lime.withValues(alpha: 0.06),
     visualDensity: VisualDensity.standard,
   );
 }
 
-/// Ambient design tokens resolved from the active (or locally forced) theme.
+/// Flat dark design tokens resolved from the active theme.
 extension PimpoContext on BuildContext {
-  bool get pDark => Theme.of(this).brightness == Brightness.dark;
-  Color get pBg => pDark ? PimpoColors.midnight : PimpoColors.frost;
-  Color get pCard => pDark ? PimpoColors.darkCard : Colors.white;
-  Color get pCardAlt => pDark ? PimpoColors.darkCardAlt : PimpoColors.fieldLight;
-  Color get pInk => pDark ? const Color(0xFFF1F7F7) : PimpoColors.ink;
-  Color get pMuted => pDark ? PimpoColors.darkMuted : PimpoColors.muted;
-  Color get pLine => pDark ? PimpoColors.darkBorder : PimpoColors.lightBorder;
-  Color get pField => pDark ? const Color(0xFF0F1A23) : PimpoColors.fieldLight;
-  Color get pAccent => pDark ? PimpoColors.teal : PimpoColors.deepMintInk;
+  bool get pDark => true;
+  Color get pBg => PimpoColors.bg;
+  Color get pCard => PimpoColors.card;
+  Color get pCardAlt => PimpoColors.cardAlt;
+  Color get pInk => PimpoColors.text;
+  Color get pMuted => PimpoColors.textMuted;
+  Color get pLine => PimpoColors.border;
+  Color get pField => PimpoColors.field;
+  Color get pAccent => PimpoColors.lime;
 
   TextStyle pStyle({
     double size = 14,
@@ -122,8 +129,25 @@ extension PimpoContext on BuildContext {
     double? letterSpacing,
   }) {
     final TextStyle base =
-        Theme.of(this).textTheme.bodyMedium ?? const TextStyle(fontFamily: 'sans-serif');
+        Theme.of(this).textTheme.bodyMedium ?? const TextStyle(fontFamily: 'SpaceGrotesk');
     return base.copyWith(
+      fontSize: size,
+      fontWeight: weight,
+      color: color ?? pInk,
+      height: height,
+      letterSpacing: letterSpacing,
+    );
+  }
+
+  /// JetBrains Mono for @handles, timestamps, device tags, badges.
+  TextStyle pMono({
+    double size = 11.5,
+    FontWeight weight = FontWeight.w600,
+    Color? color,
+    double? height,
+    double? letterSpacing,
+  }) {
+    return GoogleFonts.jetBrainsMono(
       fontSize: size,
       fontWeight: weight,
       color: color ?? pInk,
@@ -153,4 +177,39 @@ String pimpoDuration(int seconds) {
   final int m = seconds ~/ 60;
   final int s = seconds % 60;
   return '$m:${s.toString().padLeft(2, '0')}';
+}
+
+// ---------------------------------------------------------------------------
+// Presence display helpers (v0.7.0)
+// ---------------------------------------------------------------------------
+
+/// Compact presence tag: ONLINE, DND or OFFLINE.
+String pimpoPresenceTag(String? raw) {
+  final String value = (raw ?? '').trim().toLowerCase();
+  if (value == 'dnd' || value == 'do_not_disturb' || value == 'do not disturb') return 'DND';
+  if (value == 'offline' || value == 'inactive') return 'OFFLINE';
+  return 'ONLINE';
+}
+
+/// Long human label used in the profile presence selector.
+String pimpoPresenceLongLabel(String? raw) {
+  switch (pimpoPresenceTag(raw)) {
+    case 'DND':
+      return 'DO NOT DISTURB';
+    case 'OFFLINE':
+      return 'OFFLINE / INACTIVE';
+    default:
+      return 'ONLINE / ACTIVE';
+  }
+}
+
+Color pimpoPresenceColor(String? raw) {
+  switch (pimpoPresenceTag(raw)) {
+    case 'DND':
+      return PimpoColors.coral;
+    case 'OFFLINE':
+      return PimpoColors.textMuted;
+    default:
+      return PimpoColors.lime;
+  }
 }
