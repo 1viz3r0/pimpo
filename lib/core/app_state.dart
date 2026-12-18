@@ -2527,7 +2527,12 @@ class PimpoController extends ChangeNotifier {
         await prefs.remove(_kPendingSignup);
         profileSyncError = null;
         final Map<String, dynamic>? row = await SupabaseService.fetchProfile(selfId);
-        if (row != null) _mergeProfileRow(row);
+        if (row != null) {
+          _mergeProfileRow(row);
+        } else {
+          profileSyncError =
+              'Profile exists but could not be loaded. Check your connection or apply the own-row SELECT RLS policy on public.profiles.';
+        }
       } else {
         profileSyncError = result.error ?? 'Profile sync failed.';
         _enqueueOutbox('profile_upsert', syncFields);

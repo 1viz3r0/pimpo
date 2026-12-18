@@ -440,6 +440,7 @@ class SupabaseService {
             .from('profiles')
             .select()
             .order('last_seen', ascending: false)
+            .order('id', ascending: true)
             .range(from, from + pageSize - 1)
             .timeout(const Duration(seconds: 8));
         out.addAll(
