@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import '../core/app_state.dart';
 import '../core/supabase_service.dart';
 import '../core/theme.dart';
+import '../core/user_profile_sheet.dart';
 import '../core/widgets.dart';
 import 'admin_screen.dart';
 import 'auth_screens.dart' show pimpoFieldDecoration;
@@ -17,9 +18,20 @@ import 'auth_screens.dart' show pimpoFieldDecoration;
 const int _kMaxPhotoBase64Bytes = 75 * 1024;
 
 Uint8List? _decodePhotoBytes(String? raw) {
-  if (raw == null || raw.isEmpty) return null;
+  if (raw == null) return null;
+  String value = raw.trim();
+  if (value.isEmpty) return null;
+  if (value.toLowerCase().startsWith('data:')) {
+    final int comma = value.indexOf(',');
+    if (comma > 0) value = value.substring(comma + 1);
+  }
+  value = value.replaceAll(RegExp(r'\s+'), '').replaceAll('-', '+').replaceAll('_', '/');
+  if (value.isEmpty) return null;
+  while (value.length % 4 != 0) {
+    value += '=';
+  }
   try {
-    final Uint8List bytes = base64Decode(raw);
+    final Uint8List bytes = base64Decode(value);
     return bytes.isEmpty ? null : bytes;
   } catch (_) {
     return null;
@@ -223,146 +235,13 @@ class _StoriesStrip extends StatelessWidget {
   }
 
   void _openStory(BuildContext context, PulseStory story) {
-    controller.viewStory(story.id);
-    final List<Color> palette = _storyPalettes[story.accent % _storyPalettes.length];
-    final String timeLabel = story.expiresAt == null
-        ? story.timeLabel
-        : pimpoTimeAgo(story.expiresAt!.subtract(const Duration(hours: 24)));
-    final Uint8List? storyBytes = _decodePhotoBytes(story.photoBase64);
-    final String? storyImageUrl = story.imageUrl;
     showDialog<void>(
       context: context,
-      builder: (BuildContext dialogContext) {
-        return Dialog(
-          backgroundColor: Colors.transparent,
-          insetPadding: const EdgeInsets.all(20),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 460),
-            child: PimpoCard(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Container(
-                        padding: const EdgeInsets.all(2.5),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          gradient: LinearGradient(colors: palette),
-                        ),
-                        child: AvatarCircle(name: story.name, size: 44),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(story.name, style: context.pStyle(size: 14, weight: FontWeight.w800)),
-                            Text(
-                              '${story.tag} • $timeLabel${story.views > 0 ? ' • ${story.views} view${story.views == 1 ? '' : 's'}' : ''}',
-                              style: context.pStyle(size: 11.5, color: context.pMuted),
-                            ),
-                          ],
-                        ),
-                      ),
-                      PimpoIconButton(
-                        icon: Icons.close_rounded,
-                        size: 34,
-                        onTap: () => Navigator.of(dialogContext).pop(),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(18),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: <Color>[
-                          palette.first.withValues(alpha: context.pDark ? 0.26 : 0.18),
-                          palette.last.withValues(alpha: context.pDark ? 0.10 : 0.06),
-                        ],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                      ),
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: palette.first.withValues(alpha: 0.32)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        if ((storyImageUrl != null && storyImageUrl.trim().isNotEmpty) || storyBytes != null) ...<Widget>[
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(14),
-                            child: (storyImageUrl != null && storyImageUrl.trim().isNotEmpty)
-                                ? Image.network(
-                                    storyImageUrl,
-                                    width: double.infinity,
-                                    height: 190,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, __, ___) => storyBytes != null
-                                        ? Image.memory(
-                                            storyBytes,
-                                            width: double.infinity,
-                                            height: 190,
-                                            fit: BoxFit.cover,
-                                            errorBuilder: (_, __, ___) => _photoBroken(context),
-                                          )
-                                        : _photoBroken(context),
-                                  )
-                                : Image.memory(
-                                    storyBytes!,
-                                    width: double.infinity,
-                                    height: 190,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, __, ___) => _photoBroken(context),
-                                  ),
-                          ),
-                          const SizedBox(height: 14),
-                        ],
-                        if (story.title != story.text || story.text.isEmpty)
-                          Text(story.title, style: context.pStyle(size: 19, weight: FontWeight.w800)),
-                        if (story.title != story.text || story.text.isEmpty) const SizedBox(height: 8),
-                        if (story.text.isNotEmpty)
-                          Text(story.text, style: context.pStyle(size: 13.5, height: 1.55)),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: GradientButton(
-                          label: 'Share Story',
-                          icon: Icons.bolt_rounded,
-                          expand: true,
-                          height: 44,
-                          onPressed: () {
-                            Navigator.of(dialogContext).pop();
-                            showPimpoToast(context, 'Story boosted — relayed to neighbours in range.');
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      GradientButton(
-                        label: 'Close',
-                        height: 44,
-                        gradient: LinearGradient(
-                          colors: <Color>[context.pField, context.pField],
-                        ),
-                        foreground: context.pInk,
-                        onPressed: () => Navigator.of(dialogContext).pop(),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
+      barrierColor: Colors.black.withValues(alpha: 0.72),
+      builder: (BuildContext dialogContext) => _StoryViewerDialog(
+        controller: controller,
+        initialStory: story,
+      ),
     );
   }
 
@@ -464,6 +343,337 @@ class _StoriesStrip extends StatelessWidget {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+class _StoryViewerDialog extends StatefulWidget {
+  const _StoryViewerDialog({required this.controller, required this.initialStory});
+
+  final PimpoController controller;
+  final PulseStory initialStory;
+
+  @override
+  State<_StoryViewerDialog> createState() => _StoryViewerDialogState();
+}
+
+class _StoryViewerDialogState extends State<_StoryViewerDialog> {
+  late List<PulseStory> _stories;
+  late int _index;
+  final Set<String> _viewed = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _stories = List<PulseStory>.of(widget.controller.stories);
+    _index = _stories.indexWhere((PulseStory s) => s.id == widget.initialStory.id);
+    if (_index < 0) {
+      _stories = <PulseStory>[widget.initialStory];
+      _index = 0;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) => _markViewed());
+  }
+
+  void _markViewed() {
+    if (!mounted || _stories.isEmpty) return;
+    final PulseStory story = _stories[_index];
+    if (_viewed.contains(story.id)) return;
+    _viewed.add(story.id);
+    widget.controller.viewStory(story.id);
+  }
+
+  void _go(int delta) {
+    if (_stories.isEmpty) return;
+    final int next = (_index + delta).clamp(0, _stories.length - 1);
+    if (next == _index) return;
+    setState(() => _index = next);
+    _markViewed();
+  }
+
+  String _timestamp(PulseStory story) {
+    final DateTime? expires = story.expiresAt;
+    if (expires != null) {
+      final DateTime created = expires.subtract(const Duration(hours: 24));
+      final DateTime now = DateTime.now();
+      return pimpoAgo(created.isAfter(now) ? now : created, now);
+    }
+    final String fallback = story.timeLabel.trim();
+    return fallback.isEmpty ? 'just now' : fallback;
+  }
+
+  UserProfile _storyProfile(PulseStory story) {
+    final PimpoController c = widget.controller;
+    final String id = story.authorId.trim();
+    if (id.isNotEmpty) {
+      final UserProfile? direct = c.profiles[id];
+      if (direct != null) return direct;
+      if (id == c.selfId) {
+        final UserProfile? own = c.myProfile;
+        if (own != null) return own;
+      }
+    }
+    String handle = story.authorHandle.trim();
+    while (handle.startsWith('@')) {
+      handle = handle.substring(1);
+    }
+    final String lower = handle.toLowerCase();
+    if (lower.isNotEmpty) {
+      for (final UserProfile p in c.profiles.values) {
+        if (p.handle.toLowerCase() == lower) return p;
+      }
+    }
+    final bool own = id.isNotEmpty && id == c.selfId;
+    return UserProfile(
+      id: id.isNotEmpty ? id : (own ? c.selfId : ''),
+      handle: handle,
+      displayName: story.name.trim().isEmpty ? 'Neighbour' : story.name.trim(),
+      bio: own ? (c.myProfile?.bio ?? '') : '',
+      area: own ? c.myArea : '',
+      avatarBase64: own ? (c.myProfile?.avatarBase64 ?? '') : '',
+      presenceMode: own ? c.presenceMode : 'online',
+      realOnline: own ? c.myRealOnline : false,
+    );
+  }
+
+  Widget _storyPhotoBroken(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      height: 150,
+      decoration: BoxDecoration(
+        color: context.pField,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: context.pLine),
+      ),
+      alignment: Alignment.center,
+      child: Icon(Icons.broken_image_rounded, size: 24, color: context.pMuted),
+    );
+  }
+
+  Widget _media(BuildContext context, PulseStory story) {
+    final String url = (story.imageUrl ?? '').trim();
+    final Uint8List? bytes = _decodePhotoBytes(story.photoBase64);
+    if (url.isEmpty && bytes == null) return const SizedBox.shrink();
+    final Widget fallback = bytes != null
+        ? Image.memory(
+            bytes,
+            width: double.infinity,
+            height: 240,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => _storyPhotoBroken(context),
+          )
+        : _storyPhotoBroken(context);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: url.isNotEmpty
+          ? Image.network(
+              url,
+              width: double.infinity,
+              height: 240,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => fallback,
+            )
+          : fallback,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_stories.isEmpty) return const SizedBox.shrink();
+    final PulseStory story = _stories[_index];
+    final List<Color> palette = _storyPalettes[story.accent.abs() % _storyPalettes.length];
+    final UserProfile profile = _storyProfile(story);
+    final String caption = story.text.trim();
+    final String title = story.title.trim();
+    final String mood = story.mood.trim();
+    final String tag = story.tag.trim();
+    final String timestamp = _timestamp(story);
+    final Widget media = _media(context, story);
+    final bool hasMedia = media is! SizedBox;
+    final String cleanHandle = story.authorHandle.trim().replaceFirst(RegExp(r'^@+'), '');
+    final String displayHandle = cleanHandle.isNotEmpty
+        ? '@$cleanHandle'
+        : (profile.handle.isNotEmpty ? '@${profile.handle}' : (tag.isEmpty ? 'Story' : tag));
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(14),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 460,
+          maxHeight: MediaQuery.sizeOf(context).height * 0.86,
+        ),
+        child: PimpoCard(
+          radius: 24,
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      'STORY ${_index + 1}/${_stories.length}',
+                      style: context.pMono(
+                        size: 10,
+                        weight: FontWeight.w800,
+                        letterSpacing: 0.8,
+                        color: context.pMuted,
+                      ),
+                    ),
+                  ),
+                  PimpoIconButton(
+                    icon: Icons.close_rounded,
+                    tooltip: 'Close story',
+                    size: 32,
+                    onTap: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => showUserProfileSheet(context, widget.controller, profile),
+                    child: Container(
+                      padding: const EdgeInsets.all(2.5),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: LinearGradient(colors: palette),
+                      ),
+                      child: AvatarCircle(
+                        name: story.name,
+                        size: 42,
+                        imageBase64: profile.avatarBase64,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => showUserProfileSheet(context, widget.controller, profile),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            story.name.trim().isEmpty ? 'Neighbour' : story.name.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.pStyle(size: 14, weight: FontWeight.w800),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '$displayHandle • $timestamp',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.pStyle(size: 11, weight: FontWeight.w600, color: context.pMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: context.pField,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: palette.first.withValues(alpha: 0.42)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        if (hasMedia) ...<Widget>[
+                          media,
+                          const SizedBox(height: 12),
+                        ],
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: <Widget>[
+                            if (mood.isNotEmpty)
+                              PimpoBadge(
+                                label: mood.toUpperCase(),
+                                color: PimpoColors.lime,
+                                icon: Icons.mood_rounded,
+                                fontSize: 9.5,
+                              )
+                            else if (tag.isNotEmpty)
+                              PimpoBadge(label: tag.toUpperCase(), color: palette.first, fontSize: 9.5),
+                            if (story.views > 0)
+                              PimpoBadge(
+                                label: '${story.views} VIEW${story.views == 1 ? '' : 'S'}',
+                                color: PimpoColors.sky,
+                                icon: Icons.visibility_rounded,
+                                fontSize: 9.5,
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        if (title.isNotEmpty &&
+                            title != caption &&
+                            title != 'Story' &&
+                            title != 'Photo story') ...<Widget>[
+                          Text(title, style: context.pStyle(size: 17, weight: FontWeight.w800)),
+                          const SizedBox(height: 5),
+                        ],
+                        if (caption.isNotEmpty)
+                          Text(caption, style: context.pStyle(size: 13.5, height: 1.55))
+                        else if (title.isEmpty || title == 'Story' || title == 'Photo story')
+                          Text(
+                            'Shared a story',
+                            style: context.pStyle(size: 13, color: context.pMuted, height: 1.5),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: <Widget>[
+                  PimpoIconButton(
+                    icon: Icons.chevron_left_rounded,
+                    tooltip: 'Previous story',
+                    size: 38,
+                    onTap: _index > 0 ? () => _go(-1) : null,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Center(
+                      child: Text(
+                        '${_index + 1} / ${_stories.length}',
+                        style: context.pMono(size: 10.5, weight: FontWeight.w700, color: context.pMuted),
+                      ),
+                    ),
+                  ),
+                  PimpoIconButton(
+                    icon: Icons.bolt_rounded,
+                    tooltip: 'Boost story',
+                    size: 38,
+                    color: PimpoColors.lime,
+                    onTap: () => showPimpoToast(context, 'Story boosted — relayed to neighbours in range.'),
+                  ),
+                  const SizedBox(width: 8),
+                  PimpoIconButton(
+                    icon: Icons.chevron_right_rounded,
+                    tooltip: 'Next story',
+                    size: 38,
+                    onTap: _index < _stories.length - 1 ? () => _go(1) : null,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1867,6 +2077,43 @@ class _PulsePostCardState extends State<_PulsePostCard> {
 
   bool get _canDelete => _isOwn || widget.controller.isAdmin;
 
+  void _openAuthorProfile() {
+    final PimpoController c = widget.controller;
+    final PulsePost post = widget.post;
+    String handle = post.authorHandle.trim();
+    while (handle.startsWith('@')) {
+      handle = handle.substring(1);
+    }
+    UserProfile? profile;
+    final String id = post.authorId.trim();
+    if (id.isNotEmpty) {
+      profile = c.profiles[id];
+      if (profile == null && id == c.selfId) profile = c.myProfile;
+    }
+    if (profile == null && handle.isNotEmpty) {
+      for (final UserProfile p in c.profiles.values) {
+        if (p.handle.toLowerCase() == handle.toLowerCase()) {
+          profile = p;
+          break;
+        }
+      }
+    }
+    if (profile == null) {
+      final bool own = id.isNotEmpty && id == c.selfId;
+      profile = UserProfile(
+        id: id,
+        handle: handle,
+        displayName: post.authorName.trim().isEmpty ? 'Neighbour' : post.authorName.trim(),
+        bio: own ? (c.myProfile?.bio ?? '') : '',
+        area: own ? c.myArea : '',
+        avatarBase64: own ? (c.myProfile?.avatarBase64 ?? '') : '',
+        presenceMode: own ? c.presenceMode : 'online',
+        realOnline: own ? c.myRealOnline : false,
+      );
+    }
+    showUserProfileSheet(context, c, profile);
+  }
+
   Future<void> _showActions(BuildContext context) async {
     final PimpoController c = widget.controller;
     final PulsePost post = widget.post;
@@ -2110,7 +2357,11 @@ class _PulsePostCardState extends State<_PulsePostCard> {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              AvatarCircle(name: post.authorName, size: 42),
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _openAuthorProfile,
+                child: AvatarCircle(name: post.authorName, size: 42),
+              ),
               const SizedBox(width: 11),
               Expanded(
                 child: Column(
@@ -2121,7 +2372,11 @@ class _PulsePostCardState extends State<_PulsePostCard> {
                       runSpacing: 4,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: <Widget>[
-                        Text(post.authorName, style: context.pStyle(size: 14, weight: FontWeight.w800)),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _openAuthorProfile,
+                          child: Text(post.authorName, style: context.pStyle(size: 14, weight: FontWeight.w800)),
+                        ),
                         if (post.humanPosted)
                           PimpoBadge(
                             label: 'HUMAN-POSTED',

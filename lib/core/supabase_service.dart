@@ -271,7 +271,7 @@ class SupabaseService {
     String publicKey = '',
     String deviceName = '',
     String deviceOs = '',
-    String appVersion = '0.7.0',
+    String appVersion = '0.7.1',
   }) async {
     final String? emailError = validateEmail(email);
     if (emailError != null) return AuthOutcome.failure(emailError);
@@ -399,6 +399,27 @@ class SupabaseService {
           .from('profiles')
           .select()
           .eq('id', id)
+          .limit(1)
+          .timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      for (final dynamic row in rows) {
+        if (row is Map) return Map<String, dynamic>.from(row);
+      }
+      return null;
+    } catch (_) {
+      _setOnline(false);
+      return null;
+    }
+  }
+
+  static Future<Map<String, dynamic>?> fetchProfileByHandle(String handle) async {
+    final String clean = handle.trim().toLowerCase().replaceFirst(RegExp(r'^@+'), '');
+    if (!_ready || clean.isEmpty) return null;
+    try {
+      final List<dynamic> rows = await _client!
+          .from('profiles')
+          .select()
+          .eq('handle', clean)
           .limit(1)
           .timeout(const Duration(seconds: 6));
       _setOnline(true);
@@ -1059,6 +1080,27 @@ class SupabaseService {
     } catch (_) {
       _setOnline(false);
       return false;
+    }
+  }
+
+  static Future<Map<String, dynamic>?> fetchRoom(String id) async {
+    final String roomId = id.trim();
+    if (!_ready || roomId.isEmpty) return null;
+    try {
+      final List<dynamic> rows = await _client!
+          .from('rooms')
+          .select()
+          .eq('id', roomId)
+          .limit(1)
+          .timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      for (final dynamic row in rows) {
+        if (row is Map) return Map<String, dynamic>.from(row);
+      }
+      return null;
+    } catch (_) {
+      _setOnline(false);
+      return null;
     }
   }
 

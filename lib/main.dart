@@ -208,7 +208,7 @@ class _PimpoShellState extends State<PimpoShell> {
                       _TopBar(controller: c),
                       if (c.availableUpdate != null) _UpdateBanner(controller: c),
                       if (c.backupWarningActive) _BackupBanner(controller: c),
-                      if (c.profileSyncError != null)
+                      if (c.showProfileSyncBanner)
                         PimpoNoticeBanner(
                           title: 'Profile not synced',
                           message: c.profileSyncError!,
@@ -243,6 +243,61 @@ class _TopBar extends StatelessWidget {
 
   final PimpoController controller;
 
+  List<Widget> _pills() {
+    return <Widget>[
+      _StatusPill(controller: controller),
+      const SizedBox(width: 6),
+      GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => controller.selectTab(4),
+        child: PimpoPresencePill(
+          mode: controller.presenceMode,
+          realOnline: controller.myRealOnline,
+          adminView: controller.isAdmin,
+        ),
+      ),
+      if (controller.backgroundScanEnabled) ...<Widget>[
+        const SizedBox(width: 6),
+        const PimpoScanningPill(),
+      ],
+    ];
+  }
+
+  Widget _actions(BuildContext context, {required bool showName}) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (controller.isAdmin) ...<Widget>[
+          PimpoIconButton(
+            icon: Icons.admin_panel_settings_rounded,
+            tooltip: 'Admin dashboard',
+            size: 36,
+            background: context.pCard,
+            borderColor: context.pLine,
+            color: PimpoColors.amber,
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => AdminScreen(controller: controller),
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+        ],
+        PimpoIconButton(
+          icon: controller.isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+          tooltip: controller.isDarkMode ? 'Switch to light mode' : 'Switch to dark mode',
+          size: 36,
+          background: context.pCard,
+          borderColor: context.pLine,
+          color: context.pInk,
+          onTap: controller.toggleTheme,
+        ),
+        const SizedBox(width: 6),
+        _ProfileChip(controller: controller, showName: showName),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -250,67 +305,59 @@ class _TopBar extends StatelessWidget {
         color: context.pBg,
         border: Border(bottom: BorderSide(color: context.pLine)),
       ),
-      padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
       child: LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
-          final bool showName = constraints.maxWidth >= 520;
-          final bool showWordmark = constraints.maxWidth >= 300;
+          final double width = constraints.maxWidth;
+          final bool narrow = width < 560;
+          if (narrow) {
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: PimpoLogo(iconSize: 30, showWordmark: width >= 280),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    _actions(context, showName: false),
+                  ],
+                ),
+                const SizedBox(height: 7),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: _pills(),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          }
           return Row(
             children: <Widget>[
-              PimpoLogo(iconSize: 32, showWordmark: showWordmark),
+              const PimpoLogo(iconSize: 32, showWordmark: true),
               const SizedBox(width: 12),
               Expanded(
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
-                    children: <Widget>[
-                      _StatusPill(controller: controller),
-                      const SizedBox(width: 6),
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => controller.selectTab(4),
-                        child: PimpoPresencePill(
-                          mode: controller.presenceMode,
-                          realOnline: controller.myRealOnline,
-                          adminView: controller.isAdmin,
-                        ),
-                      ),
-                      if (controller.backgroundScanEnabled) ...<Widget>[
-                        const SizedBox(width: 6),
-                        const PimpoScanningPill(),
-                      ],
-                    ],
+                    mainAxisSize: MainAxisSize.min,
+                    children: _pills(),
                   ),
                 ),
               ),
               const SizedBox(width: 8),
-              if (controller.isAdmin) ...<Widget>[
-                PimpoIconButton(
-                  icon: Icons.admin_panel_settings_rounded,
-                  tooltip: 'Admin dashboard',
-                  size: 38,
-                  background: context.pCard,
-                  borderColor: context.pLine,
-                  color: PimpoColors.amber,
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => AdminScreen(controller: controller),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-              ],
-              PimpoIconButton(
-                icon: controller.isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-                tooltip: controller.isDarkMode ? 'Switch to light mode' : 'Switch to dark mode',
-                size: 38,
-                background: context.pCard,
-                borderColor: context.pLine,
-                color: context.pInk,
-                onTap: controller.toggleTheme,
-              ),
-              const SizedBox(width: 8),
-              _ProfileChip(controller: controller, showName: showName),
+              _actions(context, showName: width >= 680),
             ],
           );
         },

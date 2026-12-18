@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/theme.dart';
+import '../core/user_profile_sheet.dart';
 import '../core/widgets.dart';
 
 class RadarScreen extends StatefulWidget {
@@ -379,7 +380,7 @@ class _RadarScreenState extends State<RadarScreen> {
                                         controller: c,
                                         profile: p,
                                         size: size,
-                                        onTap: () => _showUserCard(p),
+                                        onTap: () => showUserProfileSheet(context, widget.controller, p),
                                       ),
                                   ],
                                 ),
@@ -400,7 +401,7 @@ class _RadarScreenState extends State<RadarScreen> {
                               profile: p,
                               distanceKm: haversineKm(c.myLat!, c.myLng!, p.lat!, p.lng!),
                               controller: c,
-                              onTap: () => _showUserCard(p),
+                              onTap: () => showUserProfileSheet(context, widget.controller, p),
                             ),
                             const SizedBox(height: 8),
                           ],
@@ -416,202 +417,6 @@ class _RadarScreenState extends State<RadarScreen> {
     );
   }
 
-  Future<void> _showUserCard(UserProfile profile) async {
-    final PimpoController c = widget.controller;
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (BuildContext sheetContext) {
-        return ListenableBuilder(
-          listenable: c,
-          builder: (BuildContext context, Widget? _) {
-            final double? distance = (c.myLat != null && c.myLng != null && profile.lat != null && profile.lng != null)
-                ? haversineKm(c.myLat!, c.myLng!, profile.lat!, profile.lng!)
-                : null;
-            final bool friend = c.isFriend(profile.id);
-            final bool outgoing = c.hasPendingOutgoingTo(profile.id);
-            final bool incoming = c.hasPendingIncomingFrom(profile.id);
-            return Container(
-              padding: EdgeInsets.fromLTRB(18, 14, 18, 22 + MediaQuery.of(context).padding.bottom),
-              decoration: BoxDecoration(
-                color: context.pCard,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-                border: Border.all(color: context.pLine),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Center(
-                    child: Container(
-                      width: 42,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: context.pLine,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: <Widget>[
-                      AvatarCircle(name: profile.displayName, size: 52, imageBase64: profile.avatarBase64),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(profile.displayName, style: context.pStyle(size: 17, weight: FontWeight.w800)),
-                            const SizedBox(height: 2),
-                            Text(
-                              '@${profile.handle}',
-                              style: context.pStyle(size: 12.5, weight: FontWeight.w700, color: context.pAccent),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: PimpoColors.teal.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: PimpoColors.teal.withValues(alpha: 0.35)),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            const Icon(Icons.near_me_rounded, size: 14, color: PimpoColors.mint),
-                            const SizedBox(width: 4),
-                            Text(
-                              distance == null ? 'Nearby' : '${distance.toStringAsFixed(1)} km',
-                              style: context.pStyle(size: 12, weight: FontWeight.w800, color: context.pAccent),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  PimpoPresencePill(
-                    mode: profile.presenceMode,
-                    realOnline: pimpoProfileRealOnline(profile),
-                    adminView: c.isAdmin,
-                  ),
-                  if (profile.area.trim().isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 10),
-                    Row(
-                      children: <Widget>[
-                        Icon(Icons.place_rounded, size: 14, color: context.pMuted),
-                        const SizedBox(width: 4),
-                        Text(profile.area, style: context.pStyle(size: 11.5, color: context.pMuted)),
-                      ],
-                    ),
-                  ],
-                  if (profile.bio.trim().isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 10),
-                    Text(profile.bio, style: context.pStyle(size: 12.5, color: context.pMuted, height: 1.45)),
-                  ],
-                  const SizedBox(height: 16),
-                  if (friend)
-                    GradientButton(
-                      label: 'Message',
-                      icon: Icons.chat_bubble_rounded,
-                      height: 44,
-                      expand: true,
-                      onPressed: () {
-                        Navigator.of(sheetContext).pop();
-                        c.openDirectWithProfile(profile);
-                        c.selectTab(1);
-                      },
-                    )
-                  else if (incoming)
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: GradientButton(
-                            label: 'Accept',
-                            icon: Icons.check_rounded,
-                            height: 44,
-                            expand: true,
-                            onPressed: () async {
-                              for (final FriendRequest r in c.incomingRequests) {
-                                if (r.fromUserId == profile.id) {
-                                  await c.respondToFriendRequest(r.id, true);
-                                  break;
-                                }
-                              }
-                              if (sheetContext.mounted) Navigator.of(sheetContext).pop();
-                              if (mounted) showPimpoToast(context, 'You are now friends with ${profile.displayName}.');
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: GradientButton(
-                            label: 'Reject',
-                            icon: Icons.close_rounded,
-                            height: 44,
-                            expand: true,
-                            gradient: PimpoColors.coralGradient,
-                            foreground: Colors.white,
-                            onPressed: () async {
-                              for (final FriendRequest r in c.incomingRequests) {
-                                if (r.fromUserId == profile.id) {
-                                  await c.respondToFriendRequest(r.id, false);
-                                  break;
-                                }
-                              }
-                              if (sheetContext.mounted) Navigator.of(sheetContext).pop();
-                              if (mounted) showPimpoToast(context, 'Request rejected.');
-                            },
-                          ),
-                        ),
-                      ],
-                    )
-                  else if (outgoing)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                      decoration: BoxDecoration(
-                        color: PimpoColors.amber.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(15),
-                        border: Border.all(color: PimpoColors.amber.withValues(alpha: 0.4)),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          const Icon(Icons.hourglass_top_rounded, size: 17, color: PimpoColors.amber),
-                          const SizedBox(width: 8),
-                          Text('Friend request sent • waiting for reply', style: context.pStyle(size: 12, weight: FontWeight.w700)),
-                        ],
-                      ),
-                    )
-                  else
-                    GradientButton(
-                      label: 'Send Friend Request',
-                      icon: Icons.person_add_alt_1_rounded,
-                      height: 44,
-                      expand: true,
-                      onPressed: () async {
-                        final bool sent = await c.sendFriendRequest(profile.id);
-                        if (sheetContext.mounted) Navigator.of(sheetContext).pop();
-                        if (!mounted) return;
-                        showPimpoToast(
-                          context,
-                          sent ? 'Friend request sent to ${profile.displayName}.' : 'Could not send request.',
-                          coral: !sent,
-                        );
-                      },
-                    ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
-  }
 }
 
 class _RadarNotice extends StatelessWidget {

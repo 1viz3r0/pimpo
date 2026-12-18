@@ -25,6 +25,43 @@ String pimpoNormalizePresenceMode(Object? raw, {String fallback = 'online'}) {
   return fallback;
 }
 
+/// Canonical share link for a room. Join accepts this link or the raw room id.
+String pimpoRoomInviteLink(String roomId) => 'pimpo://room/${Uri.encodeComponent(roomId.trim())}';
+
+/// Extracts a room id from a pasted `pimpo://room/<id>` link or compact code.
+String pimpoRoomCodeFromInput(String raw) {
+  String value = raw.trim();
+  if (value.isEmpty) return '';
+  final Uri? uri = Uri.tryParse(value);
+  if (uri != null && uri.scheme.toLowerCase() == 'pimpo' && uri.host.toLowerCase() == 'room') {
+    if (uri.pathSegments.isNotEmpty) {
+      try {
+        final String seg = Uri.decodeComponent(uri.pathSegments.first).trim();
+        if (seg.isNotEmpty) return seg;
+      } catch (_) {
+        return '';
+      }
+    }
+  }
+  final String lower = value.toLowerCase();
+  if (lower.startsWith('pimpo://room/')) {
+    value = value.substring('pimpo://room/'.length);
+  } else if (lower.startsWith('pimpo:room/')) {
+    value = value.substring('pimpo:room/'.length);
+  }
+  value = value.split('?').first.split('#').first;
+  value = value.replaceAll(RegExp(r'^/+|/+$'), '').trim();
+  if (value.isEmpty) return '';
+  try {
+    value = Uri.decodeComponent(value);
+  } catch (_) {
+    // Keep the raw token when percent escapes are malformed.
+  }
+  value = value.trim();
+  if (value.isEmpty || value.contains(RegExp(r'\s'))) return '';
+  return value;
+}
+
 class UserProfile {
   UserProfile({
     required this.id,
@@ -78,9 +115,9 @@ class UserProfile {
   DateTime? realLastSeen;
   String email;
 
-  bool get isApproved => status.isEmpty || status == 'approved';
+  bool get isApproved => status.isEmpty || status == 'approved' || status == 'active';
   bool get isPending => status == 'pending';
-  bool get isRejected => status == 'rejected';
+  bool get isRejected => status == 'rejected' || status == 'blocked';
   bool get isDnd => presenceMode == 'dnd';
   bool get isPresenceOffline => presenceMode == 'offline';
   bool get isOnlinePresence => !isDnd && !isPresenceOffline;
@@ -858,11 +895,19 @@ class PimpoController extends ChangeNotifier {
   bool _flushingOutbox = false;
   bool _ensuringOwnProfile = false;
   bool _fetchingAdminProfiles = false;
+  Future<void>? _adminFetchFuture;
+  bool _initialCloudFetchDone = false;
+  bool _ownCloudRowLoaded = false;
 
   /// User-facing error from the last attempt to create/sync the signed-in
-  /// user's `public.profiles` row. Non-null drives the global retry banner.
+  /// user's `public.profiles` row. Only real profile-row failures set this.
   String? profileSyncError;
   bool profileSyncing = false;
+
+  /// Hide the banner during the initial startup fetch race and only surface
+  /// genuine profile persistence failures afterwards.
+  bool get showProfileSyncBanner =>
+      profileSyncError != null && _initialCloudFetchDone && !_accountSyncing;
 
   /// Admin dashboard fetch state.
   bool adminLoading = false;
@@ -1057,12 +1102,7 @@ class PimpoController extends ChangeNotifier {
 
   List<UserProfile> get adminUsers {
     final List<UserProfile> list = profiles.values
-        .where(
-          (UserProfile p) =>
-              p.id != selfId &&
-              p.id != identity.id &&
-              (p.handle.isNotEmpty || p.displayName.trim().isNotEmpty),
-        )
+        .where((UserProfile p) => p.id != selfId && p.id != identity.id)
         .toList();
     list.sort((UserProfile a, UserProfile b) {
       final int rankA = a.isPending ? 0 : (a.isApproved ? 1 : 2);
@@ -1265,9 +1305,10 @@ class PimpoController extends ChangeNotifier {
     if (backgroundScanEnabled) _startBackgroundScan();
     unawaited(SupabaseService.pingHealth());
     await _syncFromCloud();
-    if (isLoggedIn) {
+    if (isLoggedIn && !_ownCloudRowLoaded) {
       await _ensureOwnCloudProfile();
     }
+    _initialCloudFetchDone = true;
     _accountSyncing = false;
     if (!_disposed) _notify();
     unawaited(_flushOutbox());
@@ -1394,8 +1435,13 @@ class PimpoController extends ChangeNotifier {
     }
     if (isLoggedIn && !ownRowSeen && SupabaseService.online) {
       final Map<String, dynamic>? ownRow = await SupabaseService.fetchProfile(selfId);
-      if (ownRow != null && _mergeProfileRow(ownRow)) changed = true;
+      if (ownRow != null) {
+        _ownCloudRowLoaded = true;
+        if (_mergeProfileRow(ownRow)) changed = true;
+        profileSyncError = null;
+      }
     }
+    _initialCloudFetchDone = true;
     _syncFriendThreads();
     _ensureFriendRequestActivities();
     SupabaseService.subscribeRealtime(handler: _handleCloudRow);
@@ -1522,6 +1568,8 @@ class PimpoController extends ChangeNotifier {
     );
     profiles[id] = profile;
     if (id == selfId) {
+      _ownCloudRowLoaded = true;
+      profileSyncError = null;
       if (lat != null && lng != null) {
         myLat = lat;
         myLng = lng;
@@ -1542,7 +1590,6 @@ class PimpoController extends ChangeNotifier {
       _persistOwnProfile();
       return true;
     }
-    if (profile.handle.isEmpty && profile.displayName.isEmpty) return false;
     if (profile.isApproved && isFriend(id)) _ensureCloudDirectThread(profile);
     return true;
   }
@@ -3287,6 +3334,7 @@ class PimpoController extends ChangeNotifier {
       if (result.inserted) {
         await prefs.remove(_kPendingSignup);
         profileSyncError = null;
+        _ownCloudRowLoaded = true;
         final UserProfile? ownNow = profiles[selfId];
         if (ownNow != null) ownNow.status = 'pending';
         _cachedOwnStatus = 'pending';
@@ -3295,6 +3343,7 @@ class PimpoController extends ChangeNotifier {
         // authoritative cloud row (including admin status / is_admin).
         await prefs.remove(_kPendingSignup);
         profileSyncError = null;
+        _ownCloudRowLoaded = true;
         final Map<String, dynamic>? row = await SupabaseService.fetchProfile(selfId);
         if (row != null) {
           _mergeProfileRow(row);
@@ -3788,7 +3837,18 @@ class PimpoController extends ChangeNotifier {
   /// admin dashboard and merges them into local state. Errors are surfaced via
   /// [adminError] instead of looking like an empty user list.
   Future<void> refreshAdminUsers({bool manual = false}) async {
-    if (!isLoggedIn || !isAdmin || _fetchingAdminProfiles) return;
+    if (!isLoggedIn || !isAdmin) return;
+    if (_fetchingAdminProfiles) {
+      if (!manual) return;
+      final Future<void>? inFlight = _adminFetchFuture;
+      if (inFlight == null) return;
+      try {
+        await inFlight;
+      } catch (_) {}
+      if (_disposed || !isLoggedIn || !isAdmin || _fetchingAdminProfiles) return;
+    }
+    final Completer<void> done = Completer<void>();
+    _adminFetchFuture = done.future;
     _fetchingAdminProfiles = true;
     adminLoading = true;
     adminError = null;
@@ -3796,20 +3856,22 @@ class PimpoController extends ChangeNotifier {
     try {
       final ProfilesFetchResult result = await SupabaseService.fetchProfilesForAdmin();
       if (_disposed) return;
-      if (!result.ok) {
-        adminError = result.error;
-        return;
-      }
       bool changed = false;
       for (final Map<String, dynamic> row in result.rows) {
         if (_mergeProfileRow(row)) changed = true;
       }
-      adminError = null;
-      _evaluatePendingApprovals(manual: manual);
+      adminError = result.ok ? null : result.error;
+      if (result.ok || result.rows.isNotEmpty) {
+        _evaluatePendingApprovals(manual: manual);
+      }
       if (changed) _persistAll();
+    } catch (error) {
+      if (!_disposed) adminError = 'Could not load users: $error';
     } finally {
       _fetchingAdminProfiles = false;
       adminLoading = false;
+      _adminFetchFuture = null;
+      if (!done.isCompleted) done.complete();
       if (!_disposed) _notify();
     }
   }
@@ -6221,6 +6283,71 @@ class PimpoController extends ChangeNotifier {
       ),
     );
     return thread;
+  }
+
+  /// Finds any profile (including pending/blocked/offline) by handle, checking
+  /// the local directory first and then Supabase for fresh QR scans.
+  Future<UserProfile?> lookupProfileByHandle(String rawHandle) async {
+    String handle = rawHandle.trim().toLowerCase();
+    while (handle.startsWith('@')) {
+      handle = handle.substring(1);
+    }
+    if (handle.isEmpty) return null;
+    for (final UserProfile p in profiles.values) {
+      if (p.handle.toLowerCase() == handle) return p;
+    }
+    final Map<String, dynamic>? row = await SupabaseService.fetchProfileByHandle(handle);
+    if (_disposed || row == null) return null;
+    final String id = _str(row['id']).trim();
+    _mergeProfileRow(row);
+    _persistAll();
+    _notify();
+    return profiles[id];
+  }
+
+  /// Joins a room from a pasted `pimpo://room/<id>` link or compact room code.
+  /// Existing local rooms open immediately; otherwise the room row is fetched
+  /// from Supabase and merged so live messages sync right away.
+  Future<CircleThread?> joinRoomByLink(String raw) async {
+    final String roomId = pimpoRoomCodeFromInput(raw);
+    if (roomId.isEmpty) return null;
+    CircleThread? thread = threadById(roomId);
+    if (thread == null) {
+      final Map<String, dynamic>? row = await SupabaseService.fetchRoom(roomId);
+      if (_disposed) return null;
+      if (row != null) {
+        if (_upsertCloudRoom(row)) _persistCircles();
+        thread = threadById(roomId);
+      }
+    }
+    if (thread == null) return null;
+    selectCircleThread(thread.id);
+    selectTab(1);
+    _persistCircles();
+    _notify();
+    return thread;
+  }
+
+  /// Sends an accepted friend a direct message with the room invite link.
+  Future<bool> inviteFriendToRoom(String threadId, String friendId) async {
+    final CircleThread? room = threadById(threadId);
+    final UserProfile? friend = profiles[friendId];
+    if (room == null || room.kind != CircleKind.room || friend == null) return false;
+    if (friendId == selfId || !isFriend(friendId)) return false;
+    _ensureCloudDirectThread(friend);
+    CircleThread? direct;
+    for (final CircleThread t in threads) {
+      if (t.kind == CircleKind.direct && t.peerId == friendId) {
+        direct = t;
+        break;
+      }
+    }
+    if (direct == null) return false;
+    final CircleMessage? sent = await sendCircleMessage(
+      direct.id,
+      'Join my room “${room.title}” on pimpo: ${pimpoRoomInviteLink(room.id)}',
+    );
+    return sent != null;
   }
 
   CircleThread? openDirectWithProfile(UserProfile profile) {

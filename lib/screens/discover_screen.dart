@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../core/app_state.dart';
 import '../core/theme.dart';
+import '../core/user_profile_sheet.dart';
 import '../core/widgets.dart';
 import 'auth_screens.dart' show pimpoFieldDecoration;
 
@@ -20,6 +23,7 @@ class DiscoverScreen extends StatefulWidget {
 class _DiscoverScreenState extends State<DiscoverScreen> {
   final TextEditingController _search = TextEditingController();
   String _query = '';
+  bool _scanLaunching = false;
 
   @override
   void dispose() {
@@ -38,36 +42,87 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   }
 
   Future<void> _scanQr() async {
+    if (_scanLaunching) return;
     if (!Platform.isAndroid) {
       showPimpoToast(context, 'QR scanning is available on Android. Use Search by @handle instead.', coral: true);
       return;
     }
-    final String? raw = await Navigator.of(context).push<String>(
-      MaterialPageRoute<String>(builder: (_) => const _QrScanPage()),
-    );
-    if (!mounted || raw == null) return;
-    final String handle = _handleFromQr(raw);
-    if (handle.isEmpty) {
-      showPimpoToast(context, 'That QR code is not a Pimpo profile.', coral: true);
-      return;
-    }
-    UserProfile? found;
-    for (final UserProfile p in widget.controller.approvedProfiles) {
-      if (p.handle.toLowerCase() == handle) {
-        found = p;
-        break;
+    _scanLaunching = true;
+    try {
+      final bool granted = await _ensureCameraPermission();
+      if (!mounted || !granted) return;
+      final String? raw = await Navigator.of(context).push<String>(
+        MaterialPageRoute<String>(builder: (_) => const _QrScanPage()),
+      );
+      if (!mounted || raw == null) return;
+      final String handle = _handleFromQr(raw);
+      if (handle.isEmpty) {
+        showPimpoToast(context, 'That QR code is not a Pimpo profile.', coral: true);
+        return;
       }
+      final UserProfile? found = await widget.controller.lookupProfileByHandle(handle);
+      if (!mounted) return;
+      if (found == null) {
+        showPimpoToast(context, 'No Pimpo user found for @$handle.', coral: true);
+        return;
+      }
+      await showUserProfileSheet(context, widget.controller, found);
+    } finally {
+      _scanLaunching = false;
     }
-    if (found == null) {
-      showPimpoToast(context, 'No approved user found for @$handle.', coral: true);
-      return;
+  }
+
+  Future<bool> _ensureCameraPermission() async {
+    PermissionStatus status = await Permission.camera.status;
+    if (status.isGranted || status.isLimited) return true;
+    if (status.isPermanentlyDenied || status.isRestricted) {
+      await _showCameraSettingsDialog(permanent: true);
+      return false;
     }
-    await _showUserCard(found);
+    status = await Permission.camera.request();
+    if (status.isGranted || status.isLimited) return true;
+    if (!mounted) return false;
+    await _showCameraSettingsDialog(permanent: status.isPermanentlyDenied || status.isRestricted);
+    return false;
+  }
+
+  Future<void> _showCameraSettingsDialog({required bool permanent}) async {
+    if (!mounted) return;
+    final bool? openSettings = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        backgroundColor: context.pCard,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text('Camera permission needed', style: context.pStyle(size: 16, weight: FontWeight.w800)),
+        content: Text(
+          permanent
+              ? 'Camera access is blocked in system settings. Enable it for pimpo to scan QR codes.'
+              : 'pimpo needs camera access to scan a neighbour’s QR code. Allow it here or in system settings.',
+          style: context.pStyle(size: 12.5, color: context.pMuted, height: 1.45),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text('Cancel', style: context.pStyle(size: 12.5, weight: FontWeight.w700, color: context.pMuted)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text('Open Settings', style: context.pStyle(size: 12.5, weight: FontWeight.w800, color: PimpoColors.lime)),
+          ),
+        ],
+      ),
+    );
+    if (openSettings == true) {
+      await openAppSettings();
+    }
   }
 
   String _handleFromQr(String raw) {
     String value = raw.trim();
-    if (value.toLowerCase().startsWith('pimpo:')) {
+    final String lower = value.toLowerCase();
+    if (lower.startsWith('pimpo://user/')) {
+      value = value.substring('pimpo://user/'.length);
+    } else if (lower.startsWith('pimpo:')) {
       value = value.substring(6);
     }
     value = value.trim().toLowerCase();
@@ -75,186 +130,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       value = value.substring(1);
     }
     return value.replaceAll(RegExp(r'[^a-z0-9_.]'), '');
-  }
-
-  Future<void> _showUserCard(UserProfile profile) async {
-    final PimpoController c = widget.controller;
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (BuildContext sheetContext) {
-        return ListenableBuilder(
-          listenable: c,
-          builder: (BuildContext context, Widget? _) {
-            final bool friend = c.isFriend(profile.id);
-            final bool outgoing = c.hasPendingOutgoingTo(profile.id);
-            final bool incoming = c.hasPendingIncomingFrom(profile.id);
-            return Container(
-              padding: EdgeInsets.fromLTRB(18, 14, 18, 22 + MediaQuery.of(context).padding.bottom),
-              decoration: BoxDecoration(
-                color: context.pCard,
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-                border: Border.all(color: context.pLine),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Center(
-                    child: Container(
-                      width: 42,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: context.pLine,
-                        borderRadius: BorderRadius.circular(2),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: <Widget>[
-                      AvatarCircle(
-                        name: profile.displayName,
-                        size: 52,
-                        imageBase64: profile.avatarBase64,
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              profile.displayName,
-                              style: context.pStyle(size: 17, weight: FontWeight.w800),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '@${profile.handle}',
-                              style: context.pStyle(size: 12.5, weight: FontWeight.w700, color: context.pAccent),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (profile.isAdmin) const PimpoBadge(label: 'Admin', color: PimpoColors.amber),
-                    ],
-                  ),
-                  if (profile.bio.trim().isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 12),
-                    Text(profile.bio, style: context.pStyle(size: 12.5, color: context.pMuted, height: 1.45)),
-                  ],
-                  if (profile.area.trim().isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 8),
-                    Row(
-                      children: <Widget>[
-                        Icon(Icons.place_rounded, size: 14, color: context.pMuted),
-                        const SizedBox(width: 4),
-                        Text(profile.area, style: context.pStyle(size: 11.5, color: context.pMuted)),
-                      ],
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  if (friend)
-                    GradientButton(
-                      label: 'Message',
-                      icon: Icons.chat_bubble_rounded,
-                      height: 44,
-                      expand: true,
-                      onPressed: () {
-                        Navigator.of(sheetContext).pop();
-                        c.openDirectWithProfile(profile);
-                        c.selectTab(1);
-                      },
-                    )
-                  else if (incoming)
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: GradientButton(
-                            label: 'Accept',
-                            icon: Icons.check_rounded,
-                            height: 44,
-                            expand: true,
-                            onPressed: () async {
-                              for (final FriendRequest r in c.incomingRequests) {
-                                if (r.fromUserId == profile.id) {
-                                  await c.respondToFriendRequest(r.id, true);
-                                  break;
-                                }
-                              }
-                              if (sheetContext.mounted) Navigator.of(sheetContext).pop();
-                              if (mounted) showPimpoToast(context, 'You are now friends with ${profile.displayName}.');
-                            },
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: GradientButton(
-                            label: 'Reject',
-                            icon: Icons.close_rounded,
-                            height: 44,
-                            expand: true,
-                            gradient: PimpoColors.coralGradient,
-                            foreground: Colors.white,
-                            onPressed: () async {
-                              for (final FriendRequest r in c.incomingRequests) {
-                                if (r.fromUserId == profile.id) {
-                                  await c.respondToFriendRequest(r.id, false);
-                                  break;
-                                }
-                              }
-                              if (sheetContext.mounted) Navigator.of(sheetContext).pop();
-                              if (mounted) showPimpoToast(context, 'Request rejected.');
-                            },
-                          ),
-                        ),
-                      ],
-                    )
-                  else if (outgoing)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-                      decoration: BoxDecoration(
-                        color: PimpoColors.amber.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(15),
-                        border: Border.all(color: PimpoColors.amber.withValues(alpha: 0.4)),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          const Icon(Icons.hourglass_top_rounded, size: 17, color: PimpoColors.amber),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Friend request sent • waiting for reply',
-                            style: context.pStyle(size: 12, weight: FontWeight.w700),
-                          ),
-                        ],
-                      ),
-                    )
-                  else
-                    GradientButton(
-                      label: 'Send Friend Request',
-                      icon: Icons.person_add_alt_1_rounded,
-                      height: 44,
-                      expand: true,
-                      onPressed: () async {
-                        final bool sent = await c.sendFriendRequest(profile.id);
-                        if (sheetContext.mounted) Navigator.of(sheetContext).pop();
-                        if (!mounted) return;
-                        showPimpoToast(
-                          context,
-                          sent ? 'Friend request sent to ${profile.displayName}.' : 'Could not send request.',
-                          coral: !sent,
-                        );
-                      },
-                    ),
-                ],
-              ),
-            );
-          },
-        );
-      },
-    );
   }
 
   @override
@@ -359,7 +234,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                             _UserRow(
                               profile: profile,
                               controller: c,
-                              onTap: () => _showUserCard(profile),
+                              onTap: () => showUserProfileSheet(context, c, profile),
                             ),
                             const SizedBox(height: 8),
                           ],
@@ -500,7 +375,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                           incoming: true,
                           onTapProfile: () {
                             final UserProfile? p = c.profiles[req.fromUserId];
-                            if (p != null) _showUserCard(p);
+                            if (p != null) showUserProfileSheet(context, c, p);
                           },
                         ),
                         const SizedBox(height: 8),
@@ -521,7 +396,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                             incoming: false,
                             onTapProfile: () {
                               final UserProfile? p = c.profiles[req.toUserId];
-                              if (p != null) _showUserCard(p);
+                              if (p != null) showUserProfileSheet(context, c, p);
                             },
                           ),
                           const SizedBox(height: 8),
@@ -553,7 +428,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                           _UserRow(
                             profile: friend,
                             controller: c,
-                            onTap: () => _showUserCard(friend),
+                            onTap: () => showUserProfileSheet(context, c, friend),
                           ),
                           const SizedBox(height: 8),
                         ],
@@ -737,7 +612,7 @@ class _QrScanPageState extends State<_QrScanPage> {
 
   @override
   void dispose() {
-    _scanner.dispose();
+    unawaited(_scanner.dispose());
     super.dispose();
   }
 
@@ -747,6 +622,8 @@ class _QrScanPageState extends State<_QrScanPage> {
       final String raw = barcode.rawValue?.trim() ?? '';
       if (raw.isEmpty) continue;
       _handled = true;
+      unawaited(_scanner.stop());
+      if (!mounted) return;
       Navigator.of(context).pop(raw);
       return;
     }
@@ -765,7 +642,51 @@ class _QrScanPageState extends State<_QrScanPage> {
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
-          MobileScanner(controller: _scanner, onDetect: _onDetect),
+          MobileScanner(
+            controller: _scanner,
+            onDetect: _onDetect,
+            errorBuilder: (BuildContext context, MobileScannerException error, Widget? child) {
+              final bool denied = error.errorCode == MobileScannerErrorCode.permissionDenied;
+              return Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(
+                        denied ? Icons.no_photography_rounded : Icons.camera_alt_outlined,
+                        size: 40,
+                        color: PimpoColors.coral,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        denied ? 'Camera permission denied' : 'Camera unavailable',
+                        textAlign: TextAlign.center,
+                        style: context.pStyle(size: 15, weight: FontWeight.w800, color: Colors.white),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        denied
+                            ? 'Enable camera access for pimpo in system settings, then try scanning again.'
+                            : (error.errorDetails?.message ?? 'Could not start the camera on this device.'),
+                        textAlign: TextAlign.center,
+                        style: context.pStyle(size: 12, color: Colors.white70, height: 1.4),
+                      ),
+                      if (denied) ...<Widget>[
+                        const SizedBox(height: 14),
+                        GradientButton(
+                          label: 'Open Settings',
+                          icon: Icons.settings_rounded,
+                          height: 42,
+                          onPressed: () => unawaited(openAppSettings()),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
           Center(
             child: Container(
               width: 230,

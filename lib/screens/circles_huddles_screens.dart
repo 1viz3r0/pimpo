@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/theme.dart';
+import '../core/user_profile_sheet.dart';
 import '../core/widgets.dart';
 import 'auth_screens.dart' show pimpoFieldDecoration;
 
@@ -318,6 +319,11 @@ class _ThreadList extends StatelessWidget {
               ],
             ),
           ),
+          if (isRooms)
+            _JoinRoomBar(
+              controller: controller,
+              onJoined: onSelect,
+            ),
           Container(height: 1, color: context.pLine),
           Expanded(
             child: threads.isEmpty
@@ -341,7 +347,11 @@ class _ThreadList extends StatelessWidget {
                           thread.peerId != null &&
                           controller.isUserOnline(thread.peerId!);
                       return _ThreadTile(
+                        controller: controller,
                         thread: thread,
+                        profile: thread.kind == CircleKind.direct && thread.peerId != null
+                            ? controller.profiles[thread.peerId!]
+                            : null,
                         selected: thread.id == activeId,
                         online: online,
                         onTap: () => onSelect(thread.id),
@@ -366,6 +376,108 @@ class _ThreadList extends StatelessWidget {
     if (thread == null || !context.mounted) return;
     onSelect(thread.id);
     showPimpoToast(context, 'Room “${thread.title}” created — live on Supabase.');
+  }
+}
+
+class _JoinRoomBar extends StatefulWidget {
+  const _JoinRoomBar({required this.controller, required this.onJoined});
+
+  final PimpoController controller;
+  final ValueChanged<String> onJoined;
+
+  @override
+  State<_JoinRoomBar> createState() => _JoinRoomBarState();
+}
+
+class _JoinRoomBarState extends State<_JoinRoomBar> {
+  final TextEditingController _link = TextEditingController();
+  bool _joining = false;
+
+  @override
+  void dispose() {
+    _link.dispose();
+    super.dispose();
+  }
+
+  Future<void> _join() async {
+    if (_joining) return;
+    final String raw = _link.text.trim();
+    if (raw.isEmpty) {
+      showPimpoToast(context, 'Paste a room link or code first.', coral: true);
+      return;
+    }
+    setState(() => _joining = true);
+    try {
+      final CircleThread? thread = await widget.controller.joinRoomByLink(raw);
+      if (!mounted) return;
+      if (thread == null) {
+        showPimpoToast(context, 'Room not found. Check the link or code.', coral: true);
+        return;
+      }
+      _link.clear();
+      widget.onJoined(thread.id);
+      showPimpoToast(context, 'Joined room “${thread.title}”.');
+    } catch (_) {
+      if (mounted) {
+        showPimpoToast(context, 'Could not join that room. Try again.', coral: true);
+      }
+    } finally {
+      if (mounted) setState(() => _joining = false);
+    }
+  }
+
+  InputDecoration _decoration(BuildContext context) {
+    final OutlineInputBorder border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(11),
+      borderSide: BorderSide(color: context.pLine),
+    );
+    return InputDecoration(
+      isDense: true,
+      hintText: 'Join by link: pimpo://room/… or code',
+      hintStyle: context.pStyle(size: 11.5, color: context.pMuted),
+      prefixIcon: const Icon(Icons.link_rounded, size: 16, color: PimpoColors.mint),
+      prefixIconConstraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+      filled: true,
+      fillColor: context.pField,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      border: border,
+      enabledBorder: border,
+      disabledBorder: border,
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(11),
+        borderSide: const BorderSide(color: PimpoColors.mint, width: 1.3),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: TextField(
+              controller: _link,
+              enabled: !_joining,
+              textInputAction: TextInputAction.go,
+              onSubmitted: (_) => _join(),
+              style: context.pStyle(size: 12, weight: FontWeight.w600),
+              decoration: _decoration(context),
+            ),
+          ),
+          const SizedBox(width: 6),
+          GradientButton(
+            label: _joining ? 'Joining…' : 'Join',
+            height: 38,
+            fontSize: 11.5,
+            radius: 11,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            onPressed: _joining ? null : _join,
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -494,13 +606,17 @@ class _NewRoomSheetState extends State<_NewRoomSheet> {
 
 class _ThreadTile extends StatelessWidget {
   const _ThreadTile({
+    required this.controller,
     required this.thread,
     required this.selected,
     required this.onTap,
+    this.profile,
     this.online = false,
   });
 
+  final PimpoController controller;
   final CircleThread thread;
+  final UserProfile? profile;
   final bool selected;
   final bool online;
   final VoidCallback onTap;
@@ -543,7 +659,18 @@ class _ThreadTile extends StatelessWidget {
               Stack(
                 clipBehavior: Clip.none,
                 children: <Widget>[
-                  AvatarCircle(name: thread.title, size: 42),
+                  if (profile == null)
+                    AvatarCircle(name: thread.title, size: 42)
+                  else
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => showUserProfileSheet(context, controller, profile!),
+                      child: AvatarCircle(
+                        name: thread.title,
+                        size: 42,
+                        imageBase64: profile!.avatarBase64,
+                      ),
+                    ),
                   Positioned(
                     right: -2,
                     bottom: -2,
@@ -582,12 +709,23 @@ class _ThreadTile extends StatelessWidget {
                     Row(
                       children: <Widget>[
                         Expanded(
-                          child: Text(
-                            thread.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: context.pStyle(size: 13, weight: FontWeight.w800),
-                          ),
+                          child: profile == null
+                              ? Text(
+                                  thread.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: context.pStyle(size: 13, weight: FontWeight.w800),
+                                )
+                              : GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () => showUserProfileSheet(context, controller, profile!),
+                                  child: Text(
+                                    thread.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: context.pStyle(size: 13, weight: FontWeight.w800),
+                                  ),
+                                ),
                         ),
                         if (last != null)
                           Text(
@@ -674,6 +812,18 @@ class _ChatPane extends StatelessWidget {
   final ValueChanged<int> onSelfDestruct;
   final VoidCallback onToggleSummary;
 
+  Future<void> _openInviteSheet(BuildContext context) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) => _RoomInviteSheet(
+        controller: controller,
+        thread: thread,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final IconData kindIcon = switch (thread.kind) {
@@ -681,6 +831,35 @@ class _ChatPane extends StatelessWidget {
       CircleKind.direct => Icons.person_rounded,
       CircleKind.broadcast => Icons.campaign_rounded,
     };
+    final String peerId = thread.kind == CircleKind.direct ? (thread.peerId ?? '').trim() : '';
+    UserProfile? peerProfile = peerId.isEmpty ? null : controller.profiles[peerId];
+    if (peerProfile == null && peerId.isNotEmpty) {
+      peerProfile = UserProfile(
+        id: peerId,
+        handle: '',
+        displayName: thread.title.trim().isEmpty ? 'Neighbour' : thread.title.trim(),
+        presenceMode: 'online',
+      );
+    }
+    final UserProfile? openProfile = peerProfile;
+    Widget avatar = AvatarCircle(
+      name: thread.title,
+      size: 40,
+      imageBase64: openProfile?.avatarBase64 ?? '',
+    );
+    if (openProfile != null) {
+      avatar = GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => showUserProfileSheet(context, controller, openProfile),
+        child: avatar,
+      );
+    }
+    final Widget titleText = Text(
+      thread.title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: context.pStyle(size: 14.5, weight: FontWeight.w800),
+    );
     return Container(
       decoration: BoxDecoration(
         color: context.pCard,
@@ -703,7 +882,7 @@ class _ChatPane extends StatelessWidget {
                       onTap: onBack,
                     ),
                   ),
-                AvatarCircle(name: thread.title, size: 40),
+                avatar,
                 const SizedBox(width: 10),
                 Expanded(
                   child: Column(
@@ -712,12 +891,13 @@ class _ChatPane extends StatelessWidget {
                       Row(
                         children: <Widget>[
                           Flexible(
-                            child: Text(
-                              thread.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: context.pStyle(size: 14.5, weight: FontWeight.w800),
-                            ),
+                            child: openProfile == null
+                                ? titleText
+                                : GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => showUserProfileSheet(context, controller, openProfile),
+                                    child: titleText,
+                                  ),
                           ),
                           const SizedBox(width: 6),
                           Icon(kindIcon, size: 15, color: context.pMuted),
@@ -734,6 +914,18 @@ class _ChatPane extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
+                if (thread.kind == CircleKind.room) ...<Widget>[
+                  PimpoIconButton(
+                    icon: Icons.ios_share_rounded,
+                    tooltip: 'Invite / Share room',
+                    size: compact ? 34 : 36,
+                    background: context.pField,
+                    borderColor: context.pLine,
+                    color: PimpoColors.mint,
+                    onTap: () => _openInviteSheet(context),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 GradientButton(
                   label: compact ? '' : (showSummary ? 'Hide' : 'Summarize'),
                   icon: Icons.auto_awesome_rounded,
@@ -963,6 +1155,259 @@ class _ChatPane extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _RoomInviteSheet extends StatefulWidget {
+  const _RoomInviteSheet({required this.controller, required this.thread});
+
+  final PimpoController controller;
+  final CircleThread thread;
+
+  @override
+  State<_RoomInviteSheet> createState() => _RoomInviteSheetState();
+}
+
+class _RoomInviteSheetState extends State<_RoomInviteSheet> {
+  final Set<String> _inviting = <String>{};
+  final Set<String> _invited = <String>{};
+
+  String get _link => pimpoRoomInviteLink(widget.thread.id);
+
+  Future<void> _copy(String value, String toast) async {
+    await widget.controller.copyToClipboard(value);
+    if (!mounted) return;
+    showPimpoToast(context, toast);
+  }
+
+  Future<void> _invite(UserProfile friend) async {
+    if (_inviting.contains(friend.id) || _invited.contains(friend.id)) return;
+    setState(() => _inviting.add(friend.id));
+    bool ok = false;
+    try {
+      ok = await widget.controller.inviteFriendToRoom(widget.thread.id, friend.id);
+    } catch (_) {
+      ok = false;
+    }
+    if (!mounted) return;
+    setState(() {
+      _inviting.remove(friend.id);
+      if (ok) _invited.add(friend.id);
+    });
+    showPimpoToast(
+      context,
+      ok
+          ? 'Invite sent to ${friend.displayName} in a direct message.'
+          : 'Could not send invite to ${friend.displayName}.',
+      coral: !ok,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String roomTitle = widget.thread.title.trim().isEmpty ? 'Room' : widget.thread.title.trim();
+    final List<UserProfile> friends = widget.controller.friends;
+    final double maxHeight = MediaQuery.sizeOf(context).height * 0.78;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          14,
+          14,
+          14,
+          14 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: PimpoCard(
+            radius: 24,
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 42,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: context.pLine,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            'Invite to room',
+                            style: context.pStyle(size: 16, weight: FontWeight.w800),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            roomTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.pStyle(size: 12, weight: FontWeight.w600, color: PimpoColors.mint),
+                          ),
+                        ],
+                      ),
+                    ),
+                    PimpoIconButton(
+                      icon: Icons.close_rounded,
+                      tooltip: 'Close invite sheet',
+                      size: 32,
+                      onTap: () => Navigator.of(context).pop(),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: context.pField,
+                    borderRadius: BorderRadius.circular(13),
+                    border: Border.all(color: context.pLine),
+                  ),
+                  child: SelectableText(
+                    _link,
+                    style: context.pMono(size: 11, weight: FontWeight.w700, color: context.pInk),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: GradientButton(
+                        label: 'Copy Link',
+                        icon: Icons.link_rounded,
+                        height: 40,
+                        fontSize: 11.5,
+                        radius: 12,
+                        expand: true,
+                        onPressed: () => _copy(_link, 'Room link copied.'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: PimpoOutlineButton(
+                        label: 'Copy Code',
+                        icon: Icons.tag_rounded,
+                        color: PimpoColors.mint,
+                        height: 40,
+                        fontSize: 11.5,
+                        radius: 12,
+                        expand: true,
+                        onPressed: () => _copy(widget.thread.id, 'Room code copied.'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: <Widget>[
+                    Text(
+                      'INVITE A FRIEND',
+                      style: context.pMono(
+                        size: 9.5,
+                        weight: FontWeight.w800,
+                        letterSpacing: 0.7,
+                        color: context.pMuted,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        friends.isEmpty ? '' : '${friends.length} accepted',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.pStyle(size: 10.5, color: context.pMuted),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (friends.isEmpty)
+                  Text(
+                    'No accepted friends yet. Copy the link and share it anywhere — anyone who pastes it into Rooms can join.',
+                    style: context.pStyle(size: 12, color: context.pMuted, height: 1.45),
+                  )
+                else
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      padding: EdgeInsets.zero,
+                      itemCount: friends.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 6),
+                      itemBuilder: (BuildContext context, int index) {
+                        final UserProfile friend = friends[index];
+                        final bool invited = _invited.contains(friend.id);
+                        final bool inviting = _inviting.contains(friend.id);
+                        final String handle = friend.handle.trim();
+                        return Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: context.pField,
+                            borderRadius: BorderRadius.circular(13),
+                            border: Border.all(color: context.pLine),
+                          ),
+                          child: Row(
+                            children: <Widget>[
+                              AvatarCircle(
+                                name: friend.displayName,
+                                size: 34,
+                                imageBase64: friend.avatarBase64,
+                              ),
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(
+                                      friend.displayName.trim().isEmpty ? 'Neighbour' : friend.displayName.trim(),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: context.pStyle(size: 12.5, weight: FontWeight.w700),
+                                    ),
+                                    if (handle.isNotEmpty) ...<Widget>[
+                                      const SizedBox(height: 1),
+                                      Text(
+                                        '@$handle',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: context.pStyle(size: 10.5, color: context.pMuted),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              GradientButton(
+                                label: invited ? 'INVITED' : (inviting ? 'SENDING…' : 'INVITE'),
+                                icon: invited ? Icons.check_rounded : Icons.send_rounded,
+                                height: 32,
+                                fontSize: 10,
+                                radius: 10,
+                                padding: const EdgeInsets.symmetric(horizontal: 10),
+                                onPressed: invited || inviting ? null : () => _invite(friend),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1367,6 +1812,25 @@ class _MessageBubble extends StatelessWidget {
       ),
     );
 
+    final String senderId = message.senderId.trim();
+    UserProfile? senderProfile = senderId.isEmpty ? null : controller.profiles[senderId];
+    if (senderProfile == null && senderId.isNotEmpty) {
+      senderProfile = UserProfile(
+        id: senderId,
+        handle: '',
+        displayName: message.senderName.trim().isEmpty ? 'Neighbour' : message.senderName.trim(),
+        presenceMode: 'online',
+      );
+    }
+    final Widget senderAvatar = AvatarCircle(
+      name: message.senderName,
+      size: 28,
+      imageBase64: senderProfile?.avatarBase64 ?? '',
+    );
+    final Widget senderLabel = Text(
+      '${message.senderName} • ${pimpoAgo(message.createdAt)}',
+      style: context.pStyle(size: 10.5, weight: FontWeight.w700, color: context.pMuted),
+    );
     if (mine) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 12),
@@ -1381,16 +1845,25 @@ class _MessageBubble extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          AvatarCircle(name: message.senderName, size: 28),
+          senderProfile == null
+              ? senderAvatar
+              : GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => showUserProfileSheet(context, controller, senderProfile!),
+                  child: senderAvatar,
+                ),
           const SizedBox(width: 8),
           Flexible(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  '${message.senderName} • ${pimpoAgo(message.createdAt)}',
-                  style: context.pStyle(size: 10.5, weight: FontWeight.w700, color: context.pMuted),
-                ),
+                senderProfile == null
+                    ? senderLabel
+                    : GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => showUserProfileSheet(context, controller, senderProfile!),
+                        child: senderLabel,
+                      ),
                 const SizedBox(height: 4),
                 bubble,
                 meta,

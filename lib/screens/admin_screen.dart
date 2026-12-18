@@ -68,9 +68,11 @@ class _AdminScreenState extends State<AdminScreen> {
 
   Future<void> _refreshAll() async {
     final PimpoController c = widget.controller;
-    await c.refreshAdminUsers(manual: true);
-    await c.refreshReports();
-    await c.refreshActivityLogs();
+    await Future.wait<void>(<Future<void>>[
+      c.refreshAdminUsers(manual: true),
+      c.refreshReports(),
+      c.refreshActivityLogs(),
+    ]);
   }
 
   Future<void> _deleteReported(AppReport report) async {
@@ -342,25 +344,25 @@ class _AdminScreenState extends State<AdminScreen> {
           runSpacing: 8,
           children: <Widget>[
             PimpoChoiceChip(
-              label: 'ALL',
+              label: 'ALL (${allUsers.length})',
               selected: _filter == 'all',
               accent: PimpoColors.text,
               onTap: () => setState(() => _filter = 'all'),
             ),
             PimpoChoiceChip(
-              label: 'PENDING',
+              label: 'PENDING ($pendingCount)',
               selected: _filter == 'pending',
               accent: PimpoColors.lime,
               onTap: () => setState(() => _filter = 'pending'),
             ),
             PimpoChoiceChip(
-              label: 'APPROVED',
+              label: 'APPROVED ($approvedCount)',
               selected: _filter == 'approved',
               accent: PimpoColors.mint,
               onTap: () => setState(() => _filter = 'approved'),
             ),
             PimpoChoiceChip(
-              label: 'BLOCKED',
+              label: 'BLOCKED ($blockedCount)',
               selected: _filter == 'blocked',
               accent: PimpoColors.coral,
               onTap: () => setState(() => _filter = 'blocked'),
@@ -717,6 +719,7 @@ class _AdminUserCard extends StatelessWidget {
   String get _statusLabel {
     if (profile.isPending) return 'PENDING';
     if (profile.isRejected) return 'BLOCKED';
+    if (profile.status.trim().toLowerCase() == 'active') return 'ACTIVE';
     return 'APPROVED';
   }
 

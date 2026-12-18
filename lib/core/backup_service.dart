@@ -97,7 +97,7 @@ class BackupService {
   static Map<String, dynamic> mergeBackups(Map<String, dynamic> existing, Map<String, dynamic> current) {
     final Map<String, dynamic> merged = Map<String, dynamic>.from(current);
     merged['app'] = 'pimpo';
-    merged['version'] = current['version'] ?? '0.7.0';
+    merged['version'] = current['version'] ?? '0.7.1';
     merged['exportedAt'] = current['exportedAt'] ?? DateTime.now().toUtc().toIso8601String();
     merged['posts'] = _mergeListMaps(existing['posts'], current['posts'], newestFirst: true);
     merged['stories'] = _mergeListMaps(existing['stories'], current['stories'], newestFirst: true);
