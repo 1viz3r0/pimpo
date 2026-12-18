@@ -24,6 +24,7 @@ class _AdminScreenState extends State<AdminScreen> {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      unawaited(widget.controller.refreshAdminUsers());
       unawaited(widget.controller.refreshReports());
     });
   }
@@ -33,11 +34,22 @@ class _AdminScreenState extends State<AdminScreen> {
     setState(() => _reviewing.add(profile.id));
     final bool ok = await widget.controller.setProfileStatus(profile.id, status);
     if (!mounted) return;
+    if (ok) {
+      // Pull the authoritative row back so counts and filters stay in sync
+      // even if another admin changed it in the meantime.
+      await widget.controller.refreshAdminUsers();
+      if (!mounted) return;
+    }
     setState(() => _reviewing.remove(profile.id));
     if (ok) {
       showPimpoToast(context, status == 'approved' ? '${profile.displayName} approved.' : '${profile.displayName} rejected.');
     } else {
-      showPimpoToast(context, 'Could not update status — check connection and try again.', coral: true);
+      showPimpoToast(
+        context,
+        widget.controller.adminActionError ??
+            'Could not update status — check connection and try again.',
+        coral: true,
+      );
     }
   }
 
@@ -119,7 +131,7 @@ class _AdminScreenState extends State<AdminScreen> {
       body: RefreshIndicator(
         color: PimpoColors.teal,
         onRefresh: () async {
-          await c.refresh();
+          await c.refreshAdminUsers();
           await c.refreshReports();
         },
         child: SingleChildScrollView(
@@ -136,10 +148,27 @@ class _AdminScreenState extends State<AdminScreen> {
                       Expanded(
                         child: Text('Users', style: context.pStyle(size: 17, weight: FontWeight.w800)),
                       ),
+                      if (c.adminLoading)
+                        const Padding(
+                          padding: EdgeInsets.only(right: 8),
+                          child: SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: PimpoColors.teal),
+                          ),
+                        ),
                       if (pendingCount > 0)
                         PimpoBadge(label: '$pendingCount pending', color: PimpoColors.amber, filled: true),
                       const SizedBox(width: 8),
                       PimpoBadge(label: '${allUsers.length} total', color: PimpoColors.mint),
+                      const SizedBox(width: 6),
+                      PimpoIconButton(
+                        icon: Icons.refresh_rounded,
+                        tooltip: 'Refresh users',
+                        size: 34,
+                        color: context.pInk,
+                        onTap: c.adminLoading ? null : () => unawaited(c.refreshAdminUsers()),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 10),
@@ -169,13 +198,76 @@ class _AdminScreenState extends State<AdminScreen> {
                     expand: true,
                   ),
                   const SizedBox(height: 12),
-                  if (filtered.isEmpty)
+                  if (c.adminError != null) ...<Widget>[
+                    PimpoCard(
+                      radius: 18,
+                      padding: const EdgeInsets.all(16),
+                      borderColor: PimpoColors.coral.withValues(alpha: 0.45),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              const Icon(Icons.error_outline_rounded, size: 19, color: PimpoColors.coral),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  c.adminError!,
+                                  style: context.pStyle(
+                                    size: 12.5,
+                                    weight: FontWeight.w600,
+                                    color: PimpoColors.coral,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          GradientButton(
+                            label: 'Retry',
+                            icon: Icons.refresh_rounded,
+                            height: 36,
+                            fontSize: 11.5,
+                            radius: 11,
+                            onPressed: c.adminLoading ? null : () => unawaited(c.refreshAdminUsers()),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  if (c.adminLoading && allUsers.isEmpty)
+                    PimpoCard(
+                      radius: 18,
+                      padding: const EdgeInsets.all(22),
+                      child: Row(
+                        children: <Widget>[
+                          const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: PimpoColors.teal),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              'Loading users from Supabase…',
+                              style: context.pStyle(size: 12.5, color: context.pMuted),
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else if (filtered.isEmpty)
                     PimpoCard(
                       radius: 18,
                       padding: const EdgeInsets.all(18),
                       child: Text(
                         allUsers.isEmpty
-                            ? 'No users loaded yet. Pull to refresh.'
+                            ? (c.adminError != null
+                                ? 'No users loaded. Fix the RLS error above, then retry.'
+                                : 'No users loaded yet. Pull to refresh.')
                             : 'No $_filter users right now.',
                         style: context.pStyle(size: 12.5, color: context.pMuted),
                       ),

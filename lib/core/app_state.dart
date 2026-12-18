@@ -698,6 +698,18 @@ class PimpoController extends ChangeNotifier {
   bool _accountSyncing = false;
   bool _fetchingProfiles = false;
   bool _flushingOutbox = false;
+  bool _ensuringOwnProfile = false;
+  bool _fetchingAdminProfiles = false;
+
+  /// User-facing error from the last attempt to create/sync the signed-in
+  /// user's `public.profiles` row. Non-null drives the global retry banner.
+  String? profileSyncError;
+  bool profileSyncing = false;
+
+  /// Admin dashboard fetch state.
+  bool adminLoading = false;
+  String? adminError;
+  String? adminActionError;
   final Map<String, Contact> contacts = <String, Contact>{};
   final List<Map<String, dynamic>> _outbox = <Map<String, dynamic>>[];
   UpdateInfo? availableUpdate;
@@ -868,7 +880,12 @@ class PimpoController extends ChangeNotifier {
 
   List<UserProfile> get adminUsers {
     final List<UserProfile> list = profiles.values
-        .where((UserProfile p) => p.id != selfId && p.id != identity.id && p.handle.isNotEmpty)
+        .where(
+          (UserProfile p) =>
+              p.id != selfId &&
+              p.id != identity.id &&
+              (p.handle.isNotEmpty || p.displayName.trim().isNotEmpty),
+        )
         .toList();
     list.sort((UserProfile a, UserProfile b) {
       final int rankA = a.isPending ? 0 : (a.isApproved ? 1 : 2);
@@ -1056,8 +1073,8 @@ class PimpoController extends ChangeNotifier {
     });
     unawaited(SupabaseService.pingHealth());
     await _syncFromCloud();
-    if (isLoggedIn && profiles[selfId] == null) {
-      await _createOwnProfileIfMissing();
+    if (isLoggedIn) {
+      await _ensureOwnCloudProfile();
     }
     _accountSyncing = false;
     if (!_disposed) _notify();
@@ -2014,8 +2031,15 @@ class PimpoController extends ChangeNotifier {
   Future<void> refresh() async {
     await SupabaseService.pingHealth();
     await _syncFromCloud();
-    await _flushOutbox();
+    if (isLoggedIn) {
+      await _ensureOwnCloudProfile();
+      await _flushOutbox();
+      if (profileSyncError == null) await _updateDeviceInfoInCloud();
+    } else {
+      await _flushOutbox();
+    }
     await _refreshProfiles();
+    if (isAdmin) await refreshAdminUsers();
     if (!_disposed) _notify();
   }
 
@@ -2320,17 +2344,22 @@ class PimpoController extends ChangeNotifier {
 
   Future<void> _loadAccountAfterAuth({UserProfile? seed}) async {
     _accountSyncing = true;
+    profileSyncError = null;
     _notify();
     final Map<String, dynamic>? row = await SupabaseService.fetchProfile(selfId);
     if (row != null) {
       _mergeProfileRow(row);
       await prefs.remove(_kPendingSignup);
-    } else if (SupabaseService.online) {
-      profiles.remove(selfId);
-      await _createOwnProfileIfMissing();
-    } else if (seed != null) {
-      final UserProfile? existing = profiles[selfId];
-      if (existing != null) _cachedOwnStatus = existing.status;
+      profileSyncError = null;
+    } else {
+      // The row is missing in Supabase (new verified login, interrupted
+      // signup, or a previous insert blocked by RLS). Always try to create it,
+      // even though a local profile is already seeded.
+      if (seed != null) {
+        final UserProfile? existing = profiles[selfId];
+        if (existing != null) _cachedOwnStatus = existing.status;
+      }
+      await _ensureOwnCloudProfile();
     }
     awaitingVerification = false;
     pendingVerificationEmail = '';
@@ -2342,103 +2371,184 @@ class PimpoController extends ChangeNotifier {
     _notify();
   }
 
-  Future<void> _createOwnProfileIfMissing() async {
-    if (!isLoggedIn || profiles[selfId] != null) return;
-    Map<String, dynamic> pending = <String, dynamic>{};
+  /// Reliably creates the signed-in user's `public.profiles` row with
+  /// `status = 'pending'` if it is missing, using insert-if-missing so an
+  /// existing/approved row is never overwritten. Pending signup fields are
+  /// kept on failure and retried on next init/login/refresh.
+  Future<bool> _ensureOwnCloudProfile() async {
+    if (!isLoggedIn || selfId.isEmpty) return false;
+    if (_ensuringOwnProfile) return profileSyncError == null;
+    _ensuringOwnProfile = true;
+    profileSyncing = true;
+    _notify();
     try {
-      final String? raw = prefs.getString(_kPendingSignup);
-      if (raw != null) {
-        final Object? decoded = jsonDecode(raw);
-        if (decoded is Map) pending = Map<String, dynamic>.from(decoded);
+      Map<String, dynamic> pending = <String, dynamic>{};
+      try {
+        final String? raw = prefs.getString(_kPendingSignup);
+        if (raw != null) {
+          final Object? decoded = jsonDecode(raw);
+          if (decoded is Map) pending = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {
+        pending = <String, dynamic>{};
       }
-    } catch (_) {
-      pending = <String, dynamic>{};
-    }
-    final String email = accountEmail.isNotEmpty
-        ? accountEmail
-        : (SupabaseService.currentUser?.email ?? _str(pending['email']));
-    final String prefix = _sanitizeHandle(email.split('@').first);
-    final String baseHandle = prefix.isEmpty ? 'user' : prefix;
-    final String suffix = authUserId.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
-    final String unique = suffix.length >= 4
-        ? suffix.substring(suffix.length - 4).toLowerCase()
-        : '${DateTime.now().millisecondsSinceEpoch % 10000}';
-    final String pendingHandle = _sanitizeHandle(_str(pending['handle']));
-    final String newHandle = pendingHandle.isNotEmpty ? pendingHandle : _sanitizeHandle('${baseHandle}_$unique');
-    final String pendingName = _str(pending['displayName']).trim();
-    final String name = pendingName.isNotEmpty
-        ? pendingName
-        : (identity.name.trim().isEmpty ? 'Neighbour' : identity.name.trim());
-    final String bio = _str(pending['bio']);
-    final String statusText = _str(pending['statusText']);
-    final String accent = _str(pending['accentColor'], '#02C39A');
-    final String interestsRaw = _str(pending['interests']);
-    final String areaVal = _str(pending['area']).trim();
-    final List<String> interests = _parseInterestsList(interestsRaw);
-    if (areaVal.isNotEmpty) myArea = areaVal;
-    final UserProfile created = UserProfile(
-      id: selfId,
-      handle: newHandle,
-      displayName: name,
-      bio: bio,
-      publicKey: crypto.publicKey,
-      lastSeen: DateTime.now(),
-      lat: showOnRadar ? myLat : null,
-      lng: showOnRadar ? myLng : null,
-      area: myArea,
-      status: 'pending',
-      statusText: statusText,
-      accentColor: accent.isEmpty ? '#02C39A' : accent,
-      interests: interests,
-      deviceName: deviceName,
-      deviceOs: deviceOs,
-      appVersion: appVersion,
-      showOnRadar: showOnRadar,
-    );
-    profiles[selfId] = created;
-    handle = newHandle;
-    _cachedOwnStatus = 'pending';
-    if (name != identity.name) {
-      identity = MeshIdentity(
-        id: identity.id,
-        name: name,
-        device: identity.device,
-        createdAt: identity.createdAt,
+      final String currentEmail = accountEmail.trim().isNotEmpty
+          ? accountEmail.trim()
+          : (SupabaseService.currentEmail.trim().isNotEmpty
+              ? SupabaseService.currentEmail.trim()
+              : _str(pending['email']).trim());
+      final String pendingEmail = _str(pending['email']).trim();
+      final bool pendingMatches = pending.isNotEmpty &&
+          (pendingEmail.isEmpty ||
+              currentEmail.isEmpty ||
+              pendingEmail.toLowerCase() == currentEmail.toLowerCase());
+      final UserProfile? local = profiles[selfId];
+      final String prefix = _sanitizeHandle(currentEmail.split('@').first);
+      final String baseHandle = prefix.isEmpty ? 'user' : prefix;
+      final String suffix = selfId.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '');
+      final String unique = suffix.length >= 4
+          ? suffix.substring(suffix.length - 4).toLowerCase()
+          : '${DateTime.now().millisecondsSinceEpoch % 10000}';
+      final String pendingHandle = pendingMatches ? _sanitizeHandle(_str(pending['handle'])) : '';
+      final String localHandle = local != null && local.handle.trim().isNotEmpty
+          ? _sanitizeHandle(local.handle)
+          : _sanitizeHandle(handle);
+      final String newHandle = pendingHandle.isNotEmpty
+          ? pendingHandle
+          : (localHandle.isNotEmpty ? localHandle : _sanitizeHandle('${baseHandle}_$unique'));
+      final String pendingName = pendingMatches ? _str(pending['displayName']).trim() : '';
+      final String localName = local?.displayName.trim() ?? '';
+      final String identityName = identity.name.trim();
+      final String name = pendingName.isNotEmpty
+          ? pendingName
+          : (localName.isNotEmpty && localName != 'Neighbour'
+              ? localName
+              : (identityName.isEmpty ? 'Neighbour' : identityName));
+      final String bio = pendingMatches ? _str(pending['bio']) : (local?.bio ?? '');
+      final String statusText = pendingMatches
+          ? _str(pending['statusText'])
+          : (local?.statusText ?? '');
+      final String accentRaw = pendingMatches
+          ? _str(pending['accentColor'], '#02C39A')
+          : (local?.accentColor ?? '#02C39A');
+      final String accent = accentRaw.trim().isEmpty ? '#02C39A' : accentRaw.trim();
+      final List<String> interests = pendingMatches
+          ? _parseInterestsList(_str(pending['interests']))
+          : (local?.interests ?? const <String>[]);
+      final String areaVal = pendingMatches
+          ? _str(pending['area']).trim()
+          : (local?.area ?? myArea);
+      if (areaVal.isNotEmpty) myArea = areaVal;
+      final UserProfile created = UserProfile(
+        id: selfId,
+        handle: newHandle,
+        displayName: name,
+        bio: bio,
+        publicKey: crypto.publicKey,
+        lastSeen: DateTime.now(),
+        lat: showOnRadar ? myLat : local?.lat,
+        lng: showOnRadar ? myLng : local?.lng,
+        area: myArea,
+        status: (local != null && !pendingMatches) ? local.status : 'pending',
+        isAdmin: local?.isAdmin ?? false,
+        statusText: statusText,
+        accentColor: accent,
+        interests: interests,
+        avatarBase64: local?.avatarBase64 ?? '',
+        deviceName: deviceName,
+        deviceOs: deviceOs,
+        appVersion: appVersion,
+        showOnRadar: showOnRadar,
+        emailConfirmed: local?.emailConfirmed ?? true,
       );
-      engine.updateIdentity(identity);
-      unawaited(prefs.setString(MeshIdentity.prefsKey, jsonEncode(identity.toJson())));
-    }
-    _persistOwnProfile();
-    final String interestsDb = _interestsToDb(interests);
-    final Map<String, dynamic> fields = <String, dynamic>{
-      'id': selfId,
-      'handle': newHandle,
-      'display_name': name,
-      'bio': bio,
-      'public_key': crypto.publicKey,
-      'area': myArea,
-      'status': 'pending',
-      'status_text': statusText,
-      'accent_color': created.accentColor,
-      'interests': interestsDb,
-      'device_name': deviceName,
-      'device_os': deviceOs,
-      'app_version': appVersion,
-      'show_on_radar': showOnRadar,
-      if (showOnRadar && myLat != null && myLng != null) 'lat': myLat,
-      if (showOnRadar && myLat != null && myLng != null) 'lng': myLng,
-    };
-    final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
-    if (ok) {
-      await prefs.remove(_kPendingSignup);
-    } else {
-      _enqueueOutbox('profile_upsert', <String, dynamic>{
-        ...fields,
+      final bool replaceLocal = local == null || pendingMatches || local.handle.trim().isEmpty;
+      if (replaceLocal) {
+        profiles[selfId] = created;
+        handle = newHandle;
+        _cachedOwnStatus = created.status;
+        if (name != identity.name) {
+          identity = MeshIdentity(
+            id: identity.id,
+            name: name,
+            device: identity.device,
+            createdAt: identity.createdAt,
+          );
+          engine.updateIdentity(identity);
+          unawaited(prefs.setString(MeshIdentity.prefsKey, jsonEncode(identity.toJson())));
+        }
+        _persistOwnProfile();
+      }
+      final String interestsDb = _interestsToDb(interests);
+      final Map<String, dynamic> syncFields = <String, dynamic>{
+        'id': selfId,
+        'handle': newHandle,
+        'display_name': name,
+        'bio': bio,
+        'public_key': crypto.publicKey,
+        'area': myArea,
+        'status': 'pending',
+        'status_text': statusText,
+        'accent_color': accent,
+        'interests': interestsDb,
+        'device_name': deviceName,
+        'device_os': deviceOs,
+        'app_version': appVersion,
+        'show_on_radar': showOnRadar,
         'lat': showOnRadar ? myLat : null,
         'lng': showOnRadar ? myLng : null,
-      });
+      };
+      final ProfileSyncResult result = await SupabaseService.ensureOwnProfile(
+        id: selfId,
+        handle: newHandle,
+        displayName: name,
+        bio: bio,
+        publicKey: crypto.publicKey,
+        lat: showOnRadar ? myLat : null,
+        lng: showOnRadar ? myLng : null,
+        area: myArea,
+        status: 'pending',
+        statusText: statusText,
+        accentColor: accent,
+        interests: interestsDb,
+        deviceName: deviceName,
+        deviceOs: deviceOs,
+        appVersionValue: appVersion,
+        showOnRadar: showOnRadar,
+      );
+      if (result.inserted) {
+        await prefs.remove(_kPendingSignup);
+        profileSyncError = null;
+        final UserProfile? ownNow = profiles[selfId];
+        if (ownNow != null) ownNow.status = 'pending';
+        _cachedOwnStatus = 'pending';
+      } else if (result.ok) {
+        // Row already exists — never overwrite it with pending; load the
+        // authoritative cloud row (including admin status / is_admin).
+        await prefs.remove(_kPendingSignup);
+        profileSyncError = null;
+        final Map<String, dynamic>? row = await SupabaseService.fetchProfile(selfId);
+        if (row != null) _mergeProfileRow(row);
+      } else {
+        profileSyncError = result.error ?? 'Profile sync failed.';
+        _enqueueOutbox('profile_upsert', syncFields);
+      }
+      _persistOwnProfile();
+      return result.ok;
+    } finally {
+      profileSyncing = false;
+      _ensuringOwnProfile = false;
+      _notify();
     }
-    _notify();
+  }
+
+  /// Retries creating/syncing the signed-in user's profile row.
+  Future<bool> retryProfileSync() async {
+    if (!isLoggedIn) return false;
+    final bool ok = await _ensureOwnCloudProfile();
+    if (ok) {
+      await _updateDeviceInfoInCloud();
+    }
+    return ok;
   }
 
   Future<String> refreshAccountStatus() async {
@@ -2446,8 +2556,9 @@ class PimpoController extends ChangeNotifier {
     final Map<String, dynamic>? row = await SupabaseService.fetchProfile(selfId);
     if (row != null) {
       _mergeProfileRow(row);
-    } else if (profiles[selfId] == null) {
-      await _createOwnProfileIfMissing();
+      profileSyncError = null;
+    } else {
+      await _ensureOwnCloudProfile();
     }
     await _refreshProfiles();
     _notify();
@@ -2455,9 +2566,18 @@ class PimpoController extends ChangeNotifier {
   }
 
   Future<bool> setProfileStatus(String userId, String status) async {
-    if (!isAdmin || userId.isEmpty) return false;
+    if (!isAdmin || userId.isEmpty) {
+      adminActionError = 'Only admins can approve or reject users.';
+      _notify();
+      return false;
+    }
+    adminActionError = null;
+    // updateProfileFields uses .select(), so a 0-row RLS-blocked update now
+    // returns false instead of a fake success.
     final bool ok = await SupabaseService.updateProfileStatus(userId, status);
     if (!ok) {
+      adminActionError = SupabaseService.lastProfileError ??
+          'Could not update this user — check the admin UPDATE policy and your connection.';
       _notify();
       return false;
     }
@@ -2465,6 +2585,7 @@ class PimpoController extends ChangeNotifier {
     if (profile != null) {
       profile.status = status;
     }
+    adminActionError = null;
     _notify();
     return true;
   }
@@ -2534,6 +2655,11 @@ class PimpoController extends ChangeNotifier {
     friendRequests.clear();
     awaitingVerification = false;
     pendingVerificationEmail = '';
+    profileSyncError = null;
+    profileSyncing = false;
+    adminLoading = false;
+    adminError = null;
+    adminActionError = null;
     await prefs.remove(_kFriendRequests);
     await prefs.setBool(_kAwaitingVerification, false);
     await prefs.remove(_kPendingEmail);
@@ -2837,6 +2963,35 @@ class PimpoController extends ChangeNotifier {
       if (_upsertCloudReport(row)) changed = true;
     }
     if (changed) _notify();
+  }
+
+  /// Fetches ALL profiles (paginated, including `status = 'pending'`) for the
+  /// admin dashboard and merges them into local state. Errors are surfaced via
+  /// [adminError] instead of looking like an empty user list.
+  Future<void> refreshAdminUsers() async {
+    if (!isLoggedIn || !isAdmin || _fetchingAdminProfiles) return;
+    _fetchingAdminProfiles = true;
+    adminLoading = true;
+    adminError = null;
+    _notify();
+    try {
+      final ProfilesFetchResult result = await SupabaseService.fetchProfilesForAdmin();
+      if (_disposed) return;
+      if (!result.ok) {
+        adminError = result.error;
+        return;
+      }
+      bool changed = false;
+      for (final Map<String, dynamic> row in result.rows) {
+        if (_mergeProfileRow(row)) changed = true;
+      }
+      adminError = null;
+      if (changed) _persistAll();
+    } finally {
+      _fetchingAdminProfiles = false;
+      adminLoading = false;
+      if (!_disposed) _notify();
+    }
   }
 
   Future<bool> deleteReport(String id) async {
@@ -3357,7 +3512,7 @@ class PimpoController extends ChangeNotifier {
           Map<String, dynamic>.from(rawFields),
         );
       case 'profile_upsert':
-        return SupabaseService.upsertProfile(
+        final ProfileSyncResult ensured = await SupabaseService.ensureOwnProfile(
           id: _str(payload['id']),
           handle: _str(payload['handle']),
           displayName: _str(payload['display_name']),
@@ -3374,6 +3529,14 @@ class PimpoController extends ChangeNotifier {
           appVersionValue: payload['app_version']?.toString(),
           showOnRadar: payload['show_on_radar'] is bool ? payload['show_on_radar'] as bool : null,
         );
+        if (ensured.ok) {
+          if (profileSyncError != null) {
+            profileSyncError = null;
+            _notify();
+          }
+          if (ensured.inserted) unawaited(prefs.remove(_kPendingSignup));
+        }
+        return ensured.ok;
       case 'insert_post':
         final Object? reactions = payload['reactions'];
         final Object? poll = payload['poll'];

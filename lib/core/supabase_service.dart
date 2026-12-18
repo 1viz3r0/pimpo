@@ -6,13 +6,47 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 typedef SupabaseRowHandler = void Function(String table, Map<String, dynamic> row);
 
 class AuthOutcome {
-  const AuthOutcome.ok([this.userId, this.needsVerification = false]) : ok = true, error = null;
-  const AuthOutcome.failure(this.error, {this.needsVerification = false}) : ok = false, userId = null;
+  const AuthOutcome.ok([this.userId, this.needsVerification = false, this.warning])
+      : ok = true,
+        error = null;
+  const AuthOutcome.failure(this.error, {this.needsVerification = false})
+      : ok = false,
+        userId = null,
+        warning = null;
 
   final bool ok;
   final String? error;
   final String? userId;
   final bool needsVerification;
+  final String? warning;
+}
+
+/// Result of an insert-if-missing profile write.
+///
+/// [inserted] means the row was created now. [existing] means a row already
+/// existed and was deliberately left untouched (so an approved profile can
+/// never be reset to pending by a retrying client).
+class ProfileSyncResult {
+  const ProfileSyncResult._(this.ok, this.inserted, this.error);
+
+  const ProfileSyncResult.inserted() : this._(true, true, null);
+  const ProfileSyncResult.existing() : this._(true, false, null);
+  const ProfileSyncResult.failed(this.error) : ok = false, inserted = false;
+
+  final bool ok;
+  final bool inserted;
+  final String? error;
+}
+
+/// Result of an admin profile fetch. [error] is user-facing and non-null when
+/// the list could not be loaded (for example because RLS blocked it).
+class ProfilesFetchResult {
+  const ProfilesFetchResult({this.rows = const <Map<String, dynamic>>[], this.error});
+
+  final List<Map<String, dynamic>> rows;
+  final String? error;
+
+  bool get ok => error == null;
 }
 
 /// Thin, fail-safe wrapper around Supabase REST + Auth + Realtime + Storage.
@@ -105,6 +139,10 @@ class SupabaseService {
   static bool _initialized = false;
   static bool _online = false;
   static bool _realtimeStarted = false;
+  static String? _lastProfileError;
+
+  /// User-facing error from the most recent profile write attempt, if any.
+  static String? get lastProfileError => _lastProfileError;
   static final List<RealtimeChannel> _channels = <RealtimeChannel>[];
   static SupabaseRowHandler? onRow;
   static void Function(bool online)? onStatusChanged;
@@ -165,6 +203,50 @@ class SupabaseService {
     return 'Something went wrong. Please try again.';
   }
 
+  static String _friendlyProfileError(Object error) {
+    final String raw = error.toString().toLowerCase();
+    if (raw.contains('infinite recursion')) {
+      return 'Profile sync blocked by recursive RLS on profiles. Apply the public.is_admin() helper policies.';
+    }
+    if (raw.contains('row-level security') ||
+        raw.contains('permission denied') ||
+        raw.contains('violates row-level security')) {
+      return 'Profile could not be saved: Supabase RLS blocked the write. Apply the profiles RLS policies.';
+    }
+    if (raw.contains('duplicate key') && raw.contains('handle')) {
+      return 'That @handle is already taken. Choose another handle.';
+    }
+    if (raw.contains('duplicate key')) {
+      return 'Profile already exists for this account. Retrying sync…';
+    }
+    if (raw.contains('network') ||
+        raw.contains('socket') ||
+        raw.contains('failed host lookup') ||
+        raw.contains('timeout') ||
+        raw.contains('timed out')) {
+      return 'No internet connection. Your profile will sync automatically when you are back online.';
+    }
+    return 'Profile sync failed. Retrying will try again.';
+  }
+
+  static String _friendlyProfilesFetchError(Object error) {
+    final String raw = error.toString().toLowerCase();
+    if (raw.contains('infinite recursion')) {
+      return 'Admin user list blocked by recursive RLS on profiles. Replace it with the admin SELECT policy using public.is_admin().';
+    }
+    if (raw.contains('row-level security') || raw.contains('permission denied')) {
+      return 'Admin user list blocked by Supabase RLS. Apply the admin SELECT policy using public.is_admin().';
+    }
+    if (raw.contains('network') ||
+        raw.contains('socket') ||
+        raw.contains('failed host lookup') ||
+        raw.contains('timeout') ||
+        raw.contains('timed out')) {
+      return 'No internet connection. Could not load users.';
+    }
+    return 'Could not load users from Supabase. Check the connection and RLS policies.';
+  }
+
   static Future<AuthOutcome> signUpWithEmail({
     required String email,
     required String password,
@@ -178,44 +260,62 @@ class SupabaseService {
     String publicKey = '',
     String deviceName = '',
     String deviceOs = '',
-    String appVersion = '0.6.0',
+    String appVersion = '0.6.1',
   }) async {
     final String? emailError = validateEmail(email);
     if (emailError != null) return AuthOutcome.failure(emailError);
     if (!_ready) return const AuthOutcome.failure('Service unavailable. Please check your internet and restart.');
     try {
       final AuthResponse response = await _client!.auth
-          .signUp(email: email.trim(), password: password)
+          .signUp(
+            email: email.trim(),
+            password: password,
+            data: <String, dynamic>{
+              'handle': handle,
+              'display_name': displayName,
+              'bio': bio,
+              'status_text': statusText,
+              'accent_color': accentColor,
+              'interests': interests,
+              'area': area,
+              'public_key': publicKey,
+              'app_version': appVersion,
+            },
+          )
           .timeout(const Duration(seconds: 12));
       final User? user = response.user ?? _client!.auth.currentUser;
       if (user == null) {
         return const AuthOutcome.failure('Check your email to confirm your account, then log in.');
       }
       final bool confirmed = user.emailConfirmedAt != null;
-      final Map<String, dynamic> row = <String, dynamic>{
-        'id': user.id,
-        'handle': handle,
-        'display_name': displayName,
-        'bio': bio,
-        'status': 'pending',
-        'status_text': statusText,
-        'accent_color': accentColor,
-        'interests': interests,
-        'area': area,
-        'public_key': publicKey,
-        'last_seen': DateTime.now().toUtc().toIso8601String(),
-        if (deviceName.isNotEmpty) 'device_name': deviceName,
-        if (deviceOs.isNotEmpty) 'device_os': deviceOs,
-        'app_version': appVersion,
-      };
-      try {
-        await _client!.from('profiles').upsert(row).timeout(const Duration(seconds: 8));
-      } catch (_) {
-        // With email confirmation enabled there is no session yet; the profile
-        // is created on first verified login from the locally stored signup.
+      ProfileSyncResult profile = const ProfileSyncResult.failed(
+        'Profile will be created on first login.',
+      );
+      if (confirmed) {
+        // Session exists: create the pending profile right away. If RLS blocks
+        // it, surface the error and keep the local signup data for retry.
+        profile = await ensureOwnProfile(
+          id: user.id,
+          handle: handle,
+          displayName: displayName,
+          bio: bio,
+          publicKey: publicKey,
+          area: area,
+          status: 'pending',
+          statusText: statusText,
+          accentColor: accentColor,
+          interests: interests,
+          deviceName: deviceName,
+          deviceOs: deviceOs,
+          appVersionValue: appVersion,
+        );
       }
       _setOnline(true);
-      return AuthOutcome.ok(user.id, !confirmed);
+      return AuthOutcome.ok(
+        user.id,
+        !confirmed,
+        confirmed && !profile.ok ? profile.error : null,
+      );
     } catch (error) {
       _setOnline(false);
       return AuthOutcome.failure(_friendlyAuthError(error));
@@ -321,14 +421,65 @@ class SupabaseService {
     }
   }
 
-  static Future<bool> updateProfileFields(String id, Map<String, dynamic> fields) async {
-    if (!_ready || id.isEmpty) return false;
+  /// Fetches every visible profile for an admin, paginating past the REST
+  /// default limit so pending signups are never cut off. Returns null/empty
+  /// rows with an error when RLS or the network blocks the query.
+  static Future<ProfilesFetchResult> fetchProfilesForAdmin() async {
+    if (!_ready) {
+      return const ProfilesFetchResult(
+        error: 'Service unavailable. Check your internet and restart.',
+      );
+    }
+    const int pageSize = 500;
+    const int maxPages = 20;
+    final List<Map<String, dynamic>> out = <Map<String, dynamic>>[];
     try {
-      await _client!.from('profiles').update(fields).eq('id', id).timeout(const Duration(seconds: 6));
+      for (int page = 0; page < maxPages; page++) {
+        final int from = page * pageSize;
+        final List<dynamic> rows = await _client!
+            .from('profiles')
+            .select()
+            .order('last_seen', ascending: false)
+            .range(from, from + pageSize - 1)
+            .timeout(const Duration(seconds: 8));
+        out.addAll(
+          rows.whereType<Map>().map((Map row) => Map<String, dynamic>.from(row)),
+        );
+        if (rows.length < pageSize) break;
+      }
       _setOnline(true);
-      return true;
-    } catch (_) {
+      return ProfilesFetchResult(rows: out);
+    } catch (error) {
       _setOnline(false);
+      return ProfilesFetchResult(rows: out, error: _friendlyProfilesFetchError(error));
+    }
+  }
+
+  static Future<bool> updateProfileFields(String id, Map<String, dynamic> fields) async {
+    if (!_ready || id.isEmpty) {
+      _lastProfileError = 'Service unavailable. Check your internet and restart.';
+      return false;
+    }
+    try {
+      final List<dynamic> rows = await _client!
+          .from('profiles')
+          .update(fields)
+          .eq('id', id)
+          .select()
+          .timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      // RLS can silently filter an UPDATE to 0 rows; only report success when
+      // the row was actually updated and returned.
+      if (rows.isEmpty) {
+        _lastProfileError =
+            'Profile update changed 0 rows — Supabase RLS blocked it or the profile row does not exist yet.';
+        return false;
+      }
+      _lastProfileError = null;
+      return true;
+    } catch (error) {
+      _setOnline(false);
+      _lastProfileError = _friendlyProfileError(error);
       return false;
     }
   }
@@ -453,6 +604,75 @@ class SupabaseService {
     } catch (_) {
       _setOnline(false);
       return null;
+    }
+  }
+
+  /// Inserts the user's profile only if it does not already exist.
+  ///
+  /// Uses `ignoreDuplicates` so a retrying client can never overwrite an
+  /// already-approved row with `status = 'pending'`. The `.select()` result
+  /// distinguishes an insert from an existing row and propagates RLS errors.
+  static Future<ProfileSyncResult> ensureOwnProfile({
+    required String id,
+    required String handle,
+    required String displayName,
+    String bio = '',
+    String publicKey = '',
+    double? lat,
+    double? lng,
+    String area = '',
+    String status = 'pending',
+    String? statusText,
+    String? accentColor,
+    String? interests,
+    String? deviceName,
+    String? deviceOs,
+    String? appVersionValue,
+    bool? showOnRadar,
+  }) async {
+    if (!_ready) {
+      return const ProfileSyncResult.failed(
+        'Service unavailable. Check your internet and restart.',
+      );
+    }
+    try {
+      final Map<String, dynamic> row = <String, dynamic>{
+        'id': id,
+        'handle': handle,
+        'display_name': displayName,
+        'bio': bio,
+        'public_key': publicKey,
+        'status': status,
+        'last_seen': DateTime.now().toUtc().toIso8601String(),
+        if (statusText != null) 'status_text': statusText,
+        if (accentColor != null) 'accent_color': accentColor,
+        if (interests != null) 'interests': interests,
+        if (deviceName != null && deviceName.isNotEmpty) 'device_name': deviceName,
+        if (deviceOs != null && deviceOs.isNotEmpty) 'device_os': deviceOs,
+        if (appVersionValue != null && appVersionValue.isNotEmpty) 'app_version': appVersionValue,
+        if (showOnRadar != null) 'show_on_radar': showOnRadar,
+      };
+      if (lat != null && lng != null) {
+        row['lat'] = lat;
+        row['lng'] = lng;
+        row['area'] = area;
+      } else if (area.isNotEmpty) {
+        row['area'] = area;
+      }
+      final List<dynamic> inserted = await _client!
+          .from('profiles')
+          .upsert(row, ignoreDuplicates: true)
+          .select()
+          .timeout(const Duration(seconds: 8));
+      _setOnline(true);
+      _lastProfileError = null;
+      return inserted.isEmpty
+          ? const ProfileSyncResult.existing()
+          : const ProfileSyncResult.inserted();
+    } catch (error) {
+      _setOnline(false);
+      _lastProfileError = _friendlyProfileError(error);
+      return ProfileSyncResult.failed(_lastProfileError!);
     }
   }
 

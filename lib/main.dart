@@ -178,6 +178,17 @@ class _PimpoShellState extends State<PimpoShell> {
                       _TopBar(controller: c),
                       if (c.availableUpdate != null) _UpdateBanner(controller: c),
                       if (c.backupWarningActive) _BackupBanner(controller: c),
+                      if (c.profileSyncError != null)
+                        PimpoNoticeBanner(
+                          title: 'Profile not synced',
+                          message: c.profileSyncError!,
+                          icon: Icons.cloud_off_rounded,
+                          color: PimpoColors.amber,
+                          actionLabel: 'Retry',
+                          busy: c.profileSyncing,
+                          onAction: () => unawaited(c.retryProfileSync()),
+                          margin: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+                        ),
                       Expanded(
                         child: Container(
                           color: context.pBg,

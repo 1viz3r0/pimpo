@@ -377,6 +377,92 @@ class PimpoCard extends StatelessWidget {
   }
 }
 
+/// Compact inline banner for non-fatal warnings with an optional action.
+/// Used for profile sync failures and other retryable cloud errors.
+class PimpoNoticeBanner extends StatelessWidget {
+  const PimpoNoticeBanner({
+    super.key,
+    required this.message,
+    this.title,
+    this.icon = Icons.warning_amber_rounded,
+    this.color = PimpoColors.amber,
+    this.actionLabel,
+    this.onAction,
+    this.busy = false,
+    this.margin,
+  });
+
+  final String message;
+  final String? title;
+  final IconData icon;
+  final Color color;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  final bool busy;
+  final EdgeInsetsGeometry? margin;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      margin: margin,
+      padding: const EdgeInsets.fromLTRB(13, 11, 11, 11),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: context.pDark ? 0.16 : 0.12),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(icon, size: 18, color: color),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    if (title != null && title!.trim().isNotEmpty) ...<Widget>[
+                      Text(
+                        title!,
+                        style: context.pStyle(size: 12, weight: FontWeight.w800, color: color, height: 1.3),
+                      ),
+                      const SizedBox(height: 2),
+                    ],
+                    Text(
+                      message,
+                      style: context.pStyle(
+                        size: 11.5,
+                        weight: FontWeight.w600,
+                        color: context.pInk,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          if (onAction != null && actionLabel != null) ...<Widget>[
+            const SizedBox(height: 9),
+            GradientButton(
+              label: busy ? 'Retrying…' : actionLabel!,
+              icon: Icons.refresh_rounded,
+              height: 32,
+              fontSize: 10.5,
+              radius: 10,
+              padding: const EdgeInsets.symmetric(horizontal: 11),
+              onPressed: busy ? null : onAction,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class GradientButton extends StatelessWidget {
   const GradientButton({
     super.key,

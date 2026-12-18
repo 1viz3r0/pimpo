@@ -59,6 +59,7 @@ class _AuthScreenState extends State<AuthScreen> {
   bool _busy = false;
   bool _obscure = true;
   String? _error;
+  String? _warning;
 
   @override
   void dispose() {
@@ -94,6 +95,7 @@ class _AuthScreenState extends State<AuthScreen> {
     setState(() {
       _busy = false;
       _error = outcome.ok ? null : outcome.error;
+      _warning = outcome.ok ? outcome.warning : null;
     });
   }
 
@@ -135,6 +137,7 @@ class _AuthScreenState extends State<AuthScreen> {
                       setState(() {
                         _signUp = index == 1;
                         _error = null;
+                        _warning = null;
                       });
                     },
                     expand: true,
@@ -232,6 +235,31 @@ class _AuthScreenState extends State<AuthScreen> {
                                   child: Text(
                                     _error!,
                                     style: context.pStyle(size: 12, weight: FontWeight.w600, color: PimpoColors.coral),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                        if (_warning != null) ...<Widget>[
+                          const SizedBox(height: 12),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(11),
+                            decoration: BoxDecoration(
+                              color: PimpoColors.amber.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: PimpoColors.amber.withValues(alpha: 0.40)),
+                            ),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                const Icon(Icons.warning_amber_rounded, size: 17, color: PimpoColors.amber),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _warning!,
+                                    style: context.pStyle(size: 12, weight: FontWeight.w600, color: PimpoColors.amber),
                                   ),
                                 ),
                               ],
@@ -362,6 +390,17 @@ class _PendingApprovalScreenState extends State<PendingApprovalScreen> {
                       textAlign: TextAlign.center,
                       style: context.pStyle(size: 13, color: context.pMuted, height: 1.5),
                     ),
+                    if (c.profileSyncError != null) ...<Widget>[
+                      const SizedBox(height: 14),
+                      PimpoNoticeBanner(
+                        title: 'Profile not synced',
+                        message: c.profileSyncError!,
+                        icon: Icons.cloud_off_rounded,
+                        actionLabel: 'Retry',
+                        busy: c.profileSyncing,
+                        onAction: () => unawaited(c.retryProfileSync()),
+                      ),
+                    ],
                     const SizedBox(height: 18),
                     Container(
                       width: double.infinity,
