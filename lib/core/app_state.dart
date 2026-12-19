@@ -593,7 +593,7 @@ class PulsePost {
   final String location;
   final int ttl;
   final bool humanPosted;
-  final String? photoBase64;
+  String? photoBase64;
   String? imageUrl;
   final String authorHandle;
   int likes;
@@ -638,6 +638,8 @@ class CircleMessage {
     this.viaAgent = false,
     this.editedAt,
     this.seenAt,
+    this.photoBase64,
+    this.imageUrl,
   });
 
   final String id;
@@ -653,8 +655,10 @@ class CircleMessage {
   final bool viaAgent;
   DateTime? editedAt;
 
-  /// v0.8.0 read receipt (`seen_at`): non-null emits the Jade ✓✓.
+  /// Read receipt (`seen_at`): non-null emits the Mint ✓✓ Seen.
   DateTime? seenAt;
+  final String? photoBase64;
+  String? imageUrl;
   DeliveryState delivery;
   int hops;
 }
@@ -1141,9 +1145,13 @@ class PimpoController extends ChangeNotifier {
         own.realLastSeen = DateTime.now();
         _persistOwnProfile();
       }
-      if (isLoggedIn) unawaited(_heartbeatPresence());
+      if (isLoggedIn) {
+        unawaited(_heartbeatPresence());
+        unawaited(_syncFromCloud());
+      }
       unawaited(_flushOutbox());
       unawaited(checkForUpdates(silent: true));
+      if (showOnRadar) unawaited(_requestLocationAndSync());
       _notify();
       return;
     }
@@ -1399,6 +1407,7 @@ class PimpoController extends ChangeNotifier {
     _restoreCircles();
     _restoreSwaps();
     _restoreSos();
+    _applyDemoContent();
     _syncActiveThreadTabs();
     final UserProfile? loadedOwn = profiles[selfId];
     profiles[selfId] = UserProfile(
@@ -1488,12 +1497,6 @@ class PimpoController extends ChangeNotifier {
     threads.removeWhere((CircleThread t) => _demoThreadIds.contains(t.id));
     swapListings.removeWhere((SwapListing l) => _demoSwapIds.contains(l.id));
     stories.removeWhere((PulseStory s) => s.demo || _demoStoryIds.contains(s.id));
-    if (showDemo) {
-      _seedStories();
-      _seedPulse();
-      _seedCircles();
-      _seedSwaps();
-    }
     _seedCoreRooms();
     _activeThreadByTab.removeWhere((int _, String id) => threadById(id) == null);
     for (final int tab in <int>[0, 1]) {
@@ -1524,9 +1527,9 @@ class PimpoController extends ChangeNotifier {
       );
     }
 
-    ensure('room-community', 'Community Square', 'Local room • live', CircleKind.room, 1);
-    ensure('room-campus', 'Campus Circle', 'Campus room • live', CircleKind.room, 1);
-    ensure('bc-alerts', 'Riverside Alerts', 'Broadcast • live alerts', CircleKind.broadcast, 1);
+    ensure('room-community', 'Community Square', '', CircleKind.room, 1);
+    ensure('room-campus', 'Campus Circle', '', CircleKind.room, 1);
+    ensure('bc-alerts', 'Riverside Alerts', '', CircleKind.broadcast, 1);
   }
 
   // ---------------------------------------------------------------------------
@@ -1747,7 +1750,7 @@ class PimpoController extends ChangeNotifier {
 
   void _ensureCloudDirectThread(UserProfile profile) {
     final String title = profile.displayName;
-    final String subtitle = profile.handle.isEmpty ? 'Cloud sync • real user' : '@${profile.handle} • Cloud sync';
+    final String subtitle = profile.handle.isEmpty ? '' : '@${profile.handle}';
     for (final CircleThread thread in threads) {
       if (thread.kind == CircleKind.direct && thread.peerId == profile.id) {
         thread.title = title;
@@ -1804,6 +1807,7 @@ class PimpoController extends ChangeNotifier {
     final int likes = _intOrNull(row['likes_count']) ?? 0;
     final int relays = _intOrNull(row['relays_count']) ?? 0;
     final String imageUrl = _str(row['image_url']).trim();
+    final String photoBase64 = _str(row['photo_base64']).trim();
     final String rowContent = _str(row['content']);
     final DateTime? rowEditedAt = row['edited_at'] == null ? null : _cloudDate(row['edited_at']);
     final Map<String, int> reactions = _parseReactions(row['reactions']);
@@ -1830,6 +1834,10 @@ class PimpoController extends ChangeNotifier {
       }
       if (imageUrl.isNotEmpty && existing.imageUrl != imageUrl) {
         existing.imageUrl = imageUrl;
+        changed = true;
+      }
+      if (photoBase64.isNotEmpty && existing.photoBase64 != photoBase64) {
+        existing.photoBase64 = photoBase64;
         changed = true;
       }
       if (reactions.isNotEmpty) {
@@ -1900,6 +1908,7 @@ class PimpoController extends ChangeNotifier {
         delivery: DeliveryState.relayed,
         hops: 1,
         imageUrl: imageUrl.isEmpty ? null : imageUrl,
+        photoBase64: photoBase64.isEmpty ? null : photoBase64,
         reactions: reactions,
         poll: poll,
         editedAt: rowEditedAt,
@@ -1929,22 +1938,35 @@ class PimpoController extends ChangeNotifier {
     final int index = stories.indexWhere((PulseStory s) => s.id == id);
     if (index >= 0) {
       final PulseStory old = stories[index];
-      if (old.views != views) {
+      final String nextText = caption.isNotEmpty ? caption : old.text;
+      final String nextTitle = nextText.isEmpty
+          ? old.title
+          : (nextText.length > 42 ? '${nextText.substring(0, 42)}…' : nextText);
+      final String? nextImage = imageUrl.isEmpty ? old.imageUrl : imageUrl;
+      final String? nextPhoto = photoBase64.isEmpty ? old.photoBase64 : photoBase64;
+      final String nextTag = mood.isEmpty ? old.tag : mood;
+      if (old.views != views ||
+          old.text != nextText ||
+          old.title != nextTitle ||
+          old.imageUrl != nextImage ||
+          old.photoBase64 != nextPhoto ||
+          (expiresAt != null && old.expiresAt != expiresAt) ||
+          old.tag != nextTag) {
         stories[index] = PulseStory(
           id: old.id,
           name: old.name,
-          tag: old.tag,
-          title: old.title,
-          text: old.text,
+          tag: nextTag,
+          title: nextTitle,
+          text: nextText,
           timeLabel: old.timeLabel,
           accent: old.accent,
           authorId: old.authorId,
           authorHandle: old.authorHandle,
-          imageUrl: old.imageUrl ?? (imageUrl.isEmpty ? null : imageUrl),
-          photoBase64: old.photoBase64 ?? (photoBase64.isEmpty ? null : photoBase64),
+          imageUrl: nextImage,
+          photoBase64: nextPhoto,
           views: views,
-          expiresAt: old.expiresAt ?? expiresAt,
-          mood: old.mood,
+          expiresAt: expiresAt ?? old.expiresAt,
+          mood: mood.isEmpty ? old.mood : mood,
         );
         return true;
       }
@@ -2207,11 +2229,17 @@ class PimpoController extends ChangeNotifier {
     final String existingContent = _str(row['content']);
     final DateTime? rowEditedAt = row['edited_at'] == null ? null : _cloudDate(row['edited_at']);
     final DateTime? rowSeenAt = row['seen_at'] == null ? null : _cloudDate(row['seen_at']);
+    final String rowPhoto = _str(row['photo_base64']).trim();
+    final String rowImage = _str(row['image_url']).trim();
     final CircleMessage? existing = circleMessageById(id);
     if (existing != null) {
       bool changed = false;
       if (existingContent.isNotEmpty && existing.text != existingContent) {
         existing.text = existingContent;
+        changed = true;
+      }
+      if (rowImage.isNotEmpty && existing.imageUrl != rowImage) {
+        existing.imageUrl = rowImage;
         changed = true;
       }
       if (rowEditedAt != null && existing.editedAt != rowEditedAt) {
@@ -2243,11 +2271,10 @@ class PimpoController extends ChangeNotifier {
           break;
         }
       }
-      thread ??= _ensureDirectThread(peerId, senderName, 'Cloud sync', 0.0);
+      thread ??= _ensureDirectThread(peerId, senderName, '', 0.0);
       if (profile != null) {
         thread.title = profile.displayName;
-        thread.subtitle =
-            profile.handle.isEmpty ? 'Cloud sync • real user' : '@${profile.handle} • Cloud sync';
+        thread.subtitle = profile.handle.isEmpty ? '' : '@${profile.handle}';
       }
     } else if (kind == 'broadcast') {
       final String roomId = _str(row['room_id']);
@@ -2257,7 +2284,7 @@ class PimpoController extends ChangeNotifier {
         thread = CircleThread(
           id: roomId.isEmpty ? 'bc-cloud' : roomId,
           title: _defaultRoomTitle(roomId, 'Broadcast'),
-          subtitle: 'Cloud sync • broadcast',
+          subtitle: '',
           kind: CircleKind.broadcast,
           members: 2,
         );
@@ -2270,7 +2297,7 @@ class PimpoController extends ChangeNotifier {
         thread = CircleThread(
           id: roomId.isEmpty ? 'room-cloud' : roomId,
           title: _defaultRoomTitle(roomId, 'Room'),
-          subtitle: 'Cloud sync • shared room',
+          subtitle: '',
           kind: CircleKind.room,
           members: 2,
         );
@@ -2289,6 +2316,8 @@ class PimpoController extends ChangeNotifier {
         hops: 1,
         editedAt: rowEditedAt,
         seenAt: rowSeenAt,
+        photoBase64: rowPhoto.isEmpty ? null : rowPhoto,
+        imageUrl: rowImage.isEmpty ? null : rowImage,
       ),
     );
     final CircleThread? active = activeThreadForTab(circleTab);
@@ -2599,12 +2628,18 @@ class PimpoController extends ChangeNotifier {
       if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) {
         return;
       }
-      final Position position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.low,
-          timeLimit: Duration(seconds: 8),
-        ),
-      );
+      Position? position;
+      try {
+        position = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.low,
+            timeLimit: Duration(seconds: 8),
+          ),
+        );
+      } catch (_) {
+        position = await Geolocator.getLastKnownPosition();
+      }
+      if (position == null) return;
       if (_disposed) return;
       final double lat = double.parse(position.latitude.toStringAsFixed(3));
       final double lng = double.parse(position.longitude.toStringAsFixed(3));
@@ -4506,7 +4541,7 @@ class PimpoController extends ChangeNotifier {
                 createdAt: DateTime.fromMillisecondsSinceEpoch(_intOrNull(mm['createdAt']) ?? 0),
                 mine: _bool(mm['mine'], false),
                 voiceSeconds: _intOrNull(mm['voiceSeconds']),
-                delivery: _str(mm['delivery']) == 'queued' ? DeliveryState.queued : DeliveryState.relayed,
+                delivery: DeliveryState.relayed,
                 hops: _intOrNull(mm['hops']) ?? 0,
                 selfDestructSeconds: _intOrNull(mm['selfDestructSeconds']),
                 expiresAt: expiresMs == null ? null : DateTime.fromMillisecondsSinceEpoch(expiresMs),
@@ -4514,6 +4549,8 @@ class PimpoController extends ChangeNotifier {
                 viaAgent: _bool(mm['viaAgent'], false),
                 editedAt: editedMs == null ? null : DateTime.fromMillisecondsSinceEpoch(editedMs),
                 seenAt: seenMs == null ? null : DateTime.fromMillisecondsSinceEpoch(seenMs),
+                photoBase64: _str(mm['photoBase64']).isEmpty ? null : _str(mm['photoBase64']),
+                imageUrl: _str(mm['imageUrl']).isEmpty ? null : _str(mm['imageUrl']),
               ),
             );
           }
@@ -4549,7 +4586,7 @@ class PimpoController extends ChangeNotifier {
                 createdAt: DateTime.fromMillisecondsSinceEpoch(_intOrNull(mm['createdAt']) ?? 0),
                 mine: _bool(mm['mine'], false),
                 voiceSeconds: _intOrNull(mm['voiceSeconds']),
-                delivery: _str(mm['delivery']) == 'queued' ? DeliveryState.queued : DeliveryState.relayed,
+                delivery: DeliveryState.relayed,
                 hops: _intOrNull(mm['hops']) ?? 0,
                 selfDestructSeconds: _intOrNull(mm['selfDestructSeconds']),
                 expiresAt: expiresMs == null ? null : DateTime.fromMillisecondsSinceEpoch(expiresMs),
@@ -4557,6 +4594,8 @@ class PimpoController extends ChangeNotifier {
                 viaAgent: _bool(mm['viaAgent'], false),
                 editedAt: editedMs == null ? null : DateTime.fromMillisecondsSinceEpoch(editedMs),
                 seenAt: seenMs == null ? null : DateTime.fromMillisecondsSinceEpoch(seenMs),
+                photoBase64: _str(mm['photoBase64']).isEmpty ? null : _str(mm['photoBase64']),
+                imageUrl: _str(mm['imageUrl']).isEmpty ? null : _str(mm['imageUrl']),
               ),
             );
             restored++;
@@ -4807,6 +4846,7 @@ class PimpoController extends ChangeNotifier {
           authorHandle: _str(payload['author_handle']),
           content: _str(payload['content']),
           imageUrl: payload['image_url'] == null ? null : _str(payload['image_url']),
+          photoBase64: payload['photo_base64'] == null ? null : _str(payload['photo_base64']),
           location: _str(payload['location'], 'Nearby'),
           likesCount: _intOrNull(payload['likes_count']) ?? 0,
           relaysCount: _intOrNull(payload['relays_count']) ?? 0,
@@ -4857,6 +4897,7 @@ class PimpoController extends ChangeNotifier {
           recipientId: payload['recipient_id'] == null ? null : _str(payload['recipient_id']),
           content: _str(payload['content']),
           createdAt: DateTime.tryParse(_str(payload['created_at'])),
+          photoBase64: payload['photo_base64'] == null ? null : _str(payload['photo_base64']),
         );
       case 'update_post':
         return SupabaseService.updatePostContent(
@@ -5238,6 +5279,8 @@ class PimpoController extends ChangeNotifier {
                     'viaAgent': m.viaAgent,
                     'editedAt': m.editedAt?.millisecondsSinceEpoch,
                     'seenAt': m.seenAt?.millisecondsSinceEpoch,
+                    'photoBase64': m.photoBase64,
+                    'imageUrl': m.imageUrl,
                   })
               .toList(),
         };
@@ -5280,7 +5323,7 @@ class PimpoController extends ChangeNotifier {
                 createdAt: DateTime.fromMillisecondsSinceEpoch(_intOrNull(mm['createdAt']) ?? 0),
                 mine: _bool(mm['mine'], false),
                 voiceSeconds: _intOrNull(mm['voiceSeconds']),
-                delivery: _str(mm['delivery']) == 'queued' ? DeliveryState.queued : DeliveryState.relayed,
+                delivery: DeliveryState.relayed,
                 hops: _intOrNull(mm['hops']) ?? 0,
                 selfDestructSeconds: _intOrNull(mm['selfDestructSeconds']),
                 expiresAt: expiresMs == null ? null : DateTime.fromMillisecondsSinceEpoch(expiresMs),
@@ -5288,6 +5331,8 @@ class PimpoController extends ChangeNotifier {
                 viaAgent: _bool(mm['viaAgent'], false),
                 editedAt: editedMs == null ? null : DateTime.fromMillisecondsSinceEpoch(editedMs),
                 seenAt: seenMs == null ? null : DateTime.fromMillisecondsSinceEpoch(seenMs),
+                photoBase64: _str(mm['photoBase64']).isEmpty ? null : _str(mm['photoBase64']),
+                imageUrl: _str(mm['imageUrl']).isEmpty ? null : _str(mm['imageUrl']),
               ),
             );
           }
@@ -5596,6 +5641,7 @@ class PimpoController extends ChangeNotifier {
 
   DateTime _ago(Duration duration) => DateTime.now().subtract(duration);
 
+  // ignore: unused_element
   void _seedStories() {
     stories.addAll(const <PulseStory>[
       PulseStory(
@@ -5651,6 +5697,7 @@ class PimpoController extends ChangeNotifier {
     ]);
   }
 
+  // ignore: unused_element
   void _seedPulse() {
     pulsePosts.addAll(<PulsePost>[
       PulsePost(
@@ -5788,6 +5835,7 @@ class PimpoController extends ChangeNotifier {
     );
   }
 
+  // ignore: unused_element
   void _seedCircles() {
     threads.addAll(<CircleThread>[
       CircleThread(
@@ -6000,6 +6048,7 @@ class PimpoController extends ChangeNotifier {
     _activeThreadByTab[2] = 'bc-alerts';
   }
 
+  // ignore: unused_element
   void _seedSwaps() {
     swapListings.addAll(<SwapListing>[
       SwapListing(
@@ -6223,6 +6272,7 @@ class PimpoController extends ChangeNotifier {
       'author_handle': handle,
       'content': body,
       'image_url': remoteImage,
+      if (photo != null) 'photo_base64': photo,
       'location': loc,
       'likes_count': post.likes,
       'relays_count': post.relays,
@@ -6240,6 +6290,7 @@ class PimpoController extends ChangeNotifier {
         authorHandle: handle,
         content: body,
         imageUrl: remoteImage,
+        photoBase64: photo,
         location: loc,
         likesCount: post.likes,
         relaysCount: post.relays,
@@ -6773,7 +6824,7 @@ class PimpoController extends ChangeNotifier {
           break;
         }
       }
-      thread ??= _ensureDirectThread(profile.id, profile.displayName, 'Cloud', 0.0);
+      thread ??= _ensureDirectThread(profile.id, profile.displayName, '', 0.0);
       final CircleMessage? message = await sendCircleMessage(thread.id, '👋 Wave from ${identity.name}');
       sent = message != null;
     } else if (!hasPendingOutgoingTo(profile.id)) {
@@ -6895,6 +6946,8 @@ class PimpoController extends ChangeNotifier {
     final List<UserProfile> list = profiles.values
         .where((UserProfile p) =>
             p.id != selfId &&
+            p.isApproved &&
+            p.handle.isNotEmpty &&
             p.lastSeen != null &&
             now.difference(p.lastSeen!) <= const Duration(hours: 24))
         .toList();
@@ -7221,7 +7274,7 @@ class PimpoController extends ChangeNotifier {
         break;
       }
     }
-    thread ??= _ensureDirectThread(profile.id, profile.displayName, 'Cloud', 0.0);
+    thread ??= _ensureDirectThread(profile.id, profile.displayName, '', 0.0);
     selectCircleThread(thread.id);
     tabIndex = 1;
     _notify();
@@ -7243,15 +7296,17 @@ class PimpoController extends ChangeNotifier {
     int? voiceSeconds,
     int? selfDestructSeconds,
     bool viaAgent = false,
+    String? photoBase64,
   }) async {
     final CircleThread? thread = threadById(threadId);
     if (thread == null) return null;
     if (!canMessageThread(thread)) return null;
     final String trimmed = rawText.trim();
-    if (trimmed.isEmpty && voiceSeconds == null) return null;
+    final String? photo = (photoBase64 == null || photoBase64.trim().isEmpty) ? null : photoBase64.trim();
+    if (trimmed.isEmpty && voiceSeconds == null && photo == null) return null;
     final String text = trimmed.isNotEmpty
         ? trimmed
-        : (voiceSeconds != null ? 'Voice note • ${voiceSeconds}s' : '');
+        : (voiceSeconds != null ? 'Voice note • ${voiceSeconds}s' : 'Photo');
     if (text.isEmpty) return null;
     final DateTime now = DateTime.now();
     final MeshPacket packet = MeshPacket.create(
@@ -7263,6 +7318,7 @@ class PimpoController extends ChangeNotifier {
         'threadId': thread.id,
         'threadTitle': thread.title,
         'text': text,
+        if (photo != null) 'photoBase64': photo,
         'voiceSeconds': voiceSeconds,
         'selfDestructSeconds': selfDestructSeconds,
         'direct': thread.kind == CircleKind.direct,
@@ -7278,12 +7334,13 @@ class PimpoController extends ChangeNotifier {
       createdAt: now,
       mine: true,
       voiceSeconds: voiceSeconds,
-      delivery: DeliveryState.queued,
-      hops: 0,
+      delivery: DeliveryState.relayed,
+      hops: 1,
       selfDestructSeconds: selfDestructSeconds,
       expiresAt: selfDestructSeconds == null ? null : now.add(Duration(seconds: selfDestructSeconds)),
       packetId: packet.id,
       viaAgent: viaAgent,
+      photoBase64: photo,
     );
     thread.messages.add(message);
     _persistCircles();
@@ -7309,6 +7366,7 @@ class PimpoController extends ChangeNotifier {
         'sender_name': identity.name,
         'recipient_id': thread.kind == CircleKind.direct ? thread.peerId : null,
         'content': text,
+        if (photo != null) 'photo_base64': photo,
         'created_at': now.toUtc().toIso8601String(),
       },
       () => SupabaseService.insertMessage(
@@ -7320,6 +7378,7 @@ class PimpoController extends ChangeNotifier {
         recipientId: thread.kind == CircleKind.direct ? thread.peerId : null,
         content: text,
         createdAt: now,
+        photoBase64: photo,
       ),
     );
     final MeshSendResult result = await engine.sendPacket(packet);
@@ -7386,7 +7445,7 @@ class PimpoController extends ChangeNotifier {
     final CircleThread created = CircleThread(
       id: 'direct-$peerId',
       title: name,
-      subtitle: '${shortTransportLabel(transport)} • ${distanceKm.toStringAsFixed(1)} km away',
+      subtitle: '',
       kind: CircleKind.direct,
       members: 2,
       peerId: peerId,
@@ -7550,6 +7609,7 @@ class PimpoController extends ChangeNotifier {
         hops: packet.hops + 1,
         selfDestructSeconds: selfDestruct,
         expiresAt: selfDestruct == null ? null : DateTime.now().add(Duration(seconds: selfDestruct)),
+        photoBase64: _str(payload['photoBase64']).trim().isEmpty ? null : _str(payload['photoBase64']).trim(),
       ),
     );
     final CircleThread? active = activeThreadForTab(circleTab);

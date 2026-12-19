@@ -54,13 +54,15 @@ class RadarScreen extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text('Radar', style: context.pStyle(size: 22, weight: FontWeight.w800, letterSpacing: -0.5)),
-                      const SizedBox(height: 2),
-                      Text(
-                        hasLocation
-                            ? '${inRange.length} nearby · ${controller.radarRadiusKm.round()} km radius'
-                            : 'Location off · enable to see distance',
-                        style: context.pMono(size: 9.5, color: context.pMuted),
+                      Row(
+                        children: <Widget>[
+                          Container(width: 5, height: 20, color: PimpoColors.cobalt),
+                          const SizedBox(width: 7),
+                          Text(
+                            'PIMPO // RADAR',
+                            style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -69,7 +71,7 @@ class RadarScreen extends StatelessWidget {
                   icon: controller.radarLocating ? Icons.sync_rounded : Icons.my_location_rounded,
                   tooltip: 'Refresh location',
                   size: 38,
-                  color: PimpoColors.jade,
+                  color: PimpoColors.vermilion,
                   onTap: controller.radarLocating
                       ? null
                       : () async {
@@ -86,20 +88,16 @@ class RadarScreen extends StatelessWidget {
             const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-              decoration: BoxDecoration(
-                color: context.pCard,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: context.pLine),
-              ),
+              decoration: context.pZineCard(radius: 4),
               child: Column(
                 children: <Widget>[
                   Row(
                     children: <Widget>[
-                      const Icon(Icons.radar_rounded, size: 17, color: PimpoColors.jade),
+                      const Icon(Icons.radar_rounded, size: 17, color: PimpoColors.vermilion),
                       const SizedBox(width: 6),
                       Text('Radius', style: context.pStyle(size: 12, weight: FontWeight.w700)),
                       const Spacer(),
-                      Text('${controller.radarRadiusKm.round()} km', style: context.pMono(size: 11, weight: FontWeight.w800, color: PimpoColors.jade)),
+                      Text('${controller.radarRadiusKm.round()} km', style: context.pMono(size: 11, weight: FontWeight.w800, color: PimpoColors.vermilion)),
                     ],
                   ),
                   Slider(
@@ -107,7 +105,7 @@ class RadarScreen extends StatelessWidget {
                     min: 1,
                     max: 50,
                     divisions: 49,
-                    activeColor: PimpoColors.jade,
+                    activeColor: PimpoColors.vermilion,
                     onChanged: controller.setRadarRadiusKm,
                   ),
                   Row(
@@ -116,9 +114,9 @@ class RadarScreen extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
-                            Text('Visible on Radar', style: context.pStyle(size: 11.5, weight: FontWeight.w700)),
+                            Text('Show on Radar', style: context.pStyle(size: 11.5, weight: FontWeight.w700)),
                             Text(
-                              controller.showOnRadar ? 'Neighbours can find you' : 'You are hidden',
+                              controller.showOnRadar ? 'Visible' : 'Hidden',
                               style: context.pMono(size: 8.5, color: context.pMuted),
                             ),
                           ],
@@ -126,7 +124,7 @@ class RadarScreen extends StatelessWidget {
                       ),
                       PimpoToggle(
                         value: controller.showOnRadar,
-                        activeColor: PimpoColors.jade,
+                        activeColor: PimpoColors.mint,
                         onChanged: (bool value) => controller.setShowOnRadar(value),
                       ),
                     ],
@@ -141,7 +139,7 @@ class RadarScreen extends StatelessWidget {
                   child: V8PillButton(
                     label: 'My QR Pass',
                     icon: Icons.qr_code_2_rounded,
-                    color: PimpoColors.persimmon,
+                    color: PimpoColors.cobalt,
                     filled: true,
                     height: 40,
                     fontSize: 11,
@@ -168,10 +166,9 @@ class RadarScreen extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 16),
-            V8SectionHeader(
+            const V8SectionHeader(
               title: 'Nearby',
-              subtitle: 'Tap to wave · hold to view profile',
-              accent: PimpoColors.jade,
+              accent: PimpoColors.vermilion,
               icon: Icons.people_alt_rounded,
             ),
             const SizedBox(height: 8),
@@ -179,9 +176,6 @@ class RadarScreen extends StatelessWidget {
               V8EmptyHint(
                 icon: Icons.radar_rounded,
                 title: hasLocation ? 'No one in range' : 'Location needed',
-                message: hasLocation
-                    ? 'Slide the radius up to 50 km or check back soon.'
-                    : 'Allow location so Radar can place neighbours around you.',
               )
             else
               for (final (UserProfile profile, double? distance) in inRange)
@@ -224,8 +218,8 @@ class _RadarScope extends StatelessWidget {
                   size: Size.square(size),
                   painter: _RadarPainter(
                     line: context.pLine,
-                    ring: PimpoColors.jade.withValues(alpha: context.pDark ? 0.25 : 0.35),
-                    sweep: PimpoColors.jade.withValues(alpha: context.pDark ? 0.10 : 0.14),
+                    ring: PimpoColors.vermilion.withValues(alpha: context.pDark ? 0.35 : 0.45),
+                    sweep: PimpoColors.vermilion.withValues(alpha: context.pDark ? 0.14 : 0.18),
                   ),
                 ),
                 Positioned(
@@ -241,7 +235,7 @@ class _RadarScope extends StatelessWidget {
                   top: 10,
                   child: PimpoBadge(
                     label: controller.myLat == null ? 'NO GPS' : 'GPS LOCK',
-                    color: controller.myLat == null ? PimpoColors.marigold : PimpoColors.jade,
+                    color: controller.myLat == null ? PimpoColors.marigold : PimpoColors.mint,
                     icon: Icons.gps_fixed_rounded,
                   ),
                 ),
@@ -257,7 +251,7 @@ class _RadarScope extends StatelessWidget {
                     width: 14,
                     height: 14,
                     decoration: BoxDecoration(
-                      color: PimpoColors.persimmon,
+                      color: PimpoColors.cobalt,
                       shape: BoxShape.circle,
                       border: Border.all(color: context.pBg, width: 3),
                     ),
@@ -303,7 +297,7 @@ class _RadarDot extends StatelessWidget {
           decoration: BoxDecoration(
             color: context.pCard,
             shape: BoxShape.circle,
-            border: Border.all(color: PimpoColors.jade.withValues(alpha: 0.6), width: 1.5),
+            border: Border.all(color: PimpoColors.vermilion, width: 1.5),
           ),
           child: Stack(
             clipBehavior: Clip.none,
@@ -346,17 +340,13 @@ class _NearbyTile extends StatelessWidget {
     final bool outgoing = controller.hasPendingOutgoingTo(profile.id);
     final bool waved = controller.hasWaved(profile.id);
     final String state = friend ? 'FRIEND' : (incoming ? 'REQUEST' : (outgoing ? 'PENDING' : 'NEW'));
-    final Color tone = friend ? PimpoColors.jade : (incoming ? PimpoColors.persimmon : (outgoing ? PimpoColors.marigold : PimpoColors.violet));
+    final Color tone = friend ? PimpoColors.mint : (incoming ? PimpoColors.cobalt : (outgoing ? PimpoColors.marigold : PimpoColors.violet));
     return InkWell(
       borderRadius: BorderRadius.circular(17),
       onTap: onOpen,
       child: Container(
         padding: const EdgeInsets.fromLTRB(10, 9, 9, 9),
-        decoration: BoxDecoration(
-          color: context.pCard,
-          borderRadius: BorderRadius.circular(17),
-          border: Border.all(color: context.pLine),
-        ),
+        decoration: context.pZineCard(radius: 4),
         child: Row(
           children: <Widget>[
             Stack(
@@ -409,7 +399,7 @@ class _NearbyTile extends StatelessWidget {
                       const SizedBox(width: 5),
                       Text(
                         distanceKm == null ? 'distance unknown' : '${distanceKm!.toStringAsFixed(1)} km',
-                        style: context.pMono(size: 8.5, weight: FontWeight.w700, color: PimpoColors.jade),
+                        style: context.pMono(size: 8.5, weight: FontWeight.w700, color: PimpoColors.vermilion),
                       ),
                     ],
                   ),
@@ -424,7 +414,7 @@ class _NearbyTile extends StatelessWidget {
                 V8PillButton(
                   label: waved ? 'Waved' : 'Wave',
                   icon: waved ? Icons.check_rounded : Icons.waving_hand_rounded,
-                  color: waved ? PimpoColors.jade : PimpoColors.persimmon,
+                  color: waved ? PimpoColors.mint : PimpoColors.vermilion,
                   filled: waved,
                   height: 27,
                   fontSize: 9,
@@ -487,7 +477,7 @@ class _RadarPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2
         ..shader = SweepGradient(
-          colors: <Color>[PimpoColors.jade.withValues(alpha: 0.0), PimpoColors.jade.withValues(alpha: 0.55)],
+          colors: <Color>[PimpoColors.vermilion.withValues(alpha: 0.0), PimpoColors.vermilion.withValues(alpha: 0.65)],
           stops: const <double>[0.55, 1.0],
           transform: const GradientRotation(-math.pi / 2),
         ).createShader(Rect.fromCircle(center: center, radius: radius)),

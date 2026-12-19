@@ -1,7 +1,7 @@
 name: pimpo
 description: "pimpo — offline-first mesh social app for Android and Linux desktop."
 publish_to: 'none'
-version: 0.8.0+11
+version: 0.8.1+12
 
 environment:
   sdk: '>=3.9.0 <4.0.0'

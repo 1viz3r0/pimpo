@@ -244,66 +244,52 @@ class _TopBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
+      padding: const EdgeInsets.fromLTRB(12, 5, 8, 5),
       decoration: BoxDecoration(
         color: context.pBg,
-        border: Border(bottom: BorderSide(color: context.pLine)),
+        border: Border(bottom: BorderSide(color: context.pLine, width: context.pBorderWidth)),
       ),
       child: Row(
         children: <Widget>[
-          const PimpoLogo(iconSize: 25),
+          const PimpoLogo(iconSize: 23),
           const SizedBox(width: 7),
           Container(
-            width: 7,
-            height: 7,
+            width: 8,
+            height: 8,
             decoration: BoxDecoration(
               color: pimpoPresenceInfo(controller.myProfile).state == PresenceState.online
-                  ? PimpoColors.jade
+                  ? PimpoColors.mint
                   : Colors.transparent,
               shape: BoxShape.circle,
-              border: Border.all(color: PimpoColors.jade, width: 1.4),
+              border: Border.all(color: PimpoColors.mint, width: 1.6),
             ),
           ),
           const Spacer(),
-          if (controller.isAdmin)
-            Container(
-              margin: const EdgeInsets.only(right: 6),
-              padding: const EdgeInsets.fromLTRB(8, 3, 5, 3),
-              decoration: BoxDecoration(
-                color: controller.adminMode
-                    ? PimpoColors.violet.withValues(alpha: 0.15)
-                    : context.pField,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(
-                  color: controller.adminMode ? PimpoColors.violet.withValues(alpha: 0.55) : context.pLine,
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    'Admin',
-                    style: context.pMono(
-                      size: 9,
-                      weight: FontWeight.w800,
-                      color: controller.adminMode ? PimpoColors.violet : context.pMuted,
-                    ),
-                  ),
-                  const SizedBox(width: 5),
-                  PimpoToggle(
-                    value: controller.adminMode,
-                    width: 34,
-                    height: 20,
-                    activeColor: PimpoColors.violet,
-                    onChanged: controller.setAdminMode,
-                  ),
-                ],
+          if (controller.isAdmin) ...<Widget>[
+            ZineStamp(
+              label: 'ADMIN',
+              color: controller.adminMode ? PimpoColors.violet : context.pMuted,
+              filled: controller.adminMode,
+              fontSize: 8,
+              onTap: () => controller.setAdminMode(!controller.adminMode),
+            ),
+            const SizedBox(width: 6),
+            Transform.scale(
+              scale: 0.82,
+              child: PimpoToggle(
+                value: controller.adminMode,
+                width: 38,
+                height: 22,
+                activeColor: PimpoColors.violet,
+                onChanged: controller.setAdminMode,
               ),
             ),
-          PimpoIconButton(
-            icon: controller.isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-            tooltip: controller.isDarkMode ? 'Warm Paper' : 'Dark mode',
-            size: 34,
+            const SizedBox(width: 4),
+          ],
+          ZineStamp(
+            label: controller.isDarkMode ? 'LIGHT' : 'DARK',
+            color: context.pInk,
+            fontSize: 8,
             onTap: controller.toggleTheme,
           ),
         ],
@@ -322,35 +308,35 @@ class _AdminBanner extends StatelessWidget {
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.fromLTRB(14, 8, 14, 0),
-      padding: const EdgeInsets.fromLTRB(11, 8, 8, 8),
+      padding: const EdgeInsets.fromLTRB(10, 7, 6, 7),
       decoration: BoxDecoration(
-        color: PimpoColors.violet.withValues(alpha: context.pDark ? 0.17 : 0.10),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: PimpoColors.violet.withValues(alpha: 0.5)),
+        color: PimpoColors.violet.withValues(alpha: context.pDark ? 0.18 : 0.08),
+        borderRadius: BorderRadius.circular(3),
+        border: Border.all(color: PimpoColors.violet, width: 2),
       ),
       child: Row(
         children: <Widget>[
-          const Icon(Icons.admin_panel_settings_rounded, size: 17, color: PimpoColors.violet),
-          const SizedBox(width: 7),
-          Text(
-            'ADMIN MODE ON',
-            style: context.pMono(size: 10, weight: FontWeight.w800, color: PimpoColors.violet, letterSpacing: 0.5),
+          ZineStamp(
+            label: 'ADMIN MODE // ${controller.adminMode ? 'ON' : 'OFF'}',
+            color: PimpoColors.violet,
+            filled: true,
+            fontSize: 9,
           ),
-          const SizedBox(width: 7),
+          const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Inline edit · delete · manage',
+              'INLINE EDIT · DEL',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: context.pMono(size: 8, color: context.pMuted),
+              style: context.pMono(size: 8.5, weight: FontWeight.w800, color: PimpoColors.violet, letterSpacing: 0.4),
             ),
           ),
           InkWell(
-            borderRadius: BorderRadius.circular(999),
+            borderRadius: BorderRadius.circular(3),
             onTap: () => controller.setAdminMode(false),
             child: const Padding(
               padding: EdgeInsets.all(4),
-              child: Icon(Icons.close_rounded, size: 15, color: PimpoColors.violet),
+              child: Icon(Icons.close_rounded, size: 16, color: PimpoColors.violet),
             ),
           ),
         ],
@@ -364,7 +350,7 @@ class _BottomNav extends StatelessWidget {
 
   final PimpoController controller;
 
-  static const List<String> _labels = <String>['Home', 'Chats', 'Activity', 'Radar', 'Profile'];
+  static const List<String> _labels = <String>['Home', 'Chat', 'Activity', 'Radar', 'Me'];
   static const List<IconData> _icons = <IconData>[
     Icons.home_rounded,
     Icons.chat_bubble_rounded,
@@ -383,12 +369,12 @@ class _BottomNav extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: context.pCard,
-        border: Border(top: BorderSide(color: context.pLine)),
+        border: Border(top: BorderSide(color: context.pLine, width: context.pBorderWidth)),
       ),
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: 54,
+          height: 56,
           child: Row(
             children: <Widget>[
               for (int i = 0; i < 5; i++)
@@ -426,16 +412,18 @@ class _NavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color tone = selected ? PimpoColors.persimmon : context.pMuted;
+    final Color tone = selected ? PimpoColors.cobalt : context.pMuted;
     return InkWell(
       onTap: onTap,
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: <Widget>[
+          Container(width: 22, height: 3, color: selected ? PimpoColors.cobalt : Colors.transparent),
+          const SizedBox(height: 3),
           Stack(
             clipBehavior: Clip.none,
             children: <Widget>[
-              Icon(icon, size: 20, color: tone),
+              Icon(icon, size: 19, color: tone),
               if (badge > 0)
                 Positioned(
                   right: -7,
@@ -443,12 +431,12 @@ class _NavItem extends StatelessWidget {
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 3.5, vertical: 1),
                     decoration: BoxDecoration(
-                      color: PimpoColors.persimmon,
-                      borderRadius: BorderRadius.circular(999),
+                      color: PimpoColors.vermilion,
+                      borderRadius: BorderRadius.circular(2),
                     ),
                     child: Text(
                       badge > 99 ? '99+' : '$badge',
-                      style: context.pMono(size: 6.5, weight: FontWeight.w800, color: Colors.white),
+                      style: context.pMono(size: 6.5, weight: FontWeight.w900, color: Colors.white),
                     ),
                   ),
                 ),
@@ -456,11 +444,12 @@ class _NavItem extends StatelessWidget {
           ),
           const SizedBox(height: 2),
           Text(
-            label,
-            style: context.pStyle(
-              size: 8.5,
-              weight: selected ? FontWeight.w800 : FontWeight.w600,
+            label.toUpperCase(),
+            style: context.pMono(
+              size: 8,
+              weight: selected ? FontWeight.w900 : FontWeight.w700,
               color: tone,
+              letterSpacing: 0.4,
             ),
           ),
         ],

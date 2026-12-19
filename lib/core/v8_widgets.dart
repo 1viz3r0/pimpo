@@ -202,9 +202,20 @@ class V8SectionHeader extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  title.toUpperCase(),
-                  style: context.pMono(size: 11, weight: FontWeight.w800, color: tone, letterSpacing: 0.9),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Container(width: 4, height: 15, color: tone),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        title.toUpperCase(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.pStyle(size: 15, weight: FontWeight.w900, color: context.pInk, letterSpacing: 0.6),
+                      ),
+                    ),
+                  ],
                 ),
                 if (subtitle != null && subtitle!.trim().isNotEmpty) ...<Widget>[
                   const SizedBox(height: 2),
@@ -282,9 +293,12 @@ class V8PillButton extends StatelessWidget {
           height: height,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
-            color: filled ? (enabled ? tone : tone.withValues(alpha: 0.4)) : tone.withValues(alpha: context.pDark ? 0.14 : 0.10),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: tone.withValues(alpha: enabled ? (filled ? 0.0 : 0.45) : 0.2)),
+            color: filled ? (enabled ? tone : tone.withValues(alpha: 0.4)) : context.pCard,
+            borderRadius: BorderRadius.circular(3),
+            border: Border.all(color: enabled ? tone : tone.withValues(alpha: 0.35), width: context.pBorderWidth),
+            boxShadow: filled && enabled && context.pDark == false
+                ? <BoxShadow>[BoxShadow(color: PimpoColors.inkShadow, offset: PimpoColors.shadowOffset, blurRadius: 0)]
+                : null,
           ),
           child: expand ? SizedBox(width: double.infinity, child: row) : row,
         ),
@@ -588,11 +602,7 @@ class V8EmptyHint extends StatelessWidget {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
-      decoration: BoxDecoration(
-        color: context.pCard,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: context.pLine),
-      ),
+      decoration: context.pZineCard(radius: 4, shadow: false),
       child: Row(
         children: <Widget>[
           Container(
@@ -617,6 +627,254 @@ class V8EmptyHint extends StatelessWidget {
                 ],
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// Zine Ink & Paper components
+// ---------------------------------------------------------------------------
+
+/// Semicircle notched ticket shape for Hangout Drops and the QR Pass.
+class NotchedTicketClipper extends CustomClipper<Path> {
+  const NotchedTicketClipper({this.notchRadius = 9, this.notchY = 0.76});
+
+  final double notchRadius;
+  final double notchY;
+
+  @override
+  Path getClip(Size size) {
+    final double cy = (size.height * notchY).clamp(notchRadius, size.height - notchRadius);
+    final double r = notchRadius;
+    return Path()
+      ..moveTo(0, 0)
+      ..lineTo(size.width, 0)
+      ..lineTo(size.width, cy - r)
+      ..arcToPoint(Offset(size.width, cy + r), radius: Radius.circular(r), clockwise: false)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..lineTo(0, cy + r)
+      ..arcToPoint(Offset(0, cy - r), radius: Radius.circular(r), clockwise: false)
+      ..close();
+  }
+
+  @override
+  bool shouldReclip(covariant NotchedTicketClipper oldClipper) {
+    return oldClipper.notchRadius != notchRadius || oldClipper.notchY != notchY;
+  }
+}
+
+/// Notched paper ticket with a crisp ink border and hard offset shadow.
+class ZineTicket extends StatelessWidget {
+  const ZineTicket({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.fromLTRB(12, 11, 12, 12),
+    this.notchY = 0.78,
+    this.color,
+    this.notchRadius = 9,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final double notchY;
+  final Color? color;
+  final double notchRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        boxShadow: context.pShadow,
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: ClipPath(
+        clipper: NotchedTicketClipper(notchRadius: notchRadius, notchY: notchY),
+        child: Container(
+          decoration: BoxDecoration(
+            color: color ?? context.pCard,
+            border: Border.all(color: context.pLine, width: context.pBorderWidth),
+          ),
+          padding: padding,
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+/// White Polaroid frame used for Flash Stories.
+class ZinePolaroid extends StatelessWidget {
+  const ZinePolaroid({
+    super.key,
+    required this.child,
+    this.width,
+    this.height,
+    this.caption,
+    this.padding = const EdgeInsets.fromLTRB(6, 6, 6, 8),
+  });
+
+  final Widget child;
+  final double? width;
+  final double? height;
+  final Widget? caption;
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: width,
+      height: height,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFFFF),
+        borderRadius: BorderRadius.circular(3),
+        border: Border.all(color: PimpoColors.inkShadow, width: 2),
+        boxShadow: const <BoxShadow>[
+          BoxShadow(color: PimpoColors.inkShadow, offset: Offset(3, 3), blurRadius: 0),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Expanded(child: ClipRRect(borderRadius: BorderRadius.circular(1), child: child)),
+          if (caption != null) ...<Widget>[const SizedBox(height: 5), caption!],
+        ],
+      ),
+    );
+  }
+}
+
+/// Highlighter marker card for Vibe Notes.
+class ZineHighlighterCard extends StatelessWidget {
+  const ZineHighlighterCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.fromLTRB(11, 9, 11, 9),
+    this.width,
+    this.height,
+    this.onTap,
+    this.onLongPress,
+  });
+
+  final Widget child;
+  final EdgeInsetsGeometry padding;
+  final double? width;
+  final double? height;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget card = Container(
+      width: width,
+      height: height,
+      padding: padding,
+      decoration: BoxDecoration(
+        color: PimpoColors.highlighter,
+        borderRadius: BorderRadius.circular(3),
+        border: Border.all(color: PimpoColors.inkShadow, width: 1.5),
+        boxShadow: const <BoxShadow>[
+          BoxShadow(color: PimpoColors.inkShadow, offset: Offset(2, 2), blurRadius: 0),
+        ],
+      ),
+      child: child,
+    );
+    if (onTap == null && onLongPress == null) return card;
+    return InkWell(onTap: onTap, onLongPress: onLongPress, child: card);
+  }
+}
+
+/// Bold rubber-stamp label (ADMIN MODE // ON, EDIT, DEL).
+class ZineStamp extends StatelessWidget {
+  const ZineStamp({
+    super.key,
+    required this.label,
+    this.color = PimpoColors.violet,
+    this.filled = false,
+    this.fontSize = 9,
+    this.onTap,
+  });
+
+  final String label;
+  final Color color;
+  final bool filled;
+  final double fontSize;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget stamp = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: filled ? color : Colors.transparent,
+        borderRadius: BorderRadius.circular(2),
+        border: Border.all(color: color, width: 1.8),
+      ),
+      child: Text(
+        label.toUpperCase(),
+        style: context.pMono(
+          size: fontSize,
+          weight: FontWeight.w900,
+          color: filled ? Colors.white : color,
+          letterSpacing: 0.7,
+        ),
+      ),
+    );
+    if (onTap == null) return stamp;
+    return InkWell(onTap: onTap, child: stamp);
+  }
+}
+
+/// Zine Admin Console KPI box.
+class ZineKpiBox extends StatelessWidget {
+  const ZineKpiBox({
+    super.key,
+    required this.label,
+    required this.value,
+    this.color = PimpoColors.violet,
+    this.icon,
+  });
+
+  final String label;
+  final String value;
+  final Color color;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
+      decoration: context.pZineCard(radius: 3),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              if (icon != null) ...<Widget>[
+                Icon(icon, size: 13, color: color),
+                const SizedBox(width: 4),
+              ],
+              Expanded(
+                child: Text(
+                  label.toUpperCase(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.pMono(size: 8, weight: FontWeight.w800, color: context.pMuted, letterSpacing: 0.5),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: context.pStyle(size: 20, weight: FontWeight.w900, color: color, height: 1.05),
           ),
         ],
       ),

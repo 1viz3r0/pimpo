@@ -895,6 +895,7 @@ class SupabaseService {
     required String authorHandle,
     required String content,
     String? imageUrl,
+    String? photoBase64,
     String location = 'Nearby',
     int likesCount = 0,
     int relaysCount = 0,
@@ -911,6 +912,7 @@ class SupabaseService {
         'author_handle': authorHandle,
         'content': content,
         'image_url': imageUrl,
+        if (photoBase64 != null && photoBase64.isNotEmpty) 'photo_base64': photoBase64,
         'location': location,
         'likes_count': likesCount,
         'relays_count': relaysCount,
@@ -921,11 +923,12 @@ class SupabaseService {
       try {
         await _client!.from('pulse_posts').upsert(row).timeout(const Duration(seconds: 5));
       } catch (_) {
-        if (reactions == null && poll == null) rethrow;
-        // Older schemas may not expose reactions/poll columns.
+        if (reactions == null && poll == null && photoBase64 == null) rethrow;
+        // Older schemas may not expose reactions/poll/photo columns.
         final Map<String, dynamic> slim = Map<String, dynamic>.from(row)
           ..remove('reactions')
-          ..remove('poll');
+          ..remove('poll')
+          ..remove('photo_base64');
         await _client!.from('pulse_posts').upsert(slim).timeout(const Duration(seconds: 5));
       }
       _setOnline(true);
@@ -1116,10 +1119,11 @@ class SupabaseService {
     String? recipientId,
     required String content,
     DateTime? createdAt,
+    String? photoBase64,
   }) async {
     if (!_ready) return false;
     try {
-      await _client!.from('circle_messages').upsert(<String, dynamic>{
+      final Map<String, dynamic> row = <String, dynamic>{
         'id': id,
         'room_id': roomId,
         'kind': kind,
@@ -1128,7 +1132,15 @@ class SupabaseService {
         'recipient_id': recipientId,
         'content': content,
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
-      }).timeout(const Duration(seconds: 5));
+        if (photoBase64 != null && photoBase64.isNotEmpty) 'photo_base64': photoBase64,
+      };
+      try {
+        await _client!.from('circle_messages').upsert(row).timeout(const Duration(seconds: 5));
+      } catch (_) {
+        if (photoBase64 == null || photoBase64.isEmpty) rethrow;
+        final Map<String, dynamic> slim = Map<String, dynamic>.from(row)..remove('photo_base64');
+        await _client!.from('circle_messages').upsert(slim).timeout(const Duration(seconds: 5));
+      }
       _setOnline(true);
       return true;
     } catch (_) {

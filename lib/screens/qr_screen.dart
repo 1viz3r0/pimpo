@@ -59,9 +59,12 @@ class _QrScreenState extends State<QrScreen> {
 
   Future<void> _startScan() async {
     if (_requesting) return;
-    setState(() => _requesting = true);
+    _requesting = true;
     try {
-      final PermissionStatus status = await Permission.camera.request();
+      PermissionStatus status = await Permission.camera.status;
+      if (!status.isGranted) {
+        status = await Permission.camera.request();
+      }
       if (!mounted) return;
       if (!status.isGranted) {
         setState(() {
@@ -74,10 +77,8 @@ class _QrScreenState extends State<QrScreen> {
       _scanner ??= MobileScannerController(
         formats: const <BarcodeFormat>[BarcodeFormat.qrCode],
         detectionSpeed: DetectionSpeed.normal,
+        autoStart: false,
       );
-      try {
-        await _scanner!.start();
-      } catch (_) {}
       setState(() {
         _denied = false;
         _requesting = false;
@@ -85,12 +86,26 @@ class _QrScreenState extends State<QrScreen> {
         _handled = false;
         _lastResult = null;
       });
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        await _startControllerAfterAttach();
+      });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _requesting = false;
         _denied = true;
+        _tab = 1;
       });
+    }
+  }
+
+  Future<void> _startControllerAfterAttach() async {
+    await Future<void>.delayed(const Duration(milliseconds: 140));
+    if (!mounted || _tab != 1 || _scanner == null) return;
+    try {
+      await _scanner!.start();
+    } catch (_) {
+      // Controller may already be running; scanning continues on the preview.
     }
   }
 
@@ -178,7 +193,10 @@ class _QrScreenState extends State<QrScreen> {
       appBar: AppBar(
         backgroundColor: context.pBg,
         surfaceTintColor: Colors.transparent,
-        title: Text(_tab == 0 ? 'QR Invite Pass' : 'Scan QR', style: context.pStyle(size: 15, weight: FontWeight.w800)),
+        title: Text(
+          _tab == 0 ? 'PIMPO // QR PASS' : 'PIMPO // SCAN',
+          style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.0),
+        ),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
@@ -198,13 +216,9 @@ class _QrScreenState extends State<QrScreen> {
           ),
           const SizedBox(height: 14),
           if (_tab == 0) ...<Widget>[
-            Container(
-              padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
-              decoration: BoxDecoration(
-                color: context.pCard,
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(color: context.pLine),
-              ),
+            ZineTicket(
+              padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
+              notchY: 0.72,
               child: Column(
                 children: <Widget>[
                   Row(
@@ -233,10 +247,11 @@ class _QrScreenState extends State<QrScreen> {
                   ),
                   const SizedBox(height: 16),
                   Container(
-                    padding: const EdgeInsets.all(12),
+                    padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
                       color: Colors.white,
-                      borderRadius: BorderRadius.circular(20),
+                      borderRadius: BorderRadius.circular(3),
+                      border: Border.all(color: PimpoColors.inkShadow, width: 2),
                     ),
                     child: QrImageView(
                       data: _inviteLink,
@@ -249,7 +264,7 @@ class _QrScreenState extends State<QrScreen> {
                   ),
                   const SizedBox(height: 14),
                   Text(
-                    'Let a neighbour scan this to open your profile and connect instantly.',
+                    'Scan to connect.',
                     textAlign: TextAlign.center,
                     style: context.pStyle(size: 11, color: context.pMuted, height: 1.4),
                   ),
@@ -286,18 +301,14 @@ class _QrScreenState extends State<QrScreen> {
             const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: context.pCard,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: context.pLine),
-              ),
+              decoration: context.pZineCard(radius: 4, shadow: false),
               child: Row(
                 children: <Widget>[
-                  const Icon(Icons.lock_rounded, size: 16, color: PimpoColors.jade),
+                  const Icon(Icons.lock_rounded, size: 16, color: PimpoColors.mint),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Your pass only shares your public handle and name — never your email or location.',
+                      'Shares handle and name only.',
                       style: context.pStyle(size: 10.5, color: context.pMuted, height: 1.35),
                     ),
                   ),
@@ -307,14 +318,10 @@ class _QrScreenState extends State<QrScreen> {
           ] else if (_denied) ...<Widget>[
             Container(
               padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                color: context.pCard,
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(color: context.pLine),
-              ),
+              decoration: context.pZineCard(radius: 4),
               child: Column(
                 children: <Widget>[
-                  const Icon(Icons.no_photography_rounded, size: 34, color: PimpoColors.persimmon),
+                  const Icon(Icons.no_photography_rounded, size: 34, color: PimpoColors.vermilion),
                   const SizedBox(height: 10),
                   Text('Camera permission needed', style: context.pStyle(size: 14, weight: FontWeight.w800)),
                   const SizedBox(height: 4),
@@ -353,7 +360,7 @@ class _QrScreenState extends State<QrScreen> {
             ),
           ] else ...<Widget>[
             ClipRRect(
-              borderRadius: BorderRadius.circular(24),
+              borderRadius: BorderRadius.circular(4),
               child: AspectRatio(
                 aspectRatio: 1,
                 child: Stack(

@@ -89,18 +89,22 @@ class _ActivityScreenState extends State<ActivityScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: <Widget>[
-                              Text('Activity', style: context.pStyle(size: 22, weight: FontWeight.w800, letterSpacing: -0.5)),
-                              const SizedBox(height: 2),
-                              Text(
-                                '${c.visibleActivityItems.length} live · ${c.outboxCount} queued',
-                                style: context.pMono(size: 9.5, color: context.pMuted),
+                              Row(
+                                children: <Widget>[
+                                  Container(width: 5, height: 20, color: PimpoColors.cobalt),
+                                  const SizedBox(width: 7),
+                                  Text(
+                                    'PIMPO // ACTIVITY',
+                                    style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
                         ),
                         PimpoBadge(
                           label: c.notificationsMuted ? 'DND' : 'LIVE',
-                          color: c.notificationsMuted ? PimpoColors.marigold : PimpoColors.jade,
+                          color: c.notificationsMuted ? PimpoColors.marigold : PimpoColors.vermilion,
                           icon: c.notificationsMuted ? Icons.do_not_disturb_on_rounded : Icons.notifications_active_rounded,
                         ),
                       ],
@@ -114,10 +118,9 @@ class _ActivityScreenState extends State<ActivityScreen> {
                     ),
                     if (requests.isNotEmpty && _filter == 0) ...<Widget>[
                       const SizedBox(height: 14),
-                      V8SectionHeader(
+                      const V8SectionHeader(
                         title: 'Friend requests',
-                        subtitle: '${requests.length} waiting',
-                        accent: PimpoColors.persimmon,
+                        accent: PimpoColors.cobalt,
                         icon: Icons.person_add_alt_1_rounded,
                       ),
                       const SizedBox(height: 7),
@@ -130,7 +133,6 @@ class _ActivityScreenState extends State<ActivityScreen> {
                       const SizedBox(height: 14),
                       V8SectionHeader(
                         title: 'Pending approvals',
-                        subtitle: '${pending.length} waiting · admin',
                         accent: PimpoColors.violet,
                         icon: Icons.verified_user_rounded,
                         actionLabel: 'Console',
@@ -147,8 +149,8 @@ class _ActivityScreenState extends State<ActivityScreen> {
                     const SizedBox(height: 14),
                     V8SectionHeader(
                       title: 'Timeline',
-                      subtitle: _filter == 0 ? 'Everything recent' : _filters[_filter],
-                      accent: PimpoColors.jade,
+                      subtitle: _filter == 0 ? null : _filters[_filter],
+                      accent: PimpoColors.vermilion,
                       icon: Icons.bolt_rounded,
                     ),
                     const SizedBox(height: 7),
@@ -162,8 +164,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
                   padding: const EdgeInsets.fromLTRB(14, 0, 14, 22),
                   child: V8EmptyHint(
                     icon: Icons.notifications_none_rounded,
-                    title: _filter == 0 ? 'All quiet' : 'Nothing in ${_filters[_filter]}',
-                    message: 'Waves, messages, requests and approvals land here.',
+                    title: _filter == 0 ? 'Nothing yet' : 'No ${_filters[_filter]}',
                   ),
                 ),
               )
@@ -201,11 +202,7 @@ class _FriendRequestTile extends StatelessWidget {
     final String name = profile?.displayName ?? 'Neighbour';
     return Container(
       padding: const EdgeInsets.fromLTRB(11, 9, 9, 9),
-      decoration: BoxDecoration(
-        color: context.pCard,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: context.pLine),
-      ),
+      decoration: context.pZineCard(radius: 4),
       child: Row(
         children: <Widget>[
           AvatarCircle(name: name, size: 34, imageBase64: profile?.avatarBase64 ?? ''),
@@ -256,8 +253,8 @@ class _ApprovalTile extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(11, 9, 9, 9),
       decoration: BoxDecoration(
         color: PimpoColors.violet.withValues(alpha: context.pDark ? 0.10 : 0.07),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: PimpoColors.violet.withValues(alpha: 0.30)),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: PimpoColors.violet, width: 1.5),
       ),
       child: Row(
         children: <Widget>[
@@ -311,7 +308,7 @@ class _ActivityTile extends StatelessWidget {
       case 'message':
         return (Icons.chat_bubble_rounded, PimpoColors.jade);
       case 'wave':
-        return (Icons.waving_hand_rounded, PimpoColors.persimmon);
+        return (Icons.waving_hand_rounded, PimpoColors.vermilion);
       case 'friend_request':
       case 'friend_accepted':
         return (Icons.person_add_alt_1_rounded, PimpoColors.jade);
@@ -332,11 +329,7 @@ class _ActivityTile extends StatelessWidget {
       onTap: onOpen,
       child: Container(
         padding: const EdgeInsets.fromLTRB(11, 10, 8, 10),
-        decoration: BoxDecoration(
-          color: context.pCard,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: context.pLine),
-        ),
+        decoration: context.pZineCard(radius: 4),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[

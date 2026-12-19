@@ -1,42 +1,53 @@
 import 'package:flutter/material.dart';
 
-/// Pimpo v0.8.0 palette — Refined Signal.
+/// Pimpo v0.8.1 palette — Zine Ink & Paper.
 ///
-/// Dark:  #0B0D11 bg / #14171F card / #232834 border / #F4F2ED text
-/// Light: #F6F4EF bg / #FFFFFF card / #E4E0D8 border / #14171F text
-/// Accents: Persimmon (CTAs), Jade (Online/Radar/receipts),
-/// Marigold (Stories/Vibe Notes), Violet (Admin ON only).
+/// Light: Newsprint #F2EFE9 bg / #FFFFFF cards / #111111 2px ink borders.
+/// Dark:  Charcoal Ink #0D0D0F bg / #16161A cards / #EDEAE2 chalk text.
+/// Accents: Cobalt CTAs, Vermilion live/waves/alerts, Highlighter Vibe Notes,
+/// Mint Online & Seen, Violet admin mode only. Hard offset shadows, zero blur.
 class PimpoColors {
   PimpoColors._();
 
-  // Accents (identical in both themes).
-  static const Color persimmon = Color(0xFFF05D3B);
-  static const Color jade = Color(0xFF16B981);
+  // Zine accents.
+  static const Color cobalt = Color(0xFF2563EB);
+  static const Color vermilion = Color(0xFFE63946);
+  static const Color highlighter = Color(0xFFFDE047);
+  static const Color mint = Color(0xFF16A34A);
+  static const Color violet = Color(0xFF7C3AED);
+
+  // Legacy accent names mapped onto Zine semantics.
+  static const Color persimmon = cobalt;
+  static const Color jade = mint;
   static const Color marigold = Color(0xFFEAB308);
-  static const Color violet = Color(0xFF8B5CF6);
 
-  // Dark tokens.
-  static const Color bgDark = Color(0xFF0B0D11);
-  static const Color cardDark = Color(0xFF14171F);
-  static const Color cardAltDark = Color(0xFF1A1E28);
-  static const Color borderDark = Color(0xFF232834);
-  static const Color fieldDark = Color(0xFF0F1218);
-  static const Color textDark = Color(0xFFF4F2ED);
-  static const Color mutedDark = Color(0xFF8B93A5);
+  // Dark tokens (Charcoal Ink).
+  static const Color bgDark = Color(0xFF0D0D0F);
+  static const Color cardDark = Color(0xFF16161A);
+  static const Color cardAltDark = Color(0xFF1F1F25);
+  static const Color borderDark = Color(0xFF44444D);
+  static const Color fieldDark = Color(0xFF101013);
+  static const Color textDark = Color(0xFFEDEAE2);
+  static const Color mutedDark = Color(0xFFA6A29A);
 
-  // Light tokens (Warm Paper).
-  static const Color bgLight = Color(0xFFF6F4EF);
+  // Light tokens (Newsprint).
+  static const Color bgLight = Color(0xFFF2EFE9);
   static const Color cardLight = Color(0xFFFFFFFF);
-  static const Color cardAltLight = Color(0xFFF0EDE6);
-  static const Color borderLight = Color(0xFFE4E0D8);
-  static const Color fieldLightColor = Color(0xFFFAF8F4);
-  static const Color textLight = Color(0xFF14171F);
-  static const Color mutedLight = Color(0xFF6F7683);
+  static const Color cardAltLight = Color(0xFFE9E5DC);
+  static const Color borderLight = Color(0xFF111111);
+  static const Color fieldLightColor = Color(0xFFFFFFFF);
+  static const Color textLight = Color(0xFF111111);
+  static const Color mutedLight = Color(0xFF55524C);
   static const Color darkCard = cardDark;
   static const Color darkCardAlt = cardAltDark;
 
-  // Legacy aliases mapped onto the v0.8.0 tokens so older shared widgets stay
-  // flat and on-palette.
+  // Hard ink shadow tokens.
+  static const Color inkShadow = Color(0xFF111111);
+  static const double borderLightWidth = 2.0;
+  static const double borderDarkWidth = 1.5;
+  static const Offset shadowOffset = Offset(3, 3);
+
+  // Legacy aliases mapped onto the v0.8.1 tokens.
   static const Color bg = bgDark;
   static const Color card = cardDark;
   static const Color cardAlt = cardAltDark;
@@ -47,11 +58,10 @@ class PimpoColors {
   static const Color text = textDark;
   static const Color textMuted = mutedDark;
   static const Color teal = jade;
-  static const Color mint = jade;
   static const Color warmCoral = persimmon;
   static const Color frost = text;
   static const Color midnight = bg;
-  static const Color ink = bg;
+  static const Color ink = textLight;
   static const Color muted = textMuted;
   static const Color darkMuted = mutedDark;
   static const Color lightBorder = border;
@@ -61,7 +71,7 @@ class PimpoColors {
   static const Color sky = violet;
   static const Color deepMintInk = bg;
 
-  // Solid, flat gradients (no neon glow, no blur).
+  // Solid flat tokens (no gradients, no blur).
   static const LinearGradient tealGradient = LinearGradient(
     colors: <Color>[persimmon, persimmon],
     begin: Alignment.topLeft,
@@ -78,12 +88,12 @@ class PimpoColors {
     end: Alignment.bottomRight,
   );
   static const LinearGradient brandGradient = LinearGradient(
-    colors: <Color>[persimmon, jade],
+    colors: <Color>[persimmon, persimmon],
     begin: Alignment.centerLeft,
     end: Alignment.centerRight,
   );
   static const LinearGradient brandDiagGradient = LinearGradient(
-    colors: <Color>[persimmon, jade],
+    colors: <Color>[persimmon, persimmon],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );
@@ -113,15 +123,16 @@ ThemeData _buildTheme({
   required Color ink,
 }) {
   final bool dark = brightness == Brightness.dark;
+  final double bw = dark ? PimpoColors.borderDarkWidth : PimpoColors.borderLightWidth;
   final ColorScheme scheme = ColorScheme(
     brightness: brightness,
     primary: PimpoColors.persimmon,
     onPrimary: Colors.white,
-    secondary: PimpoColors.jade,
+    secondary: PimpoColors.mint,
     onSecondary: Colors.white,
     tertiary: PimpoColors.marigold,
     onTertiary: PimpoColors.textLight,
-    error: PimpoColors.persimmon,
+    error: PimpoColors.vermilion,
     onError: Colors.white,
     surface: bg,
     onSurface: ink,
@@ -141,7 +152,7 @@ ThemeData _buildTheme({
     dividerColor: border,
     splashColor: Colors.transparent,
     highlightColor: Colors.transparent,
-    hoverColor: PimpoColors.jade.withValues(alpha: 0.05),
+    hoverColor: PimpoColors.cobalt.withValues(alpha: 0.05),
     visualDensity: VisualDensity.standard,
   );
 
@@ -197,7 +208,7 @@ ThemeData _buildTheme({
     dialogTheme: DialogThemeData(
       backgroundColor: card,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
       titleTextStyle: TextStyle(
         fontFamily: 'PlusJakartaSans',
         fontSize: 16,
@@ -220,7 +231,7 @@ ThemeData _buildTheme({
         fontWeight: FontWeight.w600,
         color: Colors.white,
       ),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
       elevation: 0,
     ),
     inputDecorationTheme: InputDecorationTheme(
@@ -233,23 +244,23 @@ ThemeData _buildTheme({
       ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: BorderSide(color: border),
+        borderRadius: BorderRadius.circular(4),
+        borderSide: BorderSide(color: border, width: bw),
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: BorderSide(color: border),
+        borderRadius: BorderRadius.circular(4),
+        borderSide: BorderSide(color: border, width: bw),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: const BorderSide(color: PimpoColors.persimmon, width: 1.5),
+        borderRadius: BorderRadius.circular(4),
+        borderSide: const BorderSide(color: PimpoColors.cobalt, width: 2.5),
       ),
     ),
     sliderTheme: SliderThemeData(
-      activeTrackColor: PimpoColors.jade,
+      activeTrackColor: PimpoColors.vermilion,
       inactiveTrackColor: border,
-      thumbColor: PimpoColors.jade,
-      overlayColor: PimpoColors.jade.withValues(alpha: 0.12),
+      thumbColor: PimpoColors.vermilion,
+      overlayColor: PimpoColors.vermilion.withValues(alpha: 0.12),
       trackHeight: 4,
     ),
     switchTheme: SwitchThemeData(
@@ -257,12 +268,12 @@ ThemeData _buildTheme({
         return states.contains(WidgetState.selected) ? Colors.white : (dark ? PimpoColors.mutedDark : PimpoColors.mutedLight);
       }),
       trackColor: WidgetStateProperty.resolveWith((Set<WidgetState> states) {
-        return states.contains(WidgetState.selected) ? PimpoColors.persimmon : border;
+        return states.contains(WidgetState.selected) ? PimpoColors.cobalt : border;
       }),
       trackOutlineColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
     ),
     dividerTheme: DividerThemeData(color: border, thickness: 1, space: 1),
-    progressIndicatorTheme: const ProgressIndicatorThemeData(color: PimpoColors.persimmon),
+    progressIndicatorTheme: const ProgressIndicatorThemeData(color: PimpoColors.cobalt),
   );
 }
 
@@ -276,11 +287,31 @@ extension PimpoContext on BuildContext {
   Color get pMuted => pDark ? PimpoColors.mutedDark : PimpoColors.mutedLight;
   Color get pLine => pDark ? PimpoColors.borderDark : PimpoColors.borderLight;
   Color get pField => pDark ? PimpoColors.fieldDark : PimpoColors.fieldLightColor;
-  Color get pAccent => PimpoColors.persimmon;
-  Color get pPersimmon => PimpoColors.persimmon;
-  Color get pJade => PimpoColors.jade;
+  Color get pAccent => PimpoColors.cobalt;
+  Color get pPersimmon => PimpoColors.cobalt;
+  Color get pJade => PimpoColors.mint;
   Color get pMarigold => PimpoColors.marigold;
   Color get pViolet => PimpoColors.violet;
+  Color get pCobalt => PimpoColors.cobalt;
+  Color get pVermilion => PimpoColors.vermilion;
+  Color get pHighlighter => PimpoColors.highlighter;
+  Color get pMint => PimpoColors.mint;
+  double get pBorderWidth => pDark ? PimpoColors.borderDarkWidth : PimpoColors.borderLightWidth;
+  List<BoxShadow> get pShadow => <BoxShadow>[
+        BoxShadow(
+          color: pDark ? Colors.black : PimpoColors.inkShadow,
+          offset: PimpoColors.shadowOffset,
+          blurRadius: 0,
+        ),
+      ];
+  BoxDecoration pZineCard({Color? color, double radius = 6, bool shadow = true, Color? borderColor}) {
+    return BoxDecoration(
+      color: color ?? pCard,
+      borderRadius: BorderRadius.circular(radius),
+      border: Border.all(color: borderColor ?? pLine, width: pBorderWidth),
+      boxShadow: shadow ? pShadow : null,
+    );
+  }
 
   TextStyle pStyle({
     double size = 14,

@@ -66,29 +66,33 @@ class ProfileScreen extends StatelessWidget {
             Row(
               children: <Widget>[
                 Expanded(
-                  child: Text('Profile', style: context.pStyle(size: 22, weight: FontWeight.w800, letterSpacing: -0.5)),
-                ),
-                if (c.isAdmin)
-                  Row(
+                  child: Row(
                     children: <Widget>[
-                      Text('Admin', style: context.pMono(size: 9.5, weight: FontWeight.w800, color: PimpoColors.violet)),
-                      const SizedBox(width: 5),
-                      PimpoToggle(
-                        value: c.adminMode,
-                        activeColor: PimpoColors.violet,
-                        onChanged: c.setAdminMode,
+                      Container(width: 5, height: 20, color: PimpoColors.cobalt),
+                      const SizedBox(width: 7),
+                      Text(
+                        'PIMPO // ME',
+                        style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
                       ),
                     ],
+                  ),
+                ),
+                if (c.isAdmin)
+                  ZineStamp(
+                    label: c.adminMode ? 'ADMIN ON' : 'ADMIN',
+                    color: PimpoColors.violet,
+                    filled: c.adminMode,
+                    fontSize: 8,
+                    onTap: () => c.setAdminMode(!c.adminMode),
                   ),
               ],
             ),
             const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
-              decoration: BoxDecoration(
-                color: context.pCard,
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(color: c.adminMode ? PimpoColors.violet.withValues(alpha: 0.5) : context.pLine),
+              decoration: context.pZineCard(
+                radius: 4,
+                borderColor: c.adminMode ? PimpoColors.violet : null,
               ),
               child: Column(
                 children: <Widget>[
@@ -144,14 +148,14 @@ class ProfileScreen extends StatelessWidget {
                   Row(
                     children: <Widget>[
                       if ((own?.area ?? c.myArea).trim().isNotEmpty)
-                        PimpoBadge(label: (own?.area ?? c.myArea).toUpperCase(), color: PimpoColors.jade, icon: Icons.place_rounded)
+                        PimpoBadge(label: (own?.area ?? c.myArea).toUpperCase(), color: PimpoColors.mint, icon: Icons.place_rounded)
                       else
                         const PimpoBadge(label: 'AREA NOT SET', color: PimpoColors.marigold, icon: Icons.place_outlined),
                       const Spacer(),
                       V8PillButton(
                         label: 'Edit',
                         icon: Icons.edit_rounded,
-                        color: PimpoColors.persimmon,
+                        color: PimpoColors.cobalt,
                         filled: true,
                         height: 32,
                         fontSize: 10,
@@ -165,23 +169,19 @@ class ProfileScreen extends StatelessWidget {
             const SizedBox(height: 10),
             Row(
               children: <Widget>[
-                Expanded(child: _Stat(label: 'Friends', value: '${c.friends.length}', tone: PimpoColors.jade)),
+                Expanded(child: _Stat(label: 'Friends', value: '${c.friends.length}', tone: PimpoColors.mint)),
                 const SizedBox(width: 7),
-                Expanded(child: _Stat(label: 'Stories', value: '${c.activeStories.length}', tone: PimpoColors.marigold)),
+                Expanded(child: _Stat(label: 'Stories', value: '${c.activeStories.length}', tone: PimpoColors.vermilion)),
                 const SizedBox(width: 7),
-                Expanded(child: _Stat(label: 'Queued', value: '${c.outboxCount}', tone: PimpoColors.persimmon)),
+                Expanded(child: _Stat(label: 'Queued', value: '${c.outboxCount}', tone: PimpoColors.cobalt)),
               ],
             ),
             const SizedBox(height: 14),
-            V8SectionHeader(title: 'Presence', subtitle: 'LinkedIn-style status', accent: PimpoColors.jade, icon: Icons.circle_rounded),
+            const V8SectionHeader(title: 'Presence', accent: PimpoColors.mint, icon: Icons.circle_rounded),
             const SizedBox(height: 7),
             Container(
               padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: context.pCard,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: context.pLine),
-              ),
+              decoration: context.pZineCard(radius: 4, shadow: false),
               child: Column(
                 children: <Widget>[
                   PimpoSegmented(
@@ -195,51 +195,45 @@ class ProfileScreen extends StatelessWidget {
                   const SizedBox(height: 7),
                   Text(
                     presenceIndex == 0
-                        ? 'Solid Jade dot. Neighbours see you online and can wave.'
-                        : (presenceIndex == 1
-                            ? 'Hollow Jade ring. Notifications are silenced automatically.'
-                            : 'Offline. Neighbours see your exact Last seen HH:mm.'),
+                        ? 'Online'
+                        : (presenceIndex == 1 ? 'Do not disturb' : 'Offline'),
                     style: context.pStyle(size: 10, color: context.pMuted, height: 1.35),
                   ),
                 ],
               ),
             ),
             const SizedBox(height: 14),
-            V8SectionHeader(title: 'Settings', subtitle: 'Theme, privacy and access', accent: PimpoColors.persimmon, icon: Icons.tune_rounded),
+            const V8SectionHeader(title: 'Settings', accent: PimpoColors.cobalt, icon: Icons.tune_rounded),
             const SizedBox(height: 7),
             Container(
-              decoration: BoxDecoration(
-                color: context.pCard,
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: context.pLine),
-              ),
+              decoration: context.pZineCard(radius: 4),
               clipBehavior: Clip.antiAlias,
               child: Column(
                 children: <Widget>[
                   _SettingRow(
                     icon: Icons.dark_mode_rounded,
                     title: 'Dark mode',
-                    subtitle: c.isDarkMode ? 'Dark · #0B0D11' : 'Warm Paper · #F6F4EF',
+                    subtitle: c.isDarkMode ? 'Charcoal · #0D0D0F' : 'Newsprint · #F2EFE9',
                     trailing: PimpoToggle(
                       value: c.isDarkMode,
-                      activeColor: PimpoColors.persimmon,
+                      activeColor: PimpoColors.cobalt,
                       onChanged: (_) => c.toggleTheme(),
                     ),
                   ),
                   _SettingRow(
                     icon: Icons.radar_rounded,
                     title: 'Visible on Radar',
-                    subtitle: c.showOnRadar ? 'Neighbours can find you' : 'Hidden from Radar',
+                    subtitle: c.showOnRadar ? 'Visible' : 'Hidden',
                     trailing: PimpoToggle(
                       value: c.showOnRadar,
-                      activeColor: PimpoColors.jade,
+                      activeColor: PimpoColors.mint,
                       onChanged: (bool value) => c.setShowOnRadar(value),
                     ),
                   ),
                   _SettingRow(
                     icon: Icons.qr_code_2_rounded,
                     title: 'QR Invite Pass',
-                    subtitle: 'Share or scan a neighbour',
+                    subtitle: 'QR pass',
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(builder: (_) => QrScreen(controller: c)),
                     ),
@@ -247,7 +241,7 @@ class ProfileScreen extends StatelessWidget {
                   _SettingRow(
                     icon: Icons.contacts_rounded,
                     title: 'Contacts',
-                    subtitle: '${c.contacts.length} saved · search neighbours',
+                    subtitle: '${c.contacts.length} saved',
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(builder: (_) => ContactsScreen(controller: c)),
                     ),
@@ -255,7 +249,7 @@ class ProfileScreen extends StatelessWidget {
                   _SettingRow(
                     icon: Icons.verified_user_rounded,
                     title: 'Permissions',
-                    subtitle: 'Location, camera, notifications, install',
+                    subtitle: 'App permissions',
                     onTap: () => Navigator.of(context).push(
                       MaterialPageRoute<void>(builder: (_) => PermissionsScreen(controller: c)),
                     ),
@@ -264,7 +258,7 @@ class ProfileScreen extends StatelessWidget {
                     _SettingRow(
                       icon: Icons.admin_panel_settings_rounded,
                       title: 'Admin Console',
-                      subtitle: c.adminMode ? 'Admin mode is ON' : 'Turn on Admin mode to edit inline',
+                      subtitle: c.adminMode ? 'Admin mode // ON' : 'Admin mode // OFF',
                       accent: PimpoColors.violet,
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(builder: (_) => AdminConsole(controller: c)),
@@ -273,7 +267,7 @@ class ProfileScreen extends StatelessWidget {
                   _SettingRow(
                     icon: Icons.system_update_alt_rounded,
                     title: 'Check for updates',
-                    subtitle: c.availableUpdate == null ? 'v$appVersion · auto-checks every 2 min' : 'v${c.availableUpdate!.tagName} available',
+                    subtitle: c.availableUpdate == null ? 'v$appVersion' : 'v${c.availableUpdate!.tagName}',
                     onTap: () async {
                       await c.checkForUpdates();
                       if (context.mounted) {
@@ -288,14 +282,14 @@ class ProfileScreen extends StatelessWidget {
             PimpoOutlineButton(
               label: 'SIGN OUT',
               icon: Icons.logout_rounded,
-              color: PimpoColors.persimmon,
+              color: PimpoColors.cobalt,
               expand: true,
               onPressed: () => _signOut(context),
             ),
             const SizedBox(height: 10),
             Center(
               child: Text(
-                'pimpo v$appVersion+11 · offline-first mesh',
+                'PIMPO v$appVersion+12',
                 style: context.pMono(size: 8.5, color: context.pMuted),
               ),
             ),
@@ -317,11 +311,7 @@ class _Stat extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-      decoration: BoxDecoration(
-        color: context.pCard,
-        borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: context.pLine),
-      ),
+      decoration: context.pZineCard(radius: 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[

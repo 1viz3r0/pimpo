@@ -80,9 +80,9 @@ class _AdminConsoleState extends State<AdminConsole> {
             surfaceTintColor: Colors.transparent,
             title: Row(
               children: <Widget>[
-                Text('Admin Console', style: context.pStyle(size: 15, weight: FontWeight.w800)),
+                Text('PIMPO // ADMIN', style: context.pMono(size: 13, weight: FontWeight.w900, color: PimpoColors.violet, letterSpacing: 1.0)),
                 const SizedBox(width: 7),
-                const PimpoBadge(label: 'ADMIN', color: PimpoColors.violet, filled: true, fontSize: 8),
+                const ZineStamp(label: 'ADMIN', color: PimpoColors.violet, filled: true, fontSize: 8),
               ],
             ),
             actions: <Widget>[
@@ -104,11 +104,11 @@ class _AdminConsoleState extends State<AdminConsole> {
               children: <Widget>[
                 Row(
                   children: <Widget>[
-                    Expanded(child: _Kpi(label: 'Installed', value: '${c.profiles.length}', icon: Icons.phone_android_rounded, tone: PimpoColors.violet)),
+                    Expanded(child: ZineKpiBox(label: 'Installed', value: '${c.profiles.length}', icon: Icons.phone_android_rounded, color: PimpoColors.violet)),
                     const SizedBox(width: 7),
-                    Expanded(child: _Kpi(label: 'Online', value: '$online', icon: Icons.circle_rounded, tone: PimpoColors.jade)),
+                    Expanded(child: ZineKpiBox(label: 'Online', value: '$online', icon: Icons.circle_rounded, color: PimpoColors.mint)),
                     const SizedBox(width: 7),
-                    Expanded(child: _Kpi(label: 'Away', value: '$away', icon: Icons.nights_stay_rounded, tone: PimpoColors.marigold)),
+                    Expanded(child: ZineKpiBox(label: 'Away', value: '$away', icon: Icons.nights_stay_rounded, color: PimpoColors.vermilion)),
                   ],
                 ),
                 if (c.adminError != null) ...<Widget>[
@@ -366,48 +366,6 @@ class _AdminConsoleState extends State<AdminConsole> {
             ),
           ),
     ];
-  }
-}
-
-class _Kpi extends StatelessWidget {
-  const _Kpi({required this.label, required this.value, required this.icon, required this.tone});
-
-  final String label;
-  final String value;
-  final IconData icon;
-  final Color tone;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
-      decoration: BoxDecoration(
-        color: context.pCard,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: tone.withValues(alpha: 0.28)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Icon(icon, size: 13, color: tone),
-              const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  label.toUpperCase(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.pMono(size: 7.5, weight: FontWeight.w800, color: context.pMuted, letterSpacing: 0.4),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 3),
-          Text(value, style: context.pMono(size: 19, weight: FontWeight.w800, color: tone)),
-        ],
-      ),
-    );
   }
 }
 

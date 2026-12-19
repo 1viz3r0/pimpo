@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/photo_picker.dart';
 import '../core/theme.dart';
 import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
@@ -52,11 +53,15 @@ class _ChatsScreenState extends State<ChatsScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text('Chats', style: context.pStyle(size: 22, weight: FontWeight.w800, letterSpacing: -0.5)),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${c.threadsForTab(0).length} direct · ${c.threadsForTab(1).length} rooms',
-                        style: context.pMono(size: 9.5, color: context.pMuted),
+                      Row(
+                        children: <Widget>[
+                          Container(width: 5, height: 20, color: PimpoColors.cobalt),
+                          const SizedBox(width: 7),
+                          Text(
+                            'PIMPO // CHAT',
+                            style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -91,10 +96,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
             if (threads.isEmpty)
               V8EmptyHint(
                 icon: _tab == 0 ? Icons.chat_bubble_outline_rounded : Icons.groups_2_outlined,
-                title: _tab == 0 ? 'No direct chats yet' : 'No rooms yet',
-                message: _tab == 0
-                    ? 'Add a neighbour as a friend, then start a private chat.'
-                    : 'Join or create a room from the Radar tab.',
+                title: _tab == 0 ? 'No direct chats' : 'No rooms',
               )
             else
               for (final CircleThread thread in threads)
@@ -179,18 +181,14 @@ class _ThreadTile extends StatelessWidget {
     final bool direct = thread.kind == CircleKind.direct;
     final String title = direct ? (peer?.displayName ?? thread.title) : thread.title;
     final String preview = last == null
-        ? (direct ? 'Say hello' : 'No messages yet')
+        ? 'No messages'
         : '${last.mine ? 'You: ' : (direct ? '' : '${last.senderName}: ')}${last.text}';
     return InkWell(
       borderRadius: BorderRadius.circular(18),
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
-        decoration: BoxDecoration(
-          color: context.pCard,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: context.pLine),
-        ),
+        decoration: context.pZineCard(radius: 4),
         child: Row(
           children: <Widget>[
             Stack(
@@ -203,10 +201,10 @@ class _ThreadTile extends StatelessWidget {
                     width: 42,
                     height: 42,
                     decoration: BoxDecoration(
-                      color: PimpoColors.jade.withValues(alpha: 0.13),
+                      color: PimpoColors.mint.withValues(alpha: 0.13),
                       borderRadius: BorderRadius.circular(13),
                     ),
-                    child: const Icon(Icons.groups_rounded, size: 21, color: PimpoColors.jade),
+                    child: const Icon(Icons.groups_rounded, size: 21, color: PimpoColors.mint),
                   ),
                 if (direct)
                   Positioned(
@@ -254,7 +252,7 @@ class _ThreadTile extends StatelessWidget {
                         Container(
                           margin: const EdgeInsets.only(left: 6),
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(color: PimpoColors.persimmon, borderRadius: BorderRadius.circular(999)),
+                          decoration: BoxDecoration(color: PimpoColors.vermilion, borderRadius: BorderRadius.circular(2)),
                           child: Text(
                             '${thread.unread}',
                             style: context.pMono(size: 8, weight: FontWeight.w800, color: Colors.white),
@@ -268,7 +266,7 @@ class _ThreadTile extends StatelessWidget {
                             style: context.pMono(
                               size: 9,
                               weight: FontWeight.w800,
-                              color: last.seenAt != null ? PimpoColors.jade : context.pMuted,
+                              color: last.seenAt != null ? PimpoColors.mint : context.pMuted,
                             ),
                           ),
                         ),
@@ -322,11 +320,31 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
   void _onController() {
     final CircleThread? thread = widget.controller.threadById(widget.threadId);
     final int count = thread?.messages.length ?? 0;
-    if (count == _lastCount) return;
+    final bool unseenIncoming = thread?.messages.any((CircleMessage m) =>
+            !m.mine && m.senderId != widget.controller.selfId && m.seenAt == null) ??
+        false;
+    if (count == _lastCount && !unseenIncoming) return;
     _lastCount = count;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.controller.markThreadSeen(widget.threadId);
     });
+  }
+
+  Future<void> _sendPhoto(BuildContext context) async {
+    if (_sending) return;
+    final String? photo = await pickPimpoPhotoBase64(context);
+    if (photo == null || !mounted) return;
+    setState(() => _sending = true);
+    final CircleMessage? message = await widget.controller.sendCircleMessage(
+      widget.threadId,
+      '',
+      photoBase64: photo,
+    );
+    if (!mounted) return;
+    setState(() => _sending = false);
+    if (message == null) {
+      showPimpoToast(context, 'Could not send this photo.', coral: true);
+    }
   }
 
   Future<void> _send() async {
@@ -456,7 +474,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                       width: 32,
                       height: 32,
                       decoration: BoxDecoration(
-                        color: PimpoColors.jade.withValues(alpha: 0.13),
+                        color: PimpoColors.mint.withValues(alpha: 0.13),
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: const Icon(Icons.groups_rounded, size: 17, color: PimpoColors.jade),
@@ -514,10 +532,11 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                 ),
               Expanded(
                 child: messages.isEmpty
-                    ? const V8EmptyHint(
-                        icon: Icons.waving_hand_rounded,
-                        title: 'Start the conversation',
-                        message: 'Messages sync through the mesh and cloud outbox.',
+                    ? const Center(
+                        child: V8EmptyHint(
+                          icon: Icons.waving_hand_rounded,
+                          title: 'No messages',
+                        ),
                       )
                     : ListView.builder(
                         reverse: true,
@@ -545,6 +564,15 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: <Widget>[
+                        PimpoIconButton(
+                          icon: Icons.add_a_photo_rounded,
+                          tooltip: 'Send photo',
+                          size: 38,
+                          color: PimpoColors.cobalt,
+                          background: context.pField,
+                          onTap: canSend && !_sending ? () => _sendPhoto(context) : null,
+                        ),
+                        const SizedBox(width: 5),
                         Expanded(
                           child: TextField(
                             controller: _input,
@@ -556,7 +584,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                             textInputAction: TextInputAction.send,
                             onSubmitted: (_) => _send(),
                             decoration: InputDecoration(
-                              hintText: canSend ? 'Message ${direct ? title : thread.title}…' : 'Chat locked',
+                              hintText: canSend ? 'Message' : 'Chat locked',
                               counterText: '',
                               isDense: true,
                               contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -568,7 +596,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                           icon: _sending ? Icons.hourglass_top_rounded : Icons.send_rounded,
                           size: 40,
                           color: Colors.white,
-                          background: canSend ? PimpoColors.persimmon : context.pMuted,
+                          background: canSend ? PimpoColors.cobalt : context.pMuted,
                           onTap: canSend && !_sending ? _send : null,
                         ),
                       ],
@@ -595,9 +623,7 @@ class _MessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool mine = message.mine;
     final bool seen = message.seenAt != null;
-    final String receipt = message.delivery == DeliveryState.queued
-        ? '◷ Queued'
-        : (seen ? '✓✓ Seen' : '✓ Sent');
+    final String receipt = seen ? '✓✓ Seen' : '✓ Sent';
     return Padding(
       padding: const EdgeInsets.only(bottom: 7),
       child: Column(
@@ -617,26 +643,44 @@ class _MessageBubble extends StatelessWidget {
               constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.78),
               padding: const EdgeInsets.fromLTRB(11, 8, 11, 7),
               decoration: BoxDecoration(
-                color: mine ? PimpoColors.persimmon : context.pCard,
-                borderRadius: BorderRadius.only(
-                  topLeft: const Radius.circular(15),
-                  topRight: const Radius.circular(15),
-                  bottomLeft: Radius.circular(mine ? 15 : 4),
-                  bottomRight: Radius.circular(mine ? 4 : 15),
+                color: mine ? PimpoColors.cobalt : context.pCard,
+                borderRadius: const BorderRadius.all(Radius.circular(3)),
+                border: Border.all(
+                  color: mine ? PimpoColors.cobalt : context.pLine,
+                  width: mine ? 1.5 : context.pBorderWidth,
                 ),
-                border: mine ? null : Border.all(color: context.pLine),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: <Widget>[
-                  Text(
-                    message.text,
-                    style: context.pStyle(
-                      size: 12.5,
-                      color: mine ? Colors.white : context.pInk,
-                      height: 1.35,
+                  if ((message.photoBase64 ?? '').isNotEmpty || (message.imageUrl ?? '').isNotEmpty) ...<Widget>[
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(2),
+                      child: SizedBox(
+                        width: 210,
+                        height: 170,
+                        child: buildPimpoPhoto(
+                              photoBase64: message.photoBase64,
+                              imageUrl: message.imageUrl,
+                            ) ??
+                            const SizedBox.shrink(),
+                      ),
                     ),
-                  ),
+                    if (message.text.trim().isNotEmpty && message.text.trim() != 'Photo')
+                      const SizedBox(height: 5),
+                  ],
+                  if (message.text.trim().isNotEmpty && message.text.trim() != 'Photo')
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        message.text,
+                        style: context.pStyle(
+                          size: 12.5,
+                          color: mine ? Colors.white : context.pInk,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
                   const SizedBox(height: 3),
                   Row(
                     mainAxisSize: MainAxisSize.min,
@@ -666,7 +710,7 @@ class _MessageBubble extends StatelessWidget {
                           style: context.pMono(
                             size: 7.5,
                             weight: FontWeight.w800,
-                            color: seen ? PimpoColors.jade : Colors.white70,
+                            color: seen ? PimpoColors.mint : Colors.white70,
                           ),
                         ),
                       ],
