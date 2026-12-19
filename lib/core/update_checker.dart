@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:open_filex/open_filex.dart';
 
-const String appVersion = '0.7.1';
+const String appVersion = '0.8.0';
 
 class UpdateInfo {
   const UpdateInfo({
@@ -52,20 +53,18 @@ class UpdateChecker {
       if (tag.isEmpty) return null;
       final String htmlUrl = (decoded['html_url'] ?? '').toString().trim();
       String apkUrl = htmlUrl;
-      bool apkFound = false;
       final Object? assets = decoded['assets'];
       if (assets is List) {
+        final List<Map<String, String>> apks = <Map<String, String>>[];
         for (final Object? asset in assets) {
           if (asset is! Map) continue;
-          final String assetName = (asset['name'] ?? '').toString().toLowerCase();
+          final String assetName = (asset['name'] ?? '').toString().trim();
           final String download = (asset['browser_download_url'] ?? '').toString().trim();
-          if (download.isEmpty || !assetName.endsWith('.apk')) continue;
-          if (!apkFound || assetName.contains('arm64') || assetName.contains('v8a')) {
-            apkUrl = download;
-            apkFound = true;
-            if (assetName.contains('arm64') || assetName.contains('v8a')) break;
-          }
+          if (download.isEmpty || !assetName.toLowerCase().endsWith('.apk')) continue;
+          apks.add(<String, String>{'name': assetName, 'url': download});
         }
+        final String? matched = _matchingApkUrl(apks);
+        if (matched != null) apkUrl = matched;
       }
       return UpdateInfo(
         tagName: tag,
@@ -79,6 +78,38 @@ class UpdateChecker {
     } finally {
       client.close(force: true);
     }
+  }
+
+  /// Picks the split APK that matches the running Android ABI (arm64-v8a,
+  /// armeabi-v7a, x86_64) with a universal/first-APK fallback.
+  static String? _matchingApkUrl(List<Map<String, String>> apks) {
+    if (apks.isEmpty) return null;
+    final Abi abi = Abi.current();
+    final bool arm64 = abi == Abi.androidArm64;
+    final bool arm32 = abi == Abi.androidArm;
+    final bool x64 = abi == Abi.androidX64;
+    final bool x86 = abi == Abi.androidIA32;
+    String? matched;
+    String? universal;
+    for (final Map<String, String> apk in apks) {
+      final String name = apk['name']!.toLowerCase();
+      final String url = apk['url']!;
+      final bool isArm64 = name.contains('arm64') || name.contains('aarch64') || name.contains('v8a');
+      final bool isArm32 = !isArm64 &&
+          (name.contains('armeabi') || name.contains('arm-v7') || name.contains('armv7') || name.contains('armeabi-v7a'));
+      final bool isX64 = name.contains('x86_64') || name.contains('x64');
+      final bool isX86 = !isX64 && (name.contains('x86') || name.contains('i686'));
+      final bool hasAbi = isArm64 || isArm32 || isX64 || isX86;
+      if (!hasAbi) {
+        universal ??= url;
+        continue;
+      }
+      if ((arm64 && isArm64) || (arm32 && isArm32) || (x64 && isX64) || (x86 && isX86)) {
+        matched = url;
+        break;
+      }
+    }
+    return matched ?? universal ?? apks.first['url'];
   }
 
   /// Downloads the release APK to temp storage and launches Android's installer.

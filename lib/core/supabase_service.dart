@@ -80,6 +80,9 @@ class SupabaseService {
     'friend_requests',
     'reports',
     'activity_logs',
+    // v0.8.0 (safe: missing tables fall back to local cache).
+    'vibe_notes',
+    'hangout_drops',
   ];
 
   static final RegExp _emailPattern = RegExp(
@@ -656,7 +659,7 @@ class SupabaseService {
           final List<Map<String, dynamic>> rows = await _select(
             table,
             order: table == 'profiles' ? 'last_seen' : 'created_at',
-            expiresAfterNow: table == 'stories',
+            expiresAfterNow: table == 'stories' || table == 'vibe_notes' || table == 'hangout_drops',
           ).timeout(const Duration(seconds: 6));
           out[table] = rows;
           anySuccess = true;
@@ -1408,6 +1411,198 @@ class SupabaseService {
     if (!_ready || id.isEmpty) return false;
     try {
       await _client!.from('reports').delete().eq('id', id).timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // v0.8.0 additions — every method is fail-safe until its SQL is applied.
+  // -------------------------------------------------------------------------
+
+  static Future<bool> upsertVibeNote({
+    required String id,
+    required String authorId,
+    required String authorName,
+    required String authorHandle,
+    required String content,
+    required DateTime createdAt,
+    required DateTime expiresAt,
+  }) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('vibe_notes').upsert(<String, dynamic>{
+        'id': id,
+        'author_id': authorId,
+        'author_name': authorName,
+        'author_handle': authorHandle,
+        'content': content,
+        'created_at': createdAt.toUtc().toIso8601String(),
+        'expires_at': expiresAt.toUtc().toIso8601String(),
+      }).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> updateVibeNoteContent(String id, String content) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('vibe_notes').update(<String, dynamic>{
+        'content': content,
+      }).eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> deleteVibeNote(String id) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('vibe_notes').delete().eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> upsertHangoutDrop({
+    required String id,
+    required String authorId,
+    required String authorName,
+    required String authorHandle,
+    required String title,
+    required String place,
+    String note = '',
+    required List<String> attendees,
+    required DateTime createdAt,
+    required DateTime expiresAt,
+  }) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('hangout_drops').upsert(<String, dynamic>{
+        'id': id,
+        'author_id': authorId,
+        'author_name': authorName,
+        'author_handle': authorHandle,
+        'title': title,
+        'place': place,
+        'note': note,
+        'attendees': attendees,
+        'created_at': createdAt.toUtc().toIso8601String(),
+        'expires_at': expiresAt.toUtc().toIso8601String(),
+      }).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> updateHangoutDropAttendees(String id, List<String> attendees) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('hangout_drops').update(<String, dynamic>{
+        'attendees': attendees,
+      }).eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> updateHangoutDropContent(
+    String id, {
+    required String title,
+    required String place,
+    required String note,
+  }) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('hangout_drops').update(<String, dynamic>{
+        'title': title,
+        'place': place,
+        'note': note,
+      }).eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> deleteHangoutDrop(String id) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('hangout_drops').delete().eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> markMessagesSeen(List<String> ids, DateTime seenAt) async {
+    final List<String> clean = ids.where((String id) => id.trim().isNotEmpty).toList();
+    if (!_ready || clean.isEmpty) return false;
+    try {
+      await _client!.from('circle_messages').update(<String, dynamic>{
+        'seen_at': seenAt.toUtc().toIso8601String(),
+      }).inFilter('id', clean).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> updateStoryCaption(String id, String caption) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('stories').update(<String, dynamic>{
+        'caption': caption,
+      }).eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> deleteStory(String id) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('stories').delete().eq('id', id).timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> deleteProfile(String id) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('profiles').delete().eq('id', id).timeout(const Duration(seconds: 6));
       _setOnline(true);
       return true;
     } catch (_) {

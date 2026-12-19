@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart' show ThemeMode;
+import 'package:flutter/material.dart' show AppLifecycleState, ThemeMode;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -439,6 +439,60 @@ class PulseStory {
   final bool demo;
 }
 
+/// v0.8.0: 60-character expiring status note.
+class VibeNote {
+  VibeNote({
+    required this.id,
+    required this.authorId,
+    required this.authorName,
+    required this.authorHandle,
+    required this.text,
+    required this.createdAt,
+    required this.expiresAt,
+  });
+
+  final String id;
+  final String authorId;
+  String authorName;
+  String authorHandle;
+  String text;
+  final DateTime createdAt;
+  DateTime expiresAt;
+
+  bool get isExpired => !expiresAt.isAfter(DateTime.now());
+}
+
+/// v0.8.0: Mini-IRL hangout drop with a one-tap "I'm in" counter.
+class HangoutDrop {
+  HangoutDrop({
+    required this.id,
+    required this.authorId,
+    required this.authorName,
+    required this.authorHandle,
+    required this.title,
+    required this.place,
+    this.note = '',
+    required this.createdAt,
+    required this.expiresAt,
+    List<String>? attendees,
+  }) : attendees = attendees ?? <String>[];
+
+  final String id;
+  final String authorId;
+  String authorName;
+  String authorHandle;
+  String title;
+  String place;
+  String note;
+  final DateTime createdAt;
+  DateTime expiresAt;
+  final List<String> attendees;
+
+  int get attendeeCount => attendees.length;
+  bool hasAttendee(String userId) => attendees.contains(userId);
+  bool get isExpired => !expiresAt.isAfter(DateTime.now());
+}
+
 class PulsePoll {
   PulsePoll({
     required this.options,
@@ -583,6 +637,7 @@ class CircleMessage {
     this.packetId,
     this.viaAgent = false,
     this.editedAt,
+    this.seenAt,
   });
 
   final String id;
@@ -597,6 +652,9 @@ class CircleMessage {
   final String? packetId;
   final bool viaAgent;
   DateTime? editedAt;
+
+  /// v0.8.0 read receipt (`seen_at`): non-null emits the Jade ✓✓.
+  DateTime? seenAt;
   DeliveryState delivery;
   int hops;
 }
@@ -820,6 +878,10 @@ class PimpoController extends ChangeNotifier {
   static const String _kActivity = 'pimpo_activity_v1';
   static const String _kBackgroundScan = 'pimpo_background_scan_v1';
   static const String _kSignupLogPending = 'pimpo_signup_log_pending_v1';
+  static const String _kVibeNotes = 'pimpo_vibe_notes_v1';
+  static const String _kHangoutDrops = 'pimpo_hangout_drops_v1';
+  static const String _kAdminMode = 'pimpo_admin_mode_v1';
+  static const String _kPermissionsComplete = 'pimpo_permissions_complete_v1';
 
   final SharedPreferences prefs;
   late MeshIdentity identity;
@@ -845,6 +907,9 @@ class PimpoController extends ChangeNotifier {
 
   ThemeMode themeMode = ThemeMode.light;
   int tabIndex = 0;
+  bool _adminMode = false;
+  bool _permissionsComplete = false;
+  String? _autoUpdateTagAttempted;
 
   static const Set<String> _demoPulseIds = <String>{
     'pulse-water',
@@ -961,6 +1026,9 @@ class PimpoController extends ChangeNotifier {
   bool pulseDigest = false;
   final List<PulseStory> stories = <PulseStory>[];
   final List<PulsePost> pulsePosts = <PulsePost>[];
+  final List<VibeNote> vibeNotes = <VibeNote>[];
+  final List<HangoutDrop> hangoutDrops = <HangoutDrop>[];
+  final Set<String> wavedUserIds = <String>{};
 
   // Circles
   int circleTab = 0;
@@ -1026,6 +1094,73 @@ class PimpoController extends ChangeNotifier {
   String get selfId => isLoggedIn ? authUserId : identity.id;
   UserProfile? get myProfile => profiles[selfId];
   bool get isAdmin => myProfile?.isAdmin ?? false;
+
+  /// @1vi Admin Switch — only effective while `is_admin == true`.
+  bool get adminMode => isAdmin && _adminMode;
+  bool get permissionsComplete => _permissionsComplete;
+  List<PulseStory> get activeStories =>
+      stories.where((PulseStory s) => s.expiresAt == null || s.expiresAt!.isAfter(DateTime.now())).toList(growable: false);
+  List<VibeNote> get activeVibeNotes =>
+      vibeNotes.where((VibeNote n) => !n.isExpired).toList(growable: false);
+  List<HangoutDrop> get activeHangoutDrops =>
+      hangoutDrops.where((HangoutDrop d) => !d.isExpired).toList(growable: false);
+  List<UserProfile> get reviewLaterProfiles =>
+      pendingProfiles.where((UserProfile p) => _reviewLaterIds.contains(p.id)).toList(growable: false);
+  bool isReviewLater(String userId) => _reviewLaterIds.contains(userId);
+  bool isInHangout(String dropId) {
+    for (final HangoutDrop drop in hangoutDrops) {
+      if (drop.id == dropId) return drop.hasAttendee(selfId);
+    }
+    return false;
+  }
+  bool hasWaved(String userId) => wavedUserIds.contains(userId);
+
+  void setAdminMode(bool value) {
+    if (!isAdmin || _adminMode == value) return;
+    _adminMode = value;
+    unawaited(prefs.setBool(_kAdminMode, value));
+    _notify();
+  }
+
+  void completePermissions() {
+    if (_permissionsComplete) return;
+    _permissionsComplete = true;
+    unawaited(prefs.setBool(_kPermissionsComplete, true));
+    _notify();
+  }
+
+  /// Continuous background outbox/presence hook driven by the app lifecycle:
+  /// resuming reconnects presence + flushes queued writes; backgrounding marks
+  /// the user as Away (hollow Jade ring) while keeping queued sync intact.
+  void onAppLifecycleChanged(AppLifecycleState state) {
+    if (_disposed) return;
+    if (state == AppLifecycleState.resumed) {
+      final UserProfile? own = profiles[selfId];
+      if (own != null) {
+        own.realOnline = true;
+        own.realLastSeen = DateTime.now();
+        _persistOwnProfile();
+      }
+      if (isLoggedIn) unawaited(_heartbeatPresence());
+      unawaited(_flushOutbox());
+      unawaited(checkForUpdates(silent: true));
+      _notify();
+      return;
+    }
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      final UserProfile? own = profiles[selfId];
+      if (own != null) {
+        own.realOnline = false;
+        _persistOwnProfile();
+      }
+      if (isLoggedIn) unawaited(_syncPresenceToCloud(online: false));
+      unawaited(_flushOutbox());
+      _notify();
+    }
+  }
+
   String get presenceMode => _presenceMode;
   bool get notificationsMuted => _presenceMode == 'dnd';
   bool get myRealOnline => myProfile?.realOnline ?? false;
@@ -1211,6 +1346,8 @@ class PimpoController extends ChangeNotifier {
 
   Future<void> init() async {
     themeMode = prefs.getString('pimpo_theme_mode') == 'dark' ? ThemeMode.dark : ThemeMode.light;
+    _adminMode = prefs.getBool(_kAdminMode) ?? false;
+    _permissionsComplete = prefs.getBool(_kPermissionsComplete) ?? false;
     showDemo = false;
     offlineMeshMode = prefs.getBool(_kOfflineMesh) ?? false;
     showOnRadar = prefs.getBool(_kShowOnRadar) ?? false;
@@ -1218,6 +1355,7 @@ class PimpoController extends ChangeNotifier {
     awaitingVerification = prefs.getBool(_kAwaitingVerification) ?? false;
     pendingVerificationEmail = prefs.getString(_kPendingEmail) ?? '';
     _presenceMode = pimpoNormalizePresenceMode(prefs.getString(_kPresenceMode));
+    NotificationService.setDnd(notificationsMuted);
     backgroundScanEnabled = prefs.getBool(_kBackgroundScan) ?? false;
     _loadActivity();
     await BackupService.ensureFirstRun(prefs);
@@ -1255,6 +1393,8 @@ class PimpoController extends ChangeNotifier {
       onChanged: _onEngineChanged,
     );
     _restoreStories();
+    _restoreVibeNotes();
+    _restoreHangoutDrops();
     _restorePulse();
     _restoreCircles();
     _restoreSwaps();
@@ -1298,7 +1438,7 @@ class PimpoController extends ChangeNotifier {
       final bool online = await SupabaseService.pingHealth();
       if (online && !_disposed && _outbox.isNotEmpty) unawaited(_flushOutbox());
     });
-    _updateTimer = Timer.periodic(const Duration(minutes: 30), (_) {
+    _updateTimer = Timer.periodic(const Duration(minutes: 2), (_) {
       if (!_disposed) unawaited(checkForUpdates(silent: true));
     });
     _startPresenceTimer();
@@ -1433,6 +1573,12 @@ class PimpoController extends ChangeNotifier {
     for (final Map<String, dynamic> row in data['activity_logs'] ?? const <Map<String, dynamic>>[]) {
       if (_upsertCloudActivityLog(row)) changed = true;
     }
+    for (final Map<String, dynamic> row in data['vibe_notes'] ?? const <Map<String, dynamic>>[]) {
+      if (_upsertCloudVibeNote(row)) changed = true;
+    }
+    for (final Map<String, dynamic> row in data['hangout_drops'] ?? const <Map<String, dynamic>>[]) {
+      if (_upsertCloudHangoutDrop(row)) changed = true;
+    }
     if (isLoggedIn && !ownRowSeen && SupabaseService.online) {
       final Map<String, dynamic>? ownRow = await SupabaseService.fetchProfile(selfId);
       if (ownRow != null) {
@@ -1481,6 +1627,10 @@ class PimpoController extends ChangeNotifier {
         changed = _upsertCloudReport(row);
       case 'activity_logs':
         changed = _upsertCloudActivityLog(row);
+      case 'vibe_notes':
+        changed = _upsertCloudVibeNote(row);
+      case 'hangout_drops':
+        changed = _upsertCloudHangoutDrop(row);
     }
     if (changed) {
       _persistAll();
@@ -1534,6 +1684,7 @@ class PimpoController extends ChangeNotifier {
     final bool own = id == selfId;
     if (own && row.containsKey('presence_mode')) {
       _presenceMode = rowPresence;
+      NotificationService.setDnd(notificationsMuted);
       unawaited(prefs.setString(_kPresenceMode, _presenceMode));
     }
     final bool realOnline = row.containsKey('real_online')
@@ -1824,6 +1975,155 @@ class PimpoController extends ChangeNotifier {
     return true;
   }
 
+  List<String> _parseAttendees(Object? raw) {
+    final List<String> out = <String>[];
+    void add(Object? item) {
+      final String id = _str(item).trim();
+      if (id.isNotEmpty && !out.contains(id)) out.add(id);
+    }
+
+    if (raw is List) {
+      for (final Object? item in raw) {
+        add(item);
+      }
+    } else if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        final Object? decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final Object? item in decoded) {
+            add(item);
+          }
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  bool _upsertCloudVibeNote(Map<String, dynamic> row) {
+    final String id = _str(row['id']).trim();
+    if (id.isEmpty) return false;
+    if (_bool(row['_deleted'], false)) {
+      final int before = vibeNotes.length;
+      vibeNotes.removeWhere((VibeNote n) => n.id == id);
+      return vibeNotes.length != before;
+    }
+    final DateTime now = DateTime.now();
+    final DateTime createdAt = row['created_at'] == null ? now : _cloudDate(row['created_at']);
+    final DateTime expiresAt = row['expires_at'] == null
+        ? createdAt.add(const Duration(hours: 24))
+        : _cloudDate(row['expires_at']);
+    final String content = _str(row['content']).trim();
+    if (content.isEmpty) return false;
+    final int index = vibeNotes.indexWhere((VibeNote n) => n.id == id);
+    if (expiresAt.isAfter(now)) {
+      final String authorId = _str(row['author_id']);
+      final String authorName = _str(row['author_name'], 'Neighbour');
+      final String authorHandle = _sanitizeHandle(_str(row['author_handle']));
+      if (index >= 0) {
+        final VibeNote old = vibeNotes[index];
+        final bool changed = old.text != content ||
+            old.authorName != authorName ||
+            old.authorHandle != authorHandle ||
+            old.expiresAt != expiresAt;
+        if (!changed) return false;
+        old.text = content;
+        old.authorName = authorName;
+        old.authorHandle = authorHandle;
+        old.expiresAt = expiresAt;
+        return true;
+      }
+      vibeNotes.insert(
+        0,
+        VibeNote(
+          id: id,
+          authorId: authorId,
+          authorName: authorName,
+          authorHandle: authorHandle,
+          text: content,
+          createdAt: createdAt,
+          expiresAt: expiresAt,
+        ),
+      );
+      return true;
+    }
+    if (index >= 0) {
+      vibeNotes.removeAt(index);
+      return true;
+    }
+    return false;
+  }
+
+  bool _upsertCloudHangoutDrop(Map<String, dynamic> row) {
+    final String id = _str(row['id']).trim();
+    if (id.isEmpty) return false;
+    if (_bool(row['_deleted'], false)) {
+      final int before = hangoutDrops.length;
+      hangoutDrops.removeWhere((HangoutDrop d) => d.id == id);
+      return hangoutDrops.length != before;
+    }
+    final DateTime now = DateTime.now();
+    final DateTime createdAt = row['created_at'] == null ? now : _cloudDate(row['created_at']);
+    final DateTime expiresAt = row['expires_at'] == null
+        ? createdAt.add(const Duration(hours: 6))
+        : _cloudDate(row['expires_at']);
+    final String title = _str(row['title']).trim();
+    final String place = _str(row['place']).trim();
+    if (title.isEmpty || place.isEmpty) return false;
+    final List<String> attendees = _parseAttendees(row['attendees']);
+    final int index = hangoutDrops.indexWhere((HangoutDrop d) => d.id == id);
+    if (expiresAt.isAfter(now)) {
+      final String authorId = _str(row['author_id']);
+      final String authorName = _str(row['author_name'], 'Neighbour');
+      final String authorHandle = _sanitizeHandle(_str(row['author_handle']));
+      final String note = _str(row['note']).trim();
+      if (index >= 0) {
+        final HangoutDrop old = hangoutDrops[index];
+        final bool sameAttendees = old.attendees.length == attendees.length &&
+            List<bool>.generate(attendees.length, (int i) => old.attendees[i] == attendees[i])
+                .every((bool e) => e);
+        final bool changed = old.title != title ||
+            old.place != place ||
+            old.note != note ||
+            old.authorName != authorName ||
+            old.authorHandle != authorHandle ||
+            old.expiresAt != expiresAt ||
+            !sameAttendees;
+        if (!changed) return false;
+        old.title = title;
+        old.place = place;
+        old.note = note;
+        old.authorName = authorName;
+        old.authorHandle = authorHandle;
+        old.expiresAt = expiresAt;
+        old.attendees
+          ..clear()
+          ..addAll(attendees);
+        return true;
+      }
+      hangoutDrops.insert(
+        0,
+        HangoutDrop(
+          id: id,
+          authorId: authorId,
+          authorName: authorName,
+          authorHandle: authorHandle,
+          title: title,
+          place: place,
+          note: note,
+          createdAt: createdAt,
+          expiresAt: expiresAt,
+          attendees: attendees,
+        ),
+      );
+      return true;
+    }
+    if (index >= 0) {
+      hangoutDrops.removeAt(index);
+      return true;
+    }
+    return false;
+  }
+
   bool _upsertCloudRoom(Map<String, dynamic> row) {
     final String id = _str(row['id']).trim();
     if (id.isEmpty) return false;
@@ -1906,6 +2206,7 @@ class PimpoController extends ChangeNotifier {
     }
     final String existingContent = _str(row['content']);
     final DateTime? rowEditedAt = row['edited_at'] == null ? null : _cloudDate(row['edited_at']);
+    final DateTime? rowSeenAt = row['seen_at'] == null ? null : _cloudDate(row['seen_at']);
     final CircleMessage? existing = circleMessageById(id);
     if (existing != null) {
       bool changed = false;
@@ -1915,6 +2216,10 @@ class PimpoController extends ChangeNotifier {
       }
       if (rowEditedAt != null && existing.editedAt != rowEditedAt) {
         existing.editedAt = rowEditedAt;
+        changed = true;
+      }
+      if (rowSeenAt != null && existing.seenAt != rowSeenAt) {
+        existing.seenAt = rowSeenAt;
         changed = true;
       }
       return changed;
@@ -1983,6 +2288,7 @@ class PimpoController extends ChangeNotifier {
         delivery: DeliveryState.relayed,
         hops: 1,
         editedAt: rowEditedAt,
+        seenAt: rowSeenAt,
       ),
     );
     final CircleThread? active = activeThreadForTab(circleTab);
@@ -2431,6 +2737,7 @@ class PimpoController extends ChangeNotifier {
 
   void _loadProfile() {
     _presenceMode = pimpoNormalizePresenceMode(prefs.getString(_kPresenceMode), fallback: _presenceMode);
+    NotificationService.setDnd(notificationsMuted);
     String name = identity.name;
     String loadedHandle = '';
     String bio = '';
@@ -2558,6 +2865,7 @@ class PimpoController extends ChangeNotifier {
     if (next == _presenceMode) return;
     final String previous = _presenceMode;
     _presenceMode = next;
+    NotificationService.setDnd(notificationsMuted);
     final UserProfile? own = profiles[selfId];
     if (own != null) own.presenceMode = next;
     await prefs.setString(_kPresenceMode, next);
@@ -3500,6 +3808,7 @@ class PimpoController extends ChangeNotifier {
     unawaited(prefs.setBool(_kBackgroundScan, false));
     unawaited(NotificationService.showScanning(false));
     _presenceMode = 'online';
+    NotificationService.setDnd(false);
     unawaited(prefs.setString(_kPresenceMode, 'online'));
     _approvalQueue.clear();
     _reviewLaterIds.clear();
@@ -3655,6 +3964,14 @@ class PimpoController extends ChangeNotifier {
         updateDownloadMessage = null;
         updateDownloadProgress = 0;
         updateDialogPending = true;
+        _notify();
+        // Silent 2-minute checks download the matching-ABI APK automatically
+        // and hand it to Android's installer via open_filex.
+        if (silent && _autoUpdateTagAttempted != info.tagName && !updateDownloading) {
+          _autoUpdateTagAttempted = info.tagName;
+          unawaited(performOneClickUpdate());
+          return;
+        }
       }
     } else {
       availableUpdate = null;
@@ -3710,7 +4027,7 @@ class PimpoController extends ChangeNotifier {
   Future<bool> editPulse(String postId, String rawText) async {
     final PulsePost? post = postById(postId);
     final String text = rawText.trim();
-    if (post == null || text.isEmpty || post.authorId != selfId) return false;
+    if (post == null || text.isEmpty || (post.authorId != selfId && !isAdmin)) return false;
     final DateTime now = DateTime.now();
     post.text = text;
     post.editedAt = now;
@@ -3746,7 +4063,7 @@ class PimpoController extends ChangeNotifier {
   Future<bool> editCircleMessage(String messageId, String rawText) async {
     final CircleMessage? message = circleMessageById(messageId);
     final String text = rawText.trim();
-    if (message == null || text.isEmpty || !(message.mine || message.senderId == selfId)) return false;
+    if (message == null || text.isEmpty || !(message.mine || message.senderId == selfId || isAdmin)) return false;
     final DateTime now = DateTime.now();
     message.text = text;
     message.editedAt = now;
@@ -3874,6 +4191,63 @@ class PimpoController extends ChangeNotifier {
       if (!done.isCompleted) done.complete();
       if (!_disposed) _notify();
     }
+  }
+
+  Future<bool> adminUpdateUser(
+    String userId, {
+    String? displayName,
+    String? handle,
+    String? bio,
+  }) async {
+    if (!isAdmin || userId.isEmpty) return false;
+    final UserProfile? profile = profiles[userId];
+    if (profile == null) return false;
+    final Map<String, dynamic> fields = <String, dynamic>{};
+    if (displayName != null) {
+      final String clean = displayName.trim();
+      if (clean.isEmpty) return false;
+      profile.displayName = clean;
+      fields['display_name'] = clean;
+    }
+    if (handle != null) {
+      final String clean = _sanitizeHandle(handle);
+      if (clean.isEmpty) return false;
+      profile.handle = clean;
+      fields['handle'] = clean;
+    }
+    if (bio != null) {
+      final String clean = bio.trim();
+      profile.bio = clean;
+      fields['bio'] = clean;
+    }
+    if (fields.isEmpty) return true;
+    if (userId == selfId) _persistOwnProfile();
+    _notify();
+    final bool ok = await SupabaseService.updateProfileFields(userId, fields);
+    if (!ok) _enqueueOutbox('profile_update', <String, dynamic>{'id': userId, 'fields': fields});
+    _logEvent('admin_user_edit', 'admin', 'Admin edited @${profile.handle.isEmpty ? userId : profile.handle}');
+    _notify();
+    return true;
+  }
+
+  Future<bool> adminDeleteUser(String userId) async {
+    if (!isAdmin || userId.isEmpty || userId == selfId) return false;
+    final UserProfile? profile = profiles[userId];
+    final bool ok = await SupabaseService.deleteProfile(userId);
+    if (!ok) {
+      adminActionError = 'Could not delete this user — check admin DELETE policy and connection.';
+      _notify();
+      return false;
+    }
+    profiles.remove(userId);
+    adminActionError = null;
+    _logEvent(
+      'admin_user_delete',
+      'admin',
+      'Admin deleted @${profile?.handle.isNotEmpty == true ? profile!.handle : userId}',
+    );
+    _notify();
+    return true;
   }
 
   Future<bool> deleteReport(String id) async {
@@ -4122,6 +4496,7 @@ class PimpoController extends ChangeNotifier {
               continue;
             }
             final int? editedMs = _intOrNull(mm['editedAt']);
+            final int? seenMs = _intOrNull(mm['seenAt']);
             messages.add(
               CircleMessage(
                 id: mid,
@@ -4138,6 +4513,7 @@ class PimpoController extends ChangeNotifier {
                 packetId: _str(mm['packetId']).isEmpty ? null : _str(mm['packetId']),
                 viaAgent: _bool(mm['viaAgent'], false),
                 editedAt: editedMs == null ? null : DateTime.fromMillisecondsSinceEpoch(editedMs),
+                seenAt: seenMs == null ? null : DateTime.fromMillisecondsSinceEpoch(seenMs),
               ),
             );
           }
@@ -4163,6 +4539,7 @@ class PimpoController extends ChangeNotifier {
               continue;
             }
             final int? editedMs = _intOrNull(mm['editedAt']);
+            final int? seenMs = _intOrNull(mm['seenAt']);
             existing.messages.add(
               CircleMessage(
                 id: mid,
@@ -4179,6 +4556,7 @@ class PimpoController extends ChangeNotifier {
                 packetId: _str(mm['packetId']).isEmpty ? null : _str(mm['packetId']),
                 viaAgent: _bool(mm['viaAgent'], false),
                 editedAt: editedMs == null ? null : DateTime.fromMillisecondsSinceEpoch(editedMs),
+                seenAt: seenMs == null ? null : DateTime.fromMillisecondsSinceEpoch(seenMs),
               ),
             );
             restored++;
@@ -4519,6 +4897,65 @@ class PimpoController extends ChangeNotifier {
         );
       case 'delete_report':
         return SupabaseService.deleteReport(_str(payload['id']));
+      case 'upsert_vibe_note':
+        return SupabaseService.upsertVibeNote(
+          id: _str(payload['id']),
+          authorId: _str(payload['author_id']),
+          authorName: _str(payload['author_name']),
+          authorHandle: _str(payload['author_handle']),
+          content: _str(payload['content']),
+          createdAt: DateTime.tryParse(_str(payload['created_at'])) ?? DateTime.now(),
+          expiresAt: DateTime.tryParse(_str(payload['expires_at'])) ??
+              DateTime.now().add(const Duration(hours: 24)),
+        );
+      case 'update_vibe_note':
+        return SupabaseService.updateVibeNoteContent(_str(payload['id']), _str(payload['content']));
+      case 'delete_vibe_note':
+        return SupabaseService.deleteVibeNote(_str(payload['id']));
+      case 'upsert_hangout_drop':
+        final Object? rawAttendees = payload['attendees'];
+        return SupabaseService.upsertHangoutDrop(
+          id: _str(payload['id']),
+          authorId: _str(payload['author_id']),
+          authorName: _str(payload['author_name']),
+          authorHandle: _str(payload['author_handle']),
+          title: _str(payload['title']),
+          place: _str(payload['place']),
+          note: _str(payload['note']),
+          attendees: rawAttendees is List
+              ? rawAttendees.map((Object? e) => e.toString()).toList(growable: false)
+              : const <String>[],
+          createdAt: DateTime.tryParse(_str(payload['created_at'])) ?? DateTime.now(),
+          expiresAt: DateTime.tryParse(_str(payload['expires_at'])) ??
+              DateTime.now().add(const Duration(hours: 6)),
+        );
+      case 'update_hangout_attendees':
+        final Object? rawAttendees = payload['attendees'];
+        return SupabaseService.updateHangoutDropAttendees(
+          _str(payload['id']),
+          rawAttendees is List
+              ? rawAttendees.map((Object? e) => e.toString()).toList(growable: false)
+              : const <String>[],
+        );
+      case 'update_hangout_drop':
+        return SupabaseService.updateHangoutDropContent(
+          _str(payload['id']),
+          title: _str(payload['title']),
+          place: _str(payload['place']),
+          note: _str(payload['note']),
+        );
+      case 'delete_hangout_drop':
+        return SupabaseService.deleteHangoutDrop(_str(payload['id']));
+      case 'update_story':
+        return SupabaseService.updateStoryCaption(_str(payload['id']), _str(payload['caption']));
+      case 'delete_story':
+        return SupabaseService.deleteStory(_str(payload['id']));
+      case 'mark_messages_seen':
+        final Object? rawIds = payload['ids'];
+        return SupabaseService.markMessagesSeen(
+          rawIds is List ? rawIds.map((Object? e) => e.toString()).toList(growable: false) : const <String>[],
+          DateTime.tryParse(_str(payload['seen_at'])) ?? DateTime.now(),
+        );
       default:
         return true;
     }
@@ -4706,6 +5143,73 @@ class PimpoController extends ChangeNotifier {
     }
   }
 
+  void _persistVibeNotes() {
+    try {
+      final List<Map<String, dynamic>> data = vibeNotes
+          .map((VibeNote n) => <String, dynamic>{
+                'id': n.id,
+                'author_id': n.authorId,
+                'author_name': n.authorName,
+                'author_handle': n.authorHandle,
+                'content': n.text,
+                'created_at': n.createdAt.toUtc().toIso8601String(),
+                'expires_at': n.expiresAt.toUtc().toIso8601String(),
+              })
+          .toList();
+      unawaited(prefs.setString(_kVibeNotes, jsonEncode(data)));
+    } catch (_) {}
+  }
+
+  bool _restoreVibeNotes() {
+    final String? raw = prefs.getString(_kVibeNotes);
+    if (raw == null || raw.isEmpty) return false;
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! List) return false;
+      for (final Object? entry in decoded) {
+        if (entry is Map) _upsertCloudVibeNote(Map<String, dynamic>.from(entry));
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _persistHangoutDrops() {
+    try {
+      final List<Map<String, dynamic>> data = hangoutDrops
+          .map((HangoutDrop d) => <String, dynamic>{
+                'id': d.id,
+                'author_id': d.authorId,
+                'author_name': d.authorName,
+                'author_handle': d.authorHandle,
+                'title': d.title,
+                'place': d.place,
+                'note': d.note,
+                'attendees': d.attendees,
+                'created_at': d.createdAt.toUtc().toIso8601String(),
+                'expires_at': d.expiresAt.toUtc().toIso8601String(),
+              })
+          .toList();
+      unawaited(prefs.setString(_kHangoutDrops, jsonEncode(data)));
+    } catch (_) {}
+  }
+
+  bool _restoreHangoutDrops() {
+    final String? raw = prefs.getString(_kHangoutDrops);
+    if (raw == null || raw.isEmpty) return false;
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! List) return false;
+      for (final Object? entry in decoded) {
+        if (entry is Map) _upsertCloudHangoutDrop(Map<String, dynamic>.from(entry));
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   void _persistCircles() {
     try {
       final List<Map<String, dynamic>> data = threads.map((CircleThread t) {
@@ -4733,6 +5237,7 @@ class PimpoController extends ChangeNotifier {
                     'packetId': m.packetId,
                     'viaAgent': m.viaAgent,
                     'editedAt': m.editedAt?.millisecondsSinceEpoch,
+                    'seenAt': m.seenAt?.millisecondsSinceEpoch,
                   })
               .toList(),
         };
@@ -4765,6 +5270,7 @@ class PimpoController extends ChangeNotifier {
               continue;
             }
             final int? editedMs = _intOrNull(mm['editedAt']);
+            final int? seenMs = _intOrNull(mm['seenAt']);
             messages.add(
               CircleMessage(
                 id: _str(mm['id'], newMeshId('msg')),
@@ -4781,6 +5287,7 @@ class PimpoController extends ChangeNotifier {
                 packetId: _str(mm['packetId']).isEmpty ? null : _str(mm['packetId']),
                 viaAgent: _bool(mm['viaAgent'], false),
                 editedAt: editedMs == null ? null : DateTime.fromMillisecondsSinceEpoch(editedMs),
+                seenAt: seenMs == null ? null : DateTime.fromMillisecondsSinceEpoch(seenMs),
               ),
             );
           }
@@ -4981,6 +5488,8 @@ class PimpoController extends ChangeNotifier {
     _persistStories();
     _persistPulse();
     _persistCircles();
+    _persistVibeNotes();
+    _persistHangoutDrops();
     _persistSwaps();
     _persistSos();
   }
@@ -5039,11 +5548,25 @@ class PimpoController extends ChangeNotifier {
     }
     bool circlesChanged = false;
     bool storiesChanged = false;
+    bool vibeChanged = false;
+    bool dropsChanged = false;
     final int storiesBefore = stories.length;
     stories.removeWhere((PulseStory s) => s.expiresAt != null && !s.expiresAt!.isAfter(current));
     if (stories.length != storiesBefore) {
       needsRebuild = true;
       storiesChanged = true;
+    }
+    final int vibesBefore = vibeNotes.length;
+    vibeNotes.removeWhere((VibeNote n) => !n.expiresAt.isAfter(current));
+    if (vibeNotes.length != vibesBefore) {
+      needsRebuild = true;
+      vibeChanged = true;
+    }
+    final int dropsBefore = hangoutDrops.length;
+    hangoutDrops.removeWhere((HangoutDrop d) => !d.expiresAt.isAfter(current));
+    if (hangoutDrops.length != dropsBefore) {
+      needsRebuild = true;
+      dropsChanged = true;
     }
     for (final CircleThread thread in threads) {
       final int before = thread.messages.length;
@@ -5056,6 +5579,8 @@ class PimpoController extends ChangeNotifier {
     }
     if (circlesChanged) _persistCircles();
     if (storiesChanged) _persistStories();
+    if (vibeChanged) _persistVibeNotes();
+    if (dropsChanged) _persistHangoutDrops();
     if (needsRebuild) _notify();
   }
 
@@ -5907,6 +6432,7 @@ class PimpoController extends ChangeNotifier {
   Future<void> createStory({
     required String rawCaption,
     String mood = '',
+    int ttlMinutes = 1440,
     String? imageUrl,
     String? photoBase64,
   }) async {
@@ -5915,6 +6441,7 @@ class PimpoController extends ChangeNotifier {
     final String? inline = (photoBase64 == null || photoBase64.trim().isEmpty) ? null : photoBase64.trim();
     if (caption.isEmpty && remote == null && inline == null) return;
     final DateTime now = DateTime.now();
+    final int cleanTtl = ttlMinutes.clamp(1, 1440);
     final String id = newMeshId('story');
     final String cleanMood = mood.trim();
     final String title = caption.isEmpty
@@ -5933,12 +6460,14 @@ class PimpoController extends ChangeNotifier {
       imageUrl: remote,
       photoBase64: inline,
       views: 0,
-      expiresAt: now.add(const Duration(hours: 24)),
+      expiresAt: now.add(Duration(minutes: cleanTtl)),
       mood: cleanMood,
     );
+    stories.removeWhere((PulseStory s) => s.expiresAt != null && !s.expiresAt!.isAfter(now));
     stories.insert(0, story);
     _persistStories();
     _notify();
+    _logEvent('story_create', 'social', 'Posted a Flash Story (${cleanTtl}min)');
     final Map<String, dynamic> storyPayload = <String, dynamic>{
       'id': id,
       'author_id': selfId,
@@ -5969,6 +6498,336 @@ class PimpoController extends ChangeNotifier {
         expiresAt: story.expiresAt,
       ),
     );
+  }
+
+  Future<bool> editStory(String storyId, String rawCaption) async {
+    final int index = stories.indexWhere((PulseStory s) => s.id == storyId);
+    if (index < 0) return false;
+    final PulseStory old = stories[index];
+    if (old.authorId != selfId && !isAdmin) return false;
+    final String caption = rawCaption.trim();
+    if (caption.isEmpty && old.photoBase64 == null && old.imageUrl == null) return false;
+    final String title = caption.isEmpty
+        ? 'Photo story'
+        : (caption.length > 42 ? '${caption.substring(0, 42)}…' : caption);
+    stories[index] = PulseStory(
+      id: old.id,
+      name: old.name,
+      tag: old.tag,
+      title: title,
+      text: caption,
+      timeLabel: old.timeLabel,
+      accent: old.accent,
+      authorId: old.authorId,
+      authorHandle: old.authorHandle,
+      imageUrl: old.imageUrl,
+      photoBase64: old.photoBase64,
+      views: old.views,
+      expiresAt: old.expiresAt,
+      mood: old.mood,
+      demo: old.demo,
+    );
+    _persistStories();
+    _notify();
+    _logEvent('story_edit', 'social', 'Edited a Flash Story');
+    final bool ok = await SupabaseService.updateStoryCaption(storyId, caption);
+    if (!ok) {
+      _enqueueOutbox('update_story', <String, dynamic>{'id': storyId, 'caption': caption});
+    }
+    return true;
+  }
+
+  Future<bool> deleteStory(String storyId) async {
+    final int index = stories.indexWhere((PulseStory s) => s.id == storyId);
+    if (index < 0) return false;
+    final PulseStory story = stories[index];
+    if (story.authorId != selfId && !isAdmin) return false;
+    stories.removeAt(index);
+    _persistStories();
+    _notify();
+    _logEvent('story_delete', 'social', 'Deleted a Flash Story');
+    final bool ok = await SupabaseService.deleteStory(storyId);
+    if (!ok) _enqueueOutbox('delete_story', <String, dynamic>{'id': storyId});
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // v0.8.0 Vibe Notes, Hangout Drops, Waves, receipts & permissions
+  // ---------------------------------------------------------------------------
+
+  Future<VibeNote?> addVibeNote(String rawText, {int ttlHours = 24}) async {
+    final String text = rawText.trim();
+    if (text.isEmpty) return null;
+    final String clean = text.length > 60 ? text.substring(0, 60) : text;
+    final DateTime now = DateTime.now();
+    final int hours = ttlHours.clamp(1, 72);
+    final VibeNote note = VibeNote(
+      id: newMeshId('vibe'),
+      authorId: selfId,
+      authorName: identity.name,
+      authorHandle: handle,
+      text: clean,
+      createdAt: now,
+      expiresAt: now.add(Duration(hours: hours)),
+    );
+    vibeNotes.removeWhere((VibeNote n) => n.isExpired);
+    vibeNotes.insert(0, note);
+    _persistVibeNotes();
+    _notify();
+    _logEvent('vibe_note', 'social', 'Set a Vibe Note: $clean');
+    final Map<String, dynamic> payload = <String, dynamic>{
+      'id': note.id,
+      'author_id': note.authorId,
+      'author_name': note.authorName,
+      'author_handle': note.authorHandle,
+      'content': note.text,
+      'created_at': now.toUtc().toIso8601String(),
+      'expires_at': note.expiresAt.toUtc().toIso8601String(),
+    };
+    _attemptWrite(
+      'upsert_vibe_note',
+      payload,
+      () => SupabaseService.upsertVibeNote(
+        id: note.id,
+        authorId: note.authorId,
+        authorName: note.authorName,
+        authorHandle: note.authorHandle,
+        content: note.text,
+        createdAt: now,
+        expiresAt: note.expiresAt,
+      ),
+    );
+    return note;
+  }
+
+  Future<bool> editVibeNote(String noteId, String rawText) async {
+    final int index = vibeNotes.indexWhere((VibeNote n) => n.id == noteId);
+    if (index < 0) return false;
+    final VibeNote note = vibeNotes[index];
+    if (note.authorId != selfId && !isAdmin) return false;
+    final String text = rawText.trim();
+    if (text.isEmpty) return false;
+    note.text = text.length > 60 ? text.substring(0, 60) : text;
+    _persistVibeNotes();
+    _notify();
+    _logEvent('vibe_note_edit', 'social', 'Edited a Vibe Note');
+    final bool ok = await SupabaseService.updateVibeNoteContent(noteId, note.text);
+    if (!ok) {
+      _enqueueOutbox('update_vibe_note', <String, dynamic>{'id': noteId, 'content': note.text});
+    }
+    return true;
+  }
+
+  Future<bool> deleteVibeNote(String noteId) async {
+    final int index = vibeNotes.indexWhere((VibeNote n) => n.id == noteId);
+    if (index < 0) return false;
+    final VibeNote note = vibeNotes[index];
+    if (note.authorId != selfId && !isAdmin) return false;
+    vibeNotes.removeAt(index);
+    _persistVibeNotes();
+    _notify();
+    _logEvent('vibe_note_delete', 'social', 'Deleted a Vibe Note');
+    final bool ok = await SupabaseService.deleteVibeNote(noteId);
+    if (!ok) _enqueueOutbox('delete_vibe_note', <String, dynamic>{'id': noteId});
+    return true;
+  }
+
+  Future<HangoutDrop?> createHangoutDrop({
+    required String title,
+    required String place,
+    String note = '',
+    int ttlHours = 6,
+  }) async {
+    final String cleanTitle = title.trim();
+    final String cleanPlace = place.trim();
+    if (cleanTitle.isEmpty || cleanPlace.isEmpty) return null;
+    final DateTime now = DateTime.now();
+    final int hours = ttlHours.clamp(1, 24);
+    final HangoutDrop drop = HangoutDrop(
+      id: newMeshId('drop'),
+      authorId: selfId,
+      authorName: identity.name,
+      authorHandle: handle,
+      title: cleanTitle,
+      place: cleanPlace,
+      note: note.trim(),
+      createdAt: now,
+      expiresAt: now.add(Duration(hours: hours)),
+      attendees: <String>[selfId],
+    );
+    hangoutDrops.removeWhere((HangoutDrop d) => d.isExpired);
+    hangoutDrops.insert(0, drop);
+    _persistHangoutDrops();
+    _notify();
+    _logEvent('hangout_drop', 'social', 'Dropped a hangout: $cleanTitle at $cleanPlace');
+    final Map<String, dynamic> payload = <String, dynamic>{
+      'id': drop.id,
+      'author_id': drop.authorId,
+      'author_name': drop.authorName,
+      'author_handle': drop.authorHandle,
+      'title': drop.title,
+      'place': drop.place,
+      'note': drop.note,
+      'attendees': drop.attendees,
+      'created_at': now.toUtc().toIso8601String(),
+      'expires_at': drop.expiresAt.toUtc().toIso8601String(),
+    };
+    _attemptWrite(
+      'upsert_hangout_drop',
+      payload,
+      () => SupabaseService.upsertHangoutDrop(
+        id: drop.id,
+        authorId: drop.authorId,
+        authorName: drop.authorName,
+        authorHandle: drop.authorHandle,
+        title: drop.title,
+        place: drop.place,
+        note: drop.note,
+        attendees: drop.attendees,
+        createdAt: now,
+        expiresAt: drop.expiresAt,
+      ),
+    );
+    return drop;
+  }
+
+  Future<bool> toggleHangoutJoin(String dropId) async {
+    final int index = hangoutDrops.indexWhere((HangoutDrop d) => d.id == dropId);
+    if (index < 0) return false;
+    final HangoutDrop drop = hangoutDrops[index];
+    final bool joined = drop.attendees.contains(selfId);
+    if (joined) {
+      drop.attendees.remove(selfId);
+    } else {
+      drop.attendees.add(selfId);
+    }
+    _persistHangoutDrops();
+    _notify();
+    _logEvent('hangout_join', 'social', joined ? 'Left hangout: ${drop.title}' : "I'm in: ${drop.title}");
+    final bool ok = await SupabaseService.updateHangoutDropAttendees(drop.id, List<String>.from(drop.attendees));
+    if (!ok) {
+      _enqueueOutbox('update_hangout_attendees', <String, dynamic>{
+        'id': drop.id,
+        'attendees': List<String>.from(drop.attendees),
+      });
+    }
+    return true;
+  }
+
+  Future<bool> editHangoutDrop(String dropId, {String? title, String? place, String? note}) async {
+    final int index = hangoutDrops.indexWhere((HangoutDrop d) => d.id == dropId);
+    if (index < 0) return false;
+    final HangoutDrop drop = hangoutDrops[index];
+    if (drop.authorId != selfId && !isAdmin) return false;
+    final String nextTitle = (title ?? drop.title).trim();
+    final String nextPlace = (place ?? drop.place).trim();
+    if (nextTitle.isEmpty || nextPlace.isEmpty) return false;
+    drop.title = nextTitle;
+    drop.place = nextPlace;
+    if (note != null) drop.note = note.trim();
+    _persistHangoutDrops();
+    _notify();
+    _logEvent('hangout_edit', 'social', 'Edited a Hangout Drop');
+    final bool ok = await SupabaseService.updateHangoutDropContent(
+      drop.id,
+      title: drop.title,
+      place: drop.place,
+      note: drop.note,
+    );
+    if (!ok) {
+      _enqueueOutbox('update_hangout_drop', <String, dynamic>{
+        'id': drop.id,
+        'title': drop.title,
+        'place': drop.place,
+        'note': drop.note,
+      });
+    }
+    return true;
+  }
+
+  Future<bool> deleteHangoutDrop(String dropId) async {
+    final int index = hangoutDrops.indexWhere((HangoutDrop d) => d.id == dropId);
+    if (index < 0) return false;
+    final HangoutDrop drop = hangoutDrops[index];
+    if (drop.authorId != selfId && !isAdmin) return false;
+    hangoutDrops.removeAt(index);
+    _persistHangoutDrops();
+    _notify();
+    _logEvent('hangout_delete', 'social', 'Deleted a Hangout Drop');
+    final bool ok = await SupabaseService.deleteHangoutDrop(dropId);
+    if (!ok) _enqueueOutbox('delete_hangout_drop', <String, dynamic>{'id': dropId});
+    return true;
+  }
+
+  /// One-tap Wave from Radar: messages a friend, or sends a friend request.
+  Future<bool> waveUser(UserProfile profile) async {
+    if (profile.id.isEmpty || profile.id == selfId || wavedUserIds.contains(profile.id)) return false;
+    profiles[profile.id] = profile;
+    bool sent = false;
+    if (isFriend(profile.id)) {
+      _ensureCloudDirectThread(profile);
+      CircleThread? thread;
+      for (final CircleThread t in threads) {
+        if (t.kind == CircleKind.direct && t.peerId == profile.id) {
+          thread = t;
+          break;
+        }
+      }
+      thread ??= _ensureDirectThread(profile.id, profile.displayName, 'Cloud', 0.0);
+      final CircleMessage? message = await sendCircleMessage(thread.id, '👋 Wave from ${identity.name}');
+      sent = message != null;
+    } else if (!hasPendingOutgoingTo(profile.id)) {
+      sent = await sendFriendRequest(profile.id);
+    } else {
+      sent = true;
+    }
+    if (!sent) return false;
+    wavedUserIds.add(profile.id);
+    final String who = profile.displayName.trim().isEmpty ? 'neighbour' : profile.displayName.trim();
+    final String h = profile.handle;
+    _pushActivity(
+      type: 'wave',
+      category: 'radar',
+      title: 'Wave sent',
+      body: 'You waved at $who${h.isEmpty ? '' : ' (@$h)'}.',
+      handle: h,
+      profileId: profile.id,
+      notify: false,
+    );
+    _logEvent('wave', 'radar', 'Waved at ${h.isEmpty ? who : '@$h'}');
+    _notify();
+    return true;
+  }
+
+  /// Marks all incoming messages in a thread as seen and syncs `seen_at`.
+  Future<void> markThreadSeen(String threadId) async {
+    final CircleThread? thread = threadById(threadId);
+    if (thread == null) return;
+    bool changed = false;
+    if (thread.unread != 0) {
+      thread.unread = 0;
+      changed = true;
+    }
+    final DateTime now = DateTime.now();
+    final List<String> ids = <String>[];
+    for (final CircleMessage message in thread.messages) {
+      if (message.mine || message.senderId == selfId) continue;
+      if (message.seenAt != null) continue;
+      message.seenAt = now;
+      ids.add(message.id);
+      changed = true;
+    }
+    if (!changed) return;
+    _persistCircles();
+    _notify();
+    if (ids.isEmpty || !isLoggedIn) return;
+    final bool ok = await SupabaseService.markMessagesSeen(ids, now);
+    if (!ok) {
+      _enqueueOutbox('mark_messages_seen', <String, dynamic>{
+        'ids': ids,
+        'seen_at': now.toUtc().toIso8601String(),
+      });
+    }
   }
 
   void viewStory(String storyId) {

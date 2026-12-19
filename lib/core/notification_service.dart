@@ -25,6 +25,13 @@ class NotificationService {
   static bool _initialized = false;
   static int _nextId = 1000;
 
+  /// Synced from PimpoController.presenceMode: DND silences all local alerts.
+  static bool dnd = false;
+
+  static void setDnd(bool value) {
+    dnd = value;
+  }
+
   static int _id() {
     _nextId = (_nextId + 1) % 9000;
     return _nextId < 1000 ? (_nextId = 1000) : _nextId;
@@ -127,7 +134,7 @@ class NotificationService {
         onlyAlertOnce: onlyAlertOnce,
         category: category,
         visibility: NotificationVisibility.public,
-        color: const Color(0xFFC8FF3E),
+        color: const Color(0xFFF05D3B),
         icon: '@mipmap/ic_launcher',
       ),
       linux: LinuxNotificationDetails(urgency: urgency),
@@ -140,7 +147,7 @@ class NotificationService {
     String? payload,
     bool highPriority = false,
   }) async {
-    if (!_initialized) return;
+    if (!_initialized || dnd) return;
     try {
       await _plugin.show(
         id: _id(),
@@ -164,7 +171,7 @@ class NotificationService {
     required String email,
     required String device,
   }) async {
-    if (!_initialized) return;
+    if (!_initialized || dnd) return;
     try {
       await _plugin.show(
         id: _id(),
@@ -192,6 +199,7 @@ class NotificationService {
         await _plugin.cancel(id: scanNotificationId);
         return;
       }
+      if (dnd) return;
       await _plugin.show(
         id: scanNotificationId,
         title: 'SCANNING',

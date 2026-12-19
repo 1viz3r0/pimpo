@@ -4,7 +4,6 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 import 'theme.dart';
 
@@ -911,7 +910,7 @@ class PimpoSegmented extends StatelessWidget {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
             curve: Curves.easeOut,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 9),
             decoration: BoxDecoration(
               color: selected ? gradient.colors.first : null,
               borderRadius: BorderRadius.circular(999),
@@ -1195,14 +1194,14 @@ class _WaveformPlayerState extends State<WaveformPlayer> {
 
 void showPimpoToast(BuildContext context, String message, {bool coral = false}) {
   final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
-  final Color accent = coral ? PimpoColors.coral : PimpoColors.lime;
+  final Color accent = coral ? PimpoColors.persimmon : PimpoColors.jade;
   final double screenWidth = MediaQuery.sizeOf(context).width;
   final bool wide = screenWidth > 560;
   messenger.hideCurrentSnackBar();
   messenger.showSnackBar(
     SnackBar(
       behavior: SnackBarBehavior.floating,
-      backgroundColor: PimpoColors.card,
+      backgroundColor: context.pCard,
       elevation: 0,
       width: wide ? 440 : null,
       margin: wide ? null : const EdgeInsets.fromLTRB(16, 0, 16, 18),
@@ -1221,10 +1220,11 @@ void showPimpoToast(BuildContext context, String message, {bool coral = false}) 
             Expanded(
               child: Text(
                 message,
-                style: GoogleFonts.spaceGrotesk(
+                style: TextStyle(
+                  fontFamily: 'PlusJakartaSans',
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,
-                  color: PimpoColors.text,
+                  color: context.pInk,
                   height: 1.3,
                 ),
               ),
