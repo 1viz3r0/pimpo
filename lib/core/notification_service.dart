@@ -20,6 +20,9 @@ class NotificationService {
   static const String scanChannelId = 'pimpo_scan';
   static const String scanChannelName = 'Background Scan';
   static const int scanNotificationId = 7001;
+  static const String syncChannelId = 'pimpo_sync';
+  static const String syncChannelName = 'Background Sync';
+  static const int syncNotificationId = 7002;
 
   static final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   static bool _initialized = false;
@@ -68,6 +71,17 @@ class NotificationService {
             importance: Importance.max,
             playSound: true,
             enableVibration: true,
+          ),
+        );
+        await android?.createNotificationChannel(
+          const AndroidNotificationChannel(
+            syncChannelId,
+            syncChannelName,
+            description: 'Ongoing background sync, presence heartbeat and updates.',
+            importance: Importance.low,
+            playSound: false,
+            enableVibration: false,
+            showBadge: false,
           ),
         );
         await android?.createNotificationChannel(
@@ -188,6 +202,35 @@ class NotificationService {
           urgency: LinuxNotificationUrgency.critical,
         ),
         payload: 'admin_approval',
+      );
+    } catch (_) {}
+  }
+
+  static Future<void> showSyncActive(bool active) async {
+    if (!_initialized) return;
+    try {
+      if (!active) {
+        await _plugin.cancel(id: syncNotificationId);
+        return;
+      }
+      await _plugin.show(
+        id: syncNotificationId,
+        title: 'PIMPO SYNC ACTIVE',
+        body: 'Syncing messages, presence and updates in the background.',
+        notificationDetails: _details(
+          channelId: syncChannelId,
+          channelName: syncChannelName,
+          description: 'Ongoing background sync, presence heartbeat and updates.',
+          importance: Importance.low,
+          priority: Priority.low,
+          playSound: false,
+          enableVibration: false,
+          ongoing: true,
+          autoCancel: false,
+          onlyAlertOnce: true,
+          urgency: LinuxNotificationUrgency.low,
+        ),
+        payload: 'sync',
       );
     } catch (_) {}
   }

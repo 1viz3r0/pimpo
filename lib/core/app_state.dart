@@ -1007,6 +1007,9 @@ class PimpoController extends ChangeNotifier {
 
   final Map<String, Contact> contacts = <String, Contact>{};
   final List<Map<String, dynamic>> _outbox = <Map<String, dynamic>>[];
+  String? lastSyncError;
+  double fontScale = 1.0;
+  static const String _kFontScale = 'pimpo_font_scale_v1';
   UpdateInfo? availableUpdate;
   bool updateChecking = false;
   bool updateChecked = false;
@@ -1115,6 +1118,11 @@ class PimpoController extends ChangeNotifier {
       stories.where((PulseStory s) => s.expiresAt == null || s.expiresAt!.isAfter(DateTime.now())).toList(growable: false);
   List<VibeNote> get activeVibeNotes =>
       vibeNotes.where((VibeNote n) => !n.isExpired).toList(growable: false);
+  bool _canSeeSocialAuthor(String authorId) => authorId == selfId || isFriend(authorId);
+  List<PulseStory> get friendStories =>
+      activeStories.where((PulseStory s) => _canSeeSocialAuthor(s.authorId)).toList(growable: false);
+  List<VibeNote> get friendVibeNotes =>
+      activeVibeNotes.where((VibeNote n) => _canSeeSocialAuthor(n.authorId)).toList(growable: false);
   List<HangoutDrop> get activeHangoutDrops =>
       hangoutDrops.where((HangoutDrop d) => !d.isExpired).toList(growable: false);
   List<UserProfile> get reviewLaterProfiles =>
@@ -1148,6 +1156,7 @@ class PimpoController extends ChangeNotifier {
   void onAppLifecycleChanged(AppLifecycleState state) {
     if (_disposed) return;
     if (state == AppLifecycleState.resumed) {
+      unawaited(NotificationService.showSyncActive(false));
       final UserProfile? own = profiles[selfId];
       if (own != null) {
         own.realOnline = true;
@@ -1167,6 +1176,7 @@ class PimpoController extends ChangeNotifier {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      unawaited(NotificationService.showSyncActive(true));
       final UserProfile? own = profiles[selfId];
       if (own != null) {
         own.realOnline = false;
@@ -1363,6 +1373,7 @@ class PimpoController extends ChangeNotifier {
 
   Future<void> init() async {
     themeMode = prefs.getString('pimpo_theme_mode') == 'dark' ? ThemeMode.dark : ThemeMode.light;
+    fontScale = (prefs.getDouble(_kFontScale) ?? 1.0).clamp(0.85, 1.25).toDouble();
     _adminMode = prefs.getBool(_kAdminMode) ?? false;
     _permissionsComplete = prefs.getBool(_kPermissionsComplete) ?? false;
     showDemo = false;
@@ -4840,32 +4851,73 @@ class PimpoController extends ChangeNotifier {
     }));
   }
 
+  Future<void> retryOutbox() async {
+    if (_outbox.isEmpty) {
+      lastSyncError = null;
+      _notify();
+      return;
+    }
+    if (!SupabaseService.online) {
+      lastSyncError = 'No internet connection. Queued changes are safe and will retry.';
+      _notify();
+      return;
+    }
+    lastSyncError = null;
+    await _flushOutbox();
+    if (!SupabaseService.online) {
+      lastSyncError = 'No internet connection. Queued changes are safe and will retry.';
+    } else if (_outbox.isNotEmpty && lastSyncError == null) {
+      lastSyncError = 'Could not sync all queued changes yet.';
+    }
+    _notify();
+  }
+
   Future<void> _flushOutbox() async {
     if (_flushingOutbox || _outbox.isEmpty || _disposed) return;
-    if (!SupabaseService.online) return;
+    if (!SupabaseService.online) {
+      lastSyncError = 'No internet connection. Queued changes are safe and will retry.';
+      _notify();
+      return;
+    }
     _flushingOutbox = true;
     try {
       final List<Map<String, dynamic>> pending = List<Map<String, dynamic>>.from(_outbox);
-      bool removedAny = false;
+      bool changed = false;
+      bool droppedAny = false;
+      bool succeededAny = false;
       for (final Map<String, dynamic> entry in pending) {
+        if (!_outbox.contains(entry)) continue;
         final String op = _str(entry['op']);
         final Object? rawPayload = entry['payload'];
         if (rawPayload is! Map) {
           _outbox.remove(entry);
-          removedAny = true;
+          changed = true;
           continue;
         }
         final Map<String, dynamic> payload = Map<String, dynamic>.from(rawPayload);
         final bool ok = await _dispatchOutbox(op, payload);
         if (ok) {
           _outbox.remove(entry);
-          removedAny = true;
+          changed = true;
+          succeededAny = true;
           if (op == 'insert_message') _markMessageSent(_str(payload['id']));
         } else {
+          final int retries = (_intOrNull(entry['retries']) ?? 0) + 1;
+          entry['retries'] = retries;
+          changed = true;
+          if (retries >= 3) {
+            _outbox.remove(entry);
+            droppedAny = true;
+            lastSyncError = 'Dropped queued $op after 3 failed attempts.';
+          } else {
+            lastSyncError = SupabaseService.lastProfileError ??
+                'Sync failed for queued $op. Retrying automatically ($retries/3).';
+          }
           break;
         }
       }
-      if (removedAny) {
+      if (succeededAny && !droppedAny && _outbox.isEmpty) lastSyncError = null;
+      if (changed) {
         await _persistOutbox();
         _notify();
       }
@@ -5668,6 +5720,7 @@ class PimpoController extends ChangeNotifier {
     _presenceTimer?.cancel();
     _scanTimer?.cancel();
     unawaited(NotificationService.showScanning(false));
+    unawaited(NotificationService.showSyncActive(false));
     for (final Timer timer in _sosTimers) {
       timer.cancel();
     }
@@ -6276,6 +6329,14 @@ class PimpoController extends ChangeNotifier {
   void toggleTheme() {
     themeMode = isDarkMode ? ThemeMode.light : ThemeMode.dark;
     unawaited(prefs.setString('pimpo_theme_mode', isDarkMode ? 'dark' : 'light'));
+    _notify();
+  }
+
+  Future<void> setFontScale(double value) async {
+    final double next = value.clamp(0.85, 1.25).toDouble();
+    if ((fontScale - next).abs() < 0.001) return;
+    fontScale = next;
+    await prefs.setDouble(_kFontScale, next);
     _notify();
   }
 

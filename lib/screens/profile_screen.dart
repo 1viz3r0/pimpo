@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
@@ -253,6 +255,36 @@ class ProfileScreen extends StatelessWidget {
                       value: c.isDarkMode,
                       activeColor: PimpoColors.cobalt,
                       onChanged: (_) => c.toggleTheme(),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+                    child: Row(
+                      children: <Widget>[
+                        const Icon(Icons.text_fields_rounded, size: 18, color: PimpoColors.cobalt),
+                        const SizedBox(width: 8),
+                        Text('Text size', style: context.pStyle(size: 11.5, weight: FontWeight.w700)),
+                        Expanded(
+                          child: Slider(
+                            value: c.fontScale,
+                            min: 0.85,
+                            max: 1.25,
+                            divisions: 16,
+                            activeColor: PimpoColors.cobalt,
+                            inactiveColor: context.pLine,
+                            label: '${(c.fontScale * 100).round()}%',
+                            onChanged: (double value) => unawaited(c.setFontScale(value)),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 38,
+                          child: Text(
+                            '${(c.fontScale * 100).round()}%',
+                            textAlign: TextAlign.right,
+                            style: context.pMono(size: 9.5, weight: FontWeight.w800, color: context.pInk),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   _SettingRow(

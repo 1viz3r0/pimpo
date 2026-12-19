@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -16,6 +17,7 @@ import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
 import 'contacts_screen.dart';
+import 'social_sections.dart';
 
 /// Opens the keyboard-safe full-screen chat. No bottom nav, no stacked tabs.
 void openChatDetail(BuildContext context, PimpoController controller, CircleThread thread) {
@@ -38,6 +40,16 @@ class ChatsScreen extends StatefulWidget {
 
 class _ChatsScreenState extends State<ChatsScreen> {
   int _tab = 0;
+
+  void _openProfile(BuildContext context, UserProfile? profile) {
+    if (profile == null) return;
+    showUserProfileSheet(
+      context,
+      widget.controller,
+      profile,
+      onOpenChat: (CircleThread thread) => openChatDetail(context, widget.controller, thread),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -91,7 +103,14 @@ class _ChatsScreenState extends State<ChatsScreen> {
                 ),
               ],
             ),
-            const SizedBox(height: 12),
+            if (_tab == 0) ...<Widget>[
+              const SizedBox(height: 12),
+              StoriesRail(controller: c, onOpenProfile: _openProfile),
+              const SizedBox(height: 16),
+              VibeNotesSection(controller: c, onOpenProfile: _openProfile),
+              const SizedBox(height: 16),
+            ] else
+              const SizedBox(height: 12),
             PimpoSegmented(
               labels: const <String>['Direct', 'Rooms'],
               selectedIndex: _tab,
@@ -495,6 +514,12 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
   Future<void> _startRecording() async {
     if (_recording || _sending) return;
     try {
+      PermissionStatus mic = await Permission.microphone.status;
+      if (!mic.isGranted) mic = await Permission.microphone.request();
+      if (!mic.isGranted) {
+        if (mounted) showPimpoToast(context, 'Microphone permission denied.', coral: true);
+        return;
+      }
       final bool permitted = await _audioRecorder.hasPermission();
       if (!permitted) {
         if (mounted) showPimpoToast(context, 'Microphone permission denied.', coral: true);

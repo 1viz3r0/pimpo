@@ -770,17 +770,23 @@ class ZineHighlighterCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool dark = context.pDark;
     final Widget card = Container(
       width: width,
       height: height,
       padding: padding,
       decoration: BoxDecoration(
-        color: PimpoColors.highlighter,
+        color: dark ? const Color(0xFF141418) : PimpoColors.highlighter,
         borderRadius: BorderRadius.circular(3),
-        border: Border.all(color: PimpoColors.inkShadow, width: 1.5),
-        boxShadow: const <BoxShadow>[
-          BoxShadow(color: PimpoColors.inkShadow, offset: Offset(2, 2), blurRadius: 0),
-        ],
+        border: Border.all(
+          color: dark ? const Color(0xFFFDE047) : PimpoColors.inkShadow,
+          width: 1.5,
+        ),
+        boxShadow: dark
+            ? const <BoxShadow>[]
+            : const <BoxShadow>[
+                BoxShadow(color: PimpoColors.inkShadow, offset: Offset(2, 2), blurRadius: 0),
+              ],
       ),
       child: child,
     );

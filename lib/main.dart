@@ -72,6 +72,7 @@ class _PimpoAppState extends State<PimpoApp> {
       c.accountSyncing,
       c.awaitingVerification,
       c.permissionsComplete,
+      c.fontScale,
     ].join('|');
   }
 
@@ -92,6 +93,14 @@ class _PimpoAppState extends State<PimpoApp> {
       darkTheme: _pimpoDark,
       themeMode: c.themeMode,
       scrollBehavior: const _PimpoScrollBehavior(),
+      builder: (BuildContext context, Widget? child) {
+        return MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(c.fontScale),
+          ),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: _homeFor(c),
     );
   }

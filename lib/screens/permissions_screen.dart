@@ -26,8 +26,10 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
   static const List<Permission> _permissions = <Permission>[
     Permission.locationWhenInUse,
     Permission.camera,
+    Permission.microphone,
     Permission.notification,
     Permission.requestInstallPackages,
+    Permission.ignoreBatteryOptimizations,
   ];
 
   @override
@@ -82,6 +84,25 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
     }
   }
 
+  Future<void> _requestAll() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      final List<Permission> pending = _permissions.where((Permission permission) {
+        final PermissionStatus? status = _status[permission];
+        return status == null || !(status.isGranted || status.isLimited || status.isPermanentlyDenied || status.isRestricted);
+      }).toList(growable: false);
+      if (pending.isNotEmpty) {
+        final Map<Permission, PermissionStatus> results = await pending.request();
+        if (mounted) setState(() => _status.addAll(results));
+      }
+    } catch (_) {
+      if (mounted) showPimpoToast(context, 'Could not request permissions.', coral: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   void _continue() {
     widget.controller.completePermissions();
     if (!widget.upfront) Navigator.of(context).pop();
@@ -120,16 +141,29 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
                   ),
                   const SizedBox(height: 5),
                   Text(
-                    'Four quick permissions keep Radar, QR, notifications and updates working. You can change them later.',
+                    'Six quick permissions keep Radar, QR, voice notes, notifications, updates and background sync working. You can change them later.',
                     textAlign: TextAlign.center,
                     style: context.pStyle(size: 12.5, color: context.pMuted, height: 1.45),
                   ),
                   const SizedBox(height: 18),
                 ],
+                if (!allHandled && !_busy) ...<Widget>[
+                  V8PillButton(
+                    label: 'ALLOW ALL SIX',
+                    icon: Icons.fact_check_rounded,
+                    color: PimpoColors.cobalt,
+                    filled: true,
+                    height: 42,
+                    fontSize: 11,
+                    expand: true,
+                    onTap: _requestAll,
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 _PermissionTile(
                   icon: Icons.my_location_rounded,
                   title: 'Location',
-                  description: 'GPS Radar 1–50 km, distance and nearby neighbours.',
+                  description: 'GPS Radar 1–50 km, distance and status location sharing.',
                   status: _status[Permission.locationWhenInUse],
                   onAllow: _busy ? null : () => _request(Permission.locationWhenInUse),
                 ),
@@ -137,9 +171,17 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
                 _PermissionTile(
                   icon: Icons.qr_code_scanner_rounded,
                   title: 'Camera',
-                  description: 'Scan a neighbour’s QR Invite Pass or room code.',
+                  description: 'Scan QR Invite Passes and take photos for DMs, stories and posts.',
                   status: _status[Permission.camera],
                   onAllow: _busy ? null : () => _request(Permission.camera),
+                ),
+                const SizedBox(height: 9),
+                _PermissionTile(
+                  icon: Icons.mic_rounded,
+                  title: 'Microphone',
+                  description: 'Record voice notes and play them inline in DMs.',
+                  status: _status[Permission.microphone],
+                  onAllow: _busy ? null : () => _request(Permission.microphone),
                 ),
                 const SizedBox(height: 9),
                 _PermissionTile(
@@ -156,6 +198,14 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
                   description: 'Pimpo silently downloads the matching-ABI APK and opens Android’s installer.',
                   status: _status[Permission.requestInstallPackages],
                   onAllow: _busy ? null : () => _request(Permission.requestInstallPackages),
+                ),
+                const SizedBox(height: 9),
+                _PermissionTile(
+                  icon: Icons.battery_charging_full_rounded,
+                  title: 'Battery optimization exemption',
+                  description: 'Keeps background sync, presence heartbeat and 2-minute updates alive reliably.',
+                  status: _status[Permission.ignoreBatteryOptimizations],
+                  onAllow: _busy ? null : () => _request(Permission.ignoreBatteryOptimizations),
                 ),
                 const SizedBox(height: 18),
                 GradientButton(

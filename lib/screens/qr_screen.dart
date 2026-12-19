@@ -71,16 +71,24 @@ class _QrScreenState extends State<QrScreen> {
     ).toString();
   }
 
+  Future<void> _releaseScanner() async {
+    final MobileScannerController? scanner = _scanner;
+    _scanner = null;
+    await _disposeScanner(scanner);
+  }
+
   Future<void> _startScan() async {
     if (_requesting) return;
     _requesting = true;
     try {
+      if (mounted && _tab != 1) setState(() => _tab = 1);
       PermissionStatus status = await Permission.camera.status;
       if (!status.isGranted) {
         status = await Permission.camera.request();
       }
       if (!mounted) return;
-      if (!status.isGranted) {
+      if (!status.isGranted || !await Permission.camera.isGranted) {
+        unawaited(_releaseScanner());
         setState(() {
           _denied = true;
           _requesting = false;
@@ -88,10 +96,20 @@ class _QrScreenState extends State<QrScreen> {
         });
         return;
       }
-      _scanner ??= MobileScannerController(
-        autoStart: false,
+      if (_tab != 1) {
+        _requesting = false;
+        return;
+      }
+      final MobileScannerController? old = _scanner;
+      _scanner = null;
+      await _disposeScanner(old);
+      if (!mounted || _tab != 1 || !await Permission.camera.isGranted) {
+        _requesting = false;
+        return;
+      }
+      _scanner = MobileScannerController(
+        autoStart: true,
         formats: const <BarcodeFormat>[BarcodeFormat.qrCode],
-        detectionSpeed: DetectionSpeed.normal,
       );
       setState(() {
         _denied = false;
@@ -100,33 +118,15 @@ class _QrScreenState extends State<QrScreen> {
         _handled = false;
         _lastResult = null;
       });
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        await _startControllerAfterAttach();
-      });
     } catch (_) {
       if (!mounted) return;
+      unawaited(_releaseScanner());
       setState(() {
         _requesting = false;
         _denied = true;
         _tab = 1;
       });
     }
-  }
-
-  Future<void> _startControllerAfterAttach() async {
-    await Future<void>.delayed(const Duration(milliseconds: 140));
-    if (!mounted || _tab != 1 || _scanner == null) return;
-    try {
-      await _scanner!.start();
-    } catch (_) {
-      // Controller may already be running; scanning continues on the preview.
-    }
-  }
-
-  Future<void> _stopScan() async {
-    try {
-      await _scanner?.stop();
-    } catch (_) {}
   }
 
   Future<void> _onDetect(BarcodeCapture capture) async {
@@ -142,7 +142,6 @@ class _QrScreenState extends State<QrScreen> {
     if (raw == null) return;
     _handled = true;
     setState(() => _lastResult = raw);
-    await _stopScan();
     await _resolve(raw);
   }
 
@@ -221,9 +220,9 @@ class _QrScreenState extends State<QrScreen> {
             expand: true,
             onChanged: (int index) {
               if (index == 1) {
-                _startScan();
+                unawaited(_startScan());
               } else {
-                _stopScan();
+                unawaited(_releaseScanner());
                 setState(() => _tab = 0);
               }
             },
@@ -385,6 +384,38 @@ class _QrScreenState extends State<QrScreen> {
                         controller: _scanner!,
                         fit: BoxFit.cover,
                         onDetect: _onDetect,
+                        errorBuilder: (
+                          BuildContext context,
+                          MobileScannerException error,
+                          Widget? child,
+                        ) {
+                          return Container(
+                            color: context.pCard,
+                            padding: const EdgeInsets.all(18),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: <Widget>[
+                                const Icon(Icons.error_outline_rounded, size: 32, color: PimpoColors.vermilion),
+                                const SizedBox(height: 8),
+                                Text(
+                                  'Camera could not start.',
+                                  textAlign: TextAlign.center,
+                                  style: context.pStyle(size: 12.5, weight: FontWeight.w800),
+                                ),
+                                const SizedBox(height: 10),
+                                V8PillButton(
+                                  label: 'RETRY',
+                                  icon: Icons.refresh_rounded,
+                                  color: PimpoColors.cobalt,
+                                  filled: true,
+                                  height: 38,
+                                  fontSize: 10.5,
+                                  onTap: () => unawaited(_startScan()),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
                       )
                     else
                       Container(
@@ -465,7 +496,7 @@ class _QrScreenState extends State<QrScreen> {
                     height: 40,
                     expand: true,
                     onTap: () {
-                      _stopScan();
+                      unawaited(_releaseScanner());
                       setState(() => _tab = 0);
                     },
                   ),

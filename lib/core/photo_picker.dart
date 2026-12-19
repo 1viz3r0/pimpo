@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import 'theme.dart';
 import 'v8_widgets.dart';
@@ -63,11 +64,21 @@ Future<String?> pickPimpoPhotoBase64(BuildContext context) async {
   );
   if (source == null) return null;
   try {
+    if (source == 'camera') {
+      PermissionStatus status = await Permission.camera.status;
+      if (!status.isGranted) status = await Permission.camera.request();
+      if (!status.isGranted) {
+        if (context.mounted) {
+          showPimpoToast(context, 'Camera permission is needed to take a photo.', coral: true);
+        }
+        return null;
+      }
+    }
     final XFile? file = await ImagePicker().pickImage(
       source: source == 'camera' ? ImageSource.camera : ImageSource.gallery,
       maxWidth: 1080,
       maxHeight: 1080,
-      imageQuality: 72,
+      imageQuality: 70,
     );
     if (file == null) return null;
     final Uint8List bytes = await file.readAsBytes();

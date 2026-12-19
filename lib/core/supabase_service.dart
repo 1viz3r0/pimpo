@@ -665,19 +665,19 @@ class SupabaseService {
       tables.map((String table) async {
         try {
           final List<Map<String, dynamic>> rows = table == 'profiles'
-              ? await fetchProfiles().timeout(const Duration(seconds: 8))
+              ? await fetchProfiles().timeout(const Duration(seconds: 20))
               : await _select(
                   table,
                   order: 'created_at',
                   expiresAfterNow: table == 'stories' || table == 'vibe_notes' || table == 'hangout_drops',
-                ).timeout(const Duration(seconds: 6));
+                ).timeout(const Duration(seconds: 20));
           out[table] = rows;
           anySuccess = true;
         } catch (_) {
           out[table] = const <Map<String, dynamic>>[];
         }
       }),
-    ).timeout(const Duration(seconds: 10), onTimeout: () => <void>[]);
+    ).timeout(const Duration(seconds: 25), onTimeout: () => <void>[]);
     _setOnline(anySuccess);
     return out;
   }
@@ -687,18 +687,24 @@ class SupabaseService {
     required String order,
     bool expiresAfterNow = false,
   }) async {
-    var query = _client!.from(table).select();
-    if (expiresAfterNow) {
-      query = query.gt('expires_at', DateTime.now().toUtc().toIso8601String());
+    const int pageSize = 500;
+    const int maxPages = 20;
+    final List<Map<String, dynamic>> out = <Map<String, dynamic>>[];
+    for (int page = 0; page < maxPages; page++) {
+      final int from = page * pageSize;
+      var query = _client!.from(table).select();
+      if (expiresAfterNow) {
+        query = query.gt('expires_at', DateTime.now().toUtc().toIso8601String());
+      }
+      final List<dynamic> rows = await query
+          .order(order, ascending: false)
+          .order('id', ascending: true)
+          .range(from, from + pageSize - 1)
+          .timeout(const Duration(seconds: 5));
+      out.addAll(rows.whereType<Map>().map((Map row) => Map<String, dynamic>.from(row)));
+      if (rows.length < pageSize) break;
     }
-    final List<dynamic> rows = await query
-        .order(order, ascending: false)
-        .limit(500)
-        .timeout(const Duration(seconds: 5));
-    return rows
-        .whereType<Map>()
-        .map((Map row) => Map<String, dynamic>.from(row))
-        .toList(growable: false);
+    return out;
   }
 
   static void subscribeRealtime({required SupabaseRowHandler handler}) {
