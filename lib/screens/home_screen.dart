@@ -30,8 +30,12 @@ class HomeScreen extends StatelessWidget {
       listenable: controller,
       builder: (BuildContext context, Widget? _) {
         final List<PulsePost> posts = controller.pulsePosts;
-        return CustomScrollView(
-          physics: const BouncingScrollPhysics(),
+        return RefreshIndicator(
+          color: PimpoColors.cobalt,
+          backgroundColor: context.pCard,
+          onRefresh: controller.refresh,
+          child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
           slivers: <Widget>[
             SliverToBoxAdapter(
               child: Padding(
@@ -97,6 +101,7 @@ class HomeScreen extends StatelessWidget {
               ),
             const SliverToBoxAdapter(child: SizedBox(height: 26)),
           ],
+          ),
         );
       },
     );
@@ -1117,6 +1122,52 @@ class _PostCard extends StatelessWidget {
     );
   }
 
+  Future<void> _quickReact(BuildContext context) async {
+    final String? emoji = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) => SafeArea(
+        top: false,
+        child: Container(
+          margin: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
+          decoration: BoxDecoration(
+            color: sheetContext.pCard,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: sheetContext.pLine),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: <Widget>[
+              for (final String emoji in PimpoController.quickReactions)
+                InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: () => Navigator.of(sheetContext).pop(emoji),
+                  child: Container(
+                    width: 48,
+                    height: 48,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: sheetContext.pField,
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: post.myReactions.contains(emoji)
+                            ? PimpoColors.vermilion
+                            : sheetContext.pLine,
+                      ),
+                    ),
+                    child: Text(emoji, style: const TextStyle(fontSize: 22)),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (emoji == null) return;
+    controller.toggleReaction(post.id, emoji);
+  }
+
   Future<void> _adminEdit(BuildContext context) async {
     final String? next = await showV8TextSheet(
       context,
@@ -1145,7 +1196,9 @@ class _PostCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final UserProfile? author = controller.profiles[post.authorId];
-    return Container(
+    return GestureDetector(
+      onLongPress: () => _quickReact(context),
+      child: Container(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
       decoration: context.pZineCard(radius: 4),
       child: Column(
@@ -1156,7 +1209,11 @@ class _PostCard extends StatelessWidget {
               InkWell(
                 borderRadius: BorderRadius.circular(999),
                 onTap: () => onOpenProfile(context, author),
-                child: AvatarCircle(name: post.authorName, size: 36),
+                child: AvatarCircle(
+                  name: post.authorName,
+                  size: 36,
+                  imageBase64: author?.avatarBase64 ?? '',
+                ),
               ),
               const SizedBox(width: 9),
               Expanded(
@@ -1245,7 +1302,38 @@ class _PostCard extends StatelessWidget {
                 ),
             ],
           ),
+          if (post.reactions.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 5,
+              runSpacing: 4,
+              children: <Widget>[
+                for (final MapEntry<String, int> entry in post.reactions.entries)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () => controller.toggleReaction(post.id, entry.key),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: context.pField,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: post.myReactions.contains(entry.key)
+                              ? PimpoColors.vermilion
+                              : context.pLine,
+                        ),
+                      ),
+                      child: Text(
+                        '${entry.key} ${entry.value}',
+                        style: context.pMono(size: 8.5, color: context.pInk),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ],
+      ),
       ),
     );
   }

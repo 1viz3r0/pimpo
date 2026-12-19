@@ -158,6 +158,7 @@ class SupabaseService {
   /// User-facing error from the most recent profile write attempt, if any.
   static String? get lastProfileError => _lastProfileError;
   static final List<RealtimeChannel> _channels = <RealtimeChannel>[];
+  static final Map<String, RealtimeChannel> _typingChannels = <String, RealtimeChannel>{};
   static SupabaseRowHandler? onRow;
   static void Function(bool online)? onStatusChanged;
 
@@ -438,21 +439,28 @@ class SupabaseService {
 
   static Future<List<Map<String, dynamic>>> fetchProfiles() async {
     if (!_ready) return const <Map<String, dynamic>>[];
+    const int pageSize = 500;
+    const int maxPages = 20;
+    final List<Map<String, dynamic>> out = <Map<String, dynamic>>[];
     try {
-      final List<dynamic> rows = await _client!
-          .from('profiles')
-          .select()
-          .order('last_seen', ascending: false)
-          .limit(500)
-          .timeout(const Duration(seconds: 8));
+      for (int page = 0; page < maxPages; page++) {
+        final int from = page * pageSize;
+        final List<dynamic> rows = await _client!
+            .from('profiles')
+            .select()
+            .inFilter('status', const <String>['approved', 'active'])
+            .order('last_seen', ascending: false)
+            .order('id', ascending: true)
+            .range(from, from + pageSize - 1)
+            .timeout(const Duration(seconds: 8));
+        out.addAll(rows.whereType<Map>().map((Map row) => Map<String, dynamic>.from(row)));
+        if (rows.length < pageSize) break;
+      }
       _setOnline(true);
-      return rows
-          .whereType<Map>()
-          .map((Map row) => Map<String, dynamic>.from(row))
-          .toList(growable: false);
+      return out;
     } catch (_) {
       _setOnline(false);
-      return const <Map<String, dynamic>>[];
+      return out;
     }
   }
 
@@ -656,18 +664,20 @@ class SupabaseService {
     await Future.wait<void>(
       tables.map((String table) async {
         try {
-          final List<Map<String, dynamic>> rows = await _select(
-            table,
-            order: table == 'profiles' ? 'last_seen' : 'created_at',
-            expiresAfterNow: table == 'stories' || table == 'vibe_notes' || table == 'hangout_drops',
-          ).timeout(const Duration(seconds: 6));
+          final List<Map<String, dynamic>> rows = table == 'profiles'
+              ? await fetchProfiles().timeout(const Duration(seconds: 8))
+              : await _select(
+                  table,
+                  order: 'created_at',
+                  expiresAfterNow: table == 'stories' || table == 'vibe_notes' || table == 'hangout_drops',
+                ).timeout(const Duration(seconds: 6));
           out[table] = rows;
           anySuccess = true;
         } catch (_) {
           out[table] = const <Map<String, dynamic>>[];
         }
       }),
-    ).timeout(const Duration(seconds: 8), onTimeout: () => <void>[]);
+    ).timeout(const Duration(seconds: 10), onTimeout: () => <void>[]);
     _setOnline(anySuccess);
     return out;
   }
@@ -731,6 +741,74 @@ class SupabaseService {
     }
     _channels.clear();
     _realtimeStarted = false;
+    for (final RealtimeChannel channel in _typingChannels.values) {
+      try {
+        await _client?.removeChannel(channel);
+      } catch (_) {}
+    }
+    _typingChannels.clear();
+  }
+
+  /// Lightweight Realtime Broadcast typing channel for a DM/room thread.
+  static RealtimeChannel? subscribeTyping({
+    required String threadId,
+    required void Function(String userId, String name) onTyping,
+  }) {
+    final SupabaseClient? client = _client;
+    if (client == null || threadId.isEmpty) return null;
+    try {
+      final RealtimeChannel? previous = _typingChannels.remove(threadId);
+      if (previous != null) {
+        try {
+          unawaited(client.removeChannel(previous));
+        } catch (_) {}
+      }
+      final RealtimeChannel channel = client.channel('pimpo-typing-$threadId');
+      channel.onBroadcast(
+        event: 'typing',
+        callback: (Map<String, dynamic> payload) {
+          final String userId = (payload['user_id'] ?? '').toString();
+          final String name = (payload['name'] ?? '').toString();
+          if (userId.isNotEmpty) onTyping(userId, name);
+        },
+      );
+      channel.subscribe();
+      _typingChannels[threadId] = channel;
+      return channel;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> sendTyping({
+    required String threadId,
+    required String userId,
+    required String name,
+  }) async {
+    final RealtimeChannel? channel = _typingChannels[threadId];
+    if (!_ready || channel == null || userId.isEmpty) return;
+    try {
+      await channel
+          .sendBroadcastMessage(
+            event: 'typing',
+            payload: <String, dynamic>{
+              'user_id': userId,
+              'name': name,
+              'at': DateTime.now().millisecondsSinceEpoch,
+            },
+          )
+          .timeout(const Duration(seconds: 4));
+    } catch (_) {
+      // Typing is best-effort and never blocks messaging.
+    }
+  }
+
+  static Future<void> unsubscribeTyping(String threadId, RealtimeChannel? channel) async {
+    if (channel == null) return;
+    if (identical(_typingChannels[threadId], channel)) _typingChannels.remove(threadId);
+    try {
+      await _client?.removeChannel(channel);
+    } catch (_) {}
   }
 
   static Future<String?> uploadPulsePhoto(Uint8List bytes) async {
@@ -1120,6 +1198,10 @@ class SupabaseService {
     required String content,
     DateTime? createdAt,
     String? photoBase64,
+    String? audioBase64,
+    int? audioDurationMs,
+    DateTime? expiresAt,
+    Map<String, dynamic>? reactions,
   }) async {
     if (!_ready) return false;
     try {
@@ -1133,14 +1215,38 @@ class SupabaseService {
         'content': content,
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
         if (photoBase64 != null && photoBase64.isNotEmpty) 'photo_base64': photoBase64,
+        if (audioBase64 != null && audioBase64.isNotEmpty) 'audio_base64': audioBase64,
+        if (audioDurationMs != null) 'audio_duration_ms': audioDurationMs,
+        if (expiresAt != null) 'expires_at': expiresAt.toUtc().toIso8601String(),
+        if (reactions != null) 'reactions': reactions,
       };
       try {
         await _client!.from('circle_messages').upsert(row).timeout(const Duration(seconds: 5));
       } catch (_) {
-        if (photoBase64 == null || photoBase64.isEmpty) rethrow;
-        final Map<String, dynamic> slim = Map<String, dynamic>.from(row)..remove('photo_base64');
+        final Map<String, dynamic> slim = Map<String, dynamic>.from(row)
+          ..remove('photo_base64')
+          ..remove('audio_base64')
+          ..remove('audio_duration_ms')
+          ..remove('expires_at')
+          ..remove('reactions');
         await _client!.from('circle_messages').upsert(slim).timeout(const Duration(seconds: 5));
       }
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<bool> updateMessageReactions(String id, Map<String, dynamic> reactions) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!
+          .from('circle_messages')
+          .update(<String, dynamic>{'reactions': reactions})
+          .eq('id', id)
+          .timeout(const Duration(seconds: 5));
       _setOnline(true);
       return true;
     } catch (_) {

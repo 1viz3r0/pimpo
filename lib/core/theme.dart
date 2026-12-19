@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// Pimpo v0.8.1 palette — Zine Ink & Paper.
+/// Pimpo v0.9.0 palette — Zine Ink & Paper.
 ///
 /// Light: Newsprint #F2EFE9 bg / #FFFFFF cards / #111111 2px ink borders.
 /// Dark:  Charcoal Ink #0D0D0F bg / #16161A cards / #EDEAE2 chalk text.
@@ -11,10 +11,10 @@ class PimpoColors {
 
   // Zine accents.
   static const Color cobalt = Color(0xFF2563EB);
-  static const Color vermilion = Color(0xFFE63946);
+  static const Color vermilion = Color(0xFFF43F5E);
   static const Color highlighter = Color(0xFFFDE047);
-  static const Color mint = Color(0xFF16A34A);
-  static const Color violet = Color(0xFF7C3AED);
+  static const Color mint = Color(0xFF22C55E);
+  static const Color violet = Color(0xFF8B5CF6);
 
   // Legacy accent names mapped onto Zine semantics.
   static const Color persimmon = cobalt;
@@ -22,11 +22,11 @@ class PimpoColors {
   static const Color marigold = Color(0xFFEAB308);
 
   // Dark tokens (Charcoal Ink).
-  static const Color bgDark = Color(0xFF0D0D0F);
-  static const Color cardDark = Color(0xFF16161A);
-  static const Color cardAltDark = Color(0xFF1F1F25);
-  static const Color borderDark = Color(0xFF44444D);
-  static const Color fieldDark = Color(0xFF101013);
+  static const Color bgDark = Color(0xFF0B0B0E);
+  static const Color cardDark = Color(0xFF141418);
+  static const Color cardAltDark = Color(0xFF1C1C22);
+  static const Color borderDark = Color(0xFF26262E);
+  static const Color fieldDark = Color(0xFF101014);
   static const Color textDark = Color(0xFFEDEAE2);
   static const Color mutedDark = Color(0xFFA6A29A);
 
@@ -43,9 +43,9 @@ class PimpoColors {
 
   // Hard ink shadow tokens.
   static const Color inkShadow = Color(0xFF111111);
-  static const double borderLightWidth = 2.0;
-  static const double borderDarkWidth = 1.5;
-  static const Offset shadowOffset = Offset(3, 3);
+  static const double borderLightWidth = 1.5;
+  static const double borderDarkWidth = 1.0;
+  static const Offset shadowOffset = Offset(2, 2);
 
   // Legacy aliases mapped onto the v0.8.1 tokens.
   static const Color bg = bgDark;
@@ -146,7 +146,7 @@ ThemeData _buildTheme({
     useMaterial3: true,
     brightness: brightness,
     colorScheme: scheme,
-    fontFamily: 'PlusJakartaSans',
+    fontFamily: 'SpaceGrotesk',
     scaffoldBackgroundColor: bg,
     canvasColor: bg,
     dividerColor: border,
@@ -157,24 +157,24 @@ ThemeData _buildTheme({
   );
 
   final TextTheme textTheme = base.textTheme
-      .apply(bodyColor: ink, displayColor: ink, fontFamily: 'PlusJakartaSans')
+      .apply(bodyColor: ink, displayColor: ink, fontFamily: 'SpaceGrotesk')
       .copyWith(
         bodyMedium: TextStyle(
-          fontFamily: 'PlusJakartaSans',
+          fontFamily: 'SpaceGrotesk',
           fontSize: 14,
           height: 1.4,
           fontWeight: FontWeight.w500,
           color: ink,
         ),
         bodySmall: TextStyle(
-          fontFamily: 'PlusJakartaSans',
+          fontFamily: 'SpaceGrotesk',
           fontSize: 12,
           height: 1.35,
           fontWeight: FontWeight.w500,
           color: ink,
         ),
         labelLarge: TextStyle(
-          fontFamily: 'PlusJakartaSans',
+          fontFamily: 'SpaceGrotesk',
           fontSize: 13,
           height: 1.2,
           fontWeight: FontWeight.w700,
@@ -194,9 +194,9 @@ ThemeData _buildTheme({
       surfaceTintColor: Colors.transparent,
       iconTheme: IconThemeData(color: ink),
       titleTextStyle: TextStyle(
-        fontFamily: 'PlusJakartaSans',
+        fontFamily: 'BricolageGrotesque',
         fontSize: 16,
-        fontWeight: FontWeight.w800,
+        fontWeight: FontWeight.w700,
         color: ink,
       ),
     ),
@@ -210,13 +210,13 @@ ThemeData _buildTheme({
       surfaceTintColor: Colors.transparent,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
       titleTextStyle: TextStyle(
-        fontFamily: 'PlusJakartaSans',
+        fontFamily: 'BricolageGrotesque',
         fontSize: 16,
-        fontWeight: FontWeight.w800,
+        fontWeight: FontWeight.w700,
         color: ink,
       ),
       contentTextStyle: TextStyle(
-        fontFamily: 'PlusJakartaSans',
+        fontFamily: 'SpaceGrotesk',
         fontSize: 13,
         height: 1.45,
         color: dark ? PimpoColors.mutedDark : PimpoColors.mutedLight,
@@ -226,29 +226,29 @@ ThemeData _buildTheme({
       behavior: SnackBarBehavior.floating,
       backgroundColor: dark ? PimpoColors.cardAltDark : PimpoColors.textLight,
       contentTextStyle: const TextStyle(
-        fontFamily: 'PlusJakartaSans',
+        fontFamily: 'SpaceGrotesk',
         fontSize: 12.5,
         fontWeight: FontWeight.w600,
         color: Colors.white,
       ),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(dark ? 16 : 6)),
       elevation: 0,
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
       fillColor: dark ? PimpoColors.fieldDark : PimpoColors.fieldLightColor,
       hintStyle: TextStyle(
-        fontFamily: 'PlusJakartaSans',
+        fontFamily: 'SpaceGrotesk',
         fontSize: 13,
         color: dark ? PimpoColors.mutedDark : PimpoColors.mutedLight,
       ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(dark ? 16 : 6),
         borderSide: BorderSide(color: border, width: bw),
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(dark ? 16 : 6),
         borderSide: BorderSide(color: border, width: bw),
       ),
       focusedBorder: OutlineInputBorder(
@@ -297,17 +297,19 @@ extension PimpoContext on BuildContext {
   Color get pHighlighter => PimpoColors.highlighter;
   Color get pMint => PimpoColors.mint;
   double get pBorderWidth => pDark ? PimpoColors.borderDarkWidth : PimpoColors.borderLightWidth;
-  List<BoxShadow> get pShadow => <BoxShadow>[
-        BoxShadow(
-          color: pDark ? Colors.black : PimpoColors.inkShadow,
-          offset: PimpoColors.shadowOffset,
-          blurRadius: 0,
-        ),
-      ];
+  List<BoxShadow> get pShadow => pDark
+      ? const <BoxShadow>[]
+      : <BoxShadow>[
+          const BoxShadow(
+            color: PimpoColors.inkShadow,
+            offset: PimpoColors.shadowOffset,
+            blurRadius: 0,
+          ),
+        ];
   BoxDecoration pZineCard({Color? color, double radius = 6, bool shadow = true, Color? borderColor}) {
     return BoxDecoration(
       color: color ?? pCard,
-      borderRadius: BorderRadius.circular(radius),
+      borderRadius: BorderRadius.circular(pDark ? 16 : radius),
       border: Border.all(color: borderColor ?? pLine, width: pBorderWidth),
       boxShadow: shadow ? pShadow : null,
     );
@@ -320,9 +322,10 @@ extension PimpoContext on BuildContext {
     double? height,
     double? letterSpacing,
   }) {
-    final TextStyle base = Theme.of(this).textTheme.bodyMedium ?? const TextStyle(fontFamily: 'PlusJakartaSans');
+    final TextStyle base = Theme.of(this).textTheme.bodyMedium ?? const TextStyle(fontFamily: 'SpaceGrotesk');
+    final bool display = weight.index >= FontWeight.w700.index;
     return base.copyWith(
-      fontFamily: 'PlusJakartaSans',
+      fontFamily: display ? 'BricolageGrotesque' : 'SpaceGrotesk',
       fontSize: size,
       fontWeight: weight,
       color: color ?? pInk,

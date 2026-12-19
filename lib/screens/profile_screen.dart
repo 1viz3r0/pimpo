@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/photo_picker.dart';
 import '../core/theme.dart';
 import '../core/update_checker.dart';
 import '../core/v8_widgets.dart';
@@ -36,6 +37,19 @@ class ProfileScreen extends StatelessWidget {
     );
     if (context.mounted) {
       showPimpoToast(context, ok ? 'Profile updated.' : 'Saved locally — cloud sync will retry.', coral: !ok);
+    }
+  }
+
+  Future<void> _pickAvatar(BuildContext context) async {
+    final String? photo = await pickPimpoPhotoBase64(context);
+    if (photo == null) return;
+    final bool ok = await controller.updateAvatar(photo);
+    if (context.mounted) {
+      showPimpoToast(
+        context,
+        ok ? 'Profile photo updated.' : 'Photo saved locally — cloud sync will retry.',
+        coral: !ok,
+      );
     }
   }
 
@@ -99,10 +113,31 @@ class ProfileScreen extends StatelessWidget {
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      AvatarCircle(
-                        name: own?.displayName ?? c.displayName,
-                        size: 64,
-                        imageBase64: own?.avatarBase64 ?? '',
+                      GestureDetector(
+                        onTap: () => _pickAvatar(context),
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: <Widget>[
+                            AvatarCircle(
+                              name: own?.displayName ?? c.displayName,
+                              size: 64,
+                              imageBase64: own?.avatarBase64 ?? '',
+                            ),
+                            Positioned(
+                              right: -2,
+                              bottom: -2,
+                              child: Container(
+                                padding: const EdgeInsets.all(4),
+                                decoration: BoxDecoration(
+                                  color: PimpoColors.cobalt,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: context.pCard, width: 2),
+                                ),
+                                child: const Icon(Icons.photo_camera_rounded, size: 11, color: Colors.white),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
@@ -213,7 +248,7 @@ class ProfileScreen extends StatelessWidget {
                   _SettingRow(
                     icon: Icons.dark_mode_rounded,
                     title: 'Dark mode',
-                    subtitle: c.isDarkMode ? 'Charcoal · #0D0D0F' : 'Newsprint · #F2EFE9',
+                    subtitle: c.isDarkMode ? 'Midnight · #0B0B0E' : 'Newsprint · #F2EFE9',
                     trailing: PimpoToggle(
                       value: c.isDarkMode,
                       activeColor: PimpoColors.cobalt,
@@ -289,7 +324,7 @@ class ProfileScreen extends StatelessWidget {
             const SizedBox(height: 10),
             Center(
               child: Text(
-                'PIMPO v$appVersion+12',
+                'PIMPO v$appVersion+13',
                 style: context.pMono(size: 8.5, color: context.pMuted),
               ),
             ),

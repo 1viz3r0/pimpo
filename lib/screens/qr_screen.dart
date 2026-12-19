@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -40,8 +42,20 @@ class _QrScreenState extends State<QrScreen> {
 
   @override
   void dispose() {
-    _scanner?.dispose();
+    final MobileScannerController? scanner = _scanner;
+    _scanner = null;
+    unawaited(_disposeScanner(scanner));
     super.dispose();
+  }
+
+  Future<void> _disposeScanner(MobileScannerController? scanner) async {
+    if (scanner == null) return;
+    try {
+      await scanner.stop();
+    } catch (_) {}
+    try {
+      await scanner.dispose();
+    } catch (_) {}
   }
 
   String get _inviteLink {
@@ -75,9 +89,9 @@ class _QrScreenState extends State<QrScreen> {
         return;
       }
       _scanner ??= MobileScannerController(
+        autoStart: false,
         formats: const <BarcodeFormat>[BarcodeFormat.qrCode],
         detectionSpeed: DetectionSpeed.normal,
-        autoStart: false,
       );
       setState(() {
         _denied = false;

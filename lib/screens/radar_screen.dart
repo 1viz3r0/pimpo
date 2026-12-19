@@ -44,8 +44,15 @@ class RadarScreen extends StatelessWidget {
         final List<(UserProfile, double?)> inRange = visible
             .where((entry) => entry.$2 == null || entry.$2! <= controller.radarRadiusKm)
             .toList();
-        return ListView(
-          physics: const BouncingScrollPhysics(),
+        return RefreshIndicator(
+          color: PimpoColors.cobalt,
+          backgroundColor: context.pCard,
+          onRefresh: () async {
+            await controller.refresh();
+            if (controller.showOnRadar) await controller.refreshRadarLocation();
+          },
+          child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
           padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
           children: <Widget>[
             Row(
@@ -189,6 +196,7 @@ class RadarScreen extends StatelessWidget {
                   ),
                 ),
           ],
+          ),
         );
       },
     );
@@ -239,7 +247,7 @@ class _RadarScope extends StatelessWidget {
                     icon: Icons.gps_fixed_rounded,
                   ),
                 ),
-                for (final (UserProfile profile, double? _) in entries.take(14))
+                for (final (UserProfile profile, double? _) in entries.take(24))
                   _RadarDot(
                     controller: controller,
                     profile: profile,
@@ -278,10 +286,12 @@ class _RadarDot extends StatelessWidget {
   Widget build(BuildContext context) {
     final double center = size / 2;
     final double radius = center - 24;
-    final double distance = profile.lat != null && profile.lng != null && controller.myLat != null && controller.myLng != null
+    final double? distance = profile.lat != null && profile.lng != null && controller.myLat != null && controller.myLng != null
         ? haversineKm(controller.myLat!, controller.myLng!, profile.lat!, profile.lng!)
-        : 0.8 + (profile.id.hashCode.abs() % 30) / 10;
-    final double fraction = (distance / controller.radarRadiusKm).clamp(0.08, 1.0).toDouble();
+        : null;
+    final double fraction = distance == null
+        ? 0.94
+        : (distance / controller.radarRadiusKm).clamp(0.08, 1.0).toDouble();
     final double angle = controller.radarAngleFor(profile);
     final double x = center + math.cos(angle) * fraction * radius;
     final double y = center + math.sin(angle) * fraction * radius;
@@ -398,7 +408,7 @@ class _NearbyTile extends StatelessWidget {
                       ),
                       const SizedBox(width: 5),
                       Text(
-                        distanceKm == null ? 'distance unknown' : '${distanceKm!.toStringAsFixed(1)} km',
+                        distanceKm == null ? 'outer ring' : '${distanceKm!.toStringAsFixed(1)} km',
                         style: context.pMono(size: 8.5, weight: FontWeight.w700, color: PimpoColors.vermilion),
                       ),
                     ],

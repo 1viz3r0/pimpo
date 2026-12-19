@@ -401,7 +401,7 @@ class Contact {
   }
 }
 
-enum DeliveryState { queued, relayed }
+enum DeliveryState { queued, sent, relayed }
 
 class PulseStory {
   const PulseStory({
@@ -640,7 +640,12 @@ class CircleMessage {
     this.seenAt,
     this.photoBase64,
     this.imageUrl,
-  });
+    this.audioBase64,
+    this.audioDurationMs,
+    Map<String, int>? reactions,
+    Set<String>? myReactions,
+  })  : reactions = reactions ?? <String, int>{},
+        myReactions = myReactions ?? <String>{};
 
   final String id;
   final String senderId;
@@ -650,15 +655,19 @@ class CircleMessage {
   final bool mine;
   final int? voiceSeconds;
   final int? selfDestructSeconds;
-  final DateTime? expiresAt;
+  DateTime? expiresAt;
   final String? packetId;
   final bool viaAgent;
   DateTime? editedAt;
 
   /// Read receipt (`seen_at`): non-null emits the Mint ✓✓ Seen.
   DateTime? seenAt;
-  final String? photoBase64;
+  String? photoBase64;
   String? imageUrl;
+  String? audioBase64;
+  int? audioDurationMs;
+  final Map<String, int> reactions;
+  final Set<String> myReactions;
   DeliveryState delivery;
   int hops;
 }
@@ -1675,6 +1684,10 @@ class PimpoController extends ChangeNotifier {
   bool _mergeProfileRow(Map<String, dynamic> row) {
     final String id = _str(row['id']).trim();
     if (id.isEmpty) return false;
+    if (_bool(row['_deleted'], false)) {
+      if (id == selfId) return false;
+      return profiles.remove(id) != null;
+    }
     final String displayName = _str(row['display_name'], 'Neighbour').trim();
     final double? lat = _doubleOrNull(row['lat']);
     final double? lng = _doubleOrNull(row['lng']);
@@ -1920,6 +1933,11 @@ class PimpoController extends ChangeNotifier {
   bool _upsertCloudStory(Map<String, dynamic> row) {
     final String id = _str(row['id']).trim();
     if (id.isEmpty) return false;
+    if (_bool(row['_deleted'], false)) {
+      final int before = stories.length;
+      stories.removeWhere((PulseStory s) => s.id == id);
+      return stories.length != before;
+    }
     final DateTime now = DateTime.now();
     final DateTime? expiresAt = row['expires_at'] == null ? null : _cloudDate(row['expires_at']);
     if (expiresAt != null && !expiresAt.isAfter(now)) {
@@ -2231,8 +2249,18 @@ class PimpoController extends ChangeNotifier {
     final DateTime? rowSeenAt = row['seen_at'] == null ? null : _cloudDate(row['seen_at']);
     final String rowPhoto = _str(row['photo_base64']).trim();
     final String rowImage = _str(row['image_url']).trim();
+    final String rowAudio = _str(row['audio_base64']).trim();
+    final int? rowAudioMs = _intOrNull(row['audio_duration_ms']);
+    final DateTime? rowExpiresAt = row['expires_at'] == null ? null : _cloudDate(row['expires_at']);
+    final Map<String, int> rowReactions = _parseReactions(row['reactions']);
     final CircleMessage? existing = circleMessageById(id);
     if (existing != null) {
+      if (rowExpiresAt != null && !rowExpiresAt.isAfter(DateTime.now())) {
+        for (final CircleThread thread in threads) {
+          if (thread.messages.remove(existing)) return true;
+        }
+        return false;
+      }
       bool changed = false;
       if (existingContent.isNotEmpty && existing.text != existingContent) {
         existing.text = existingContent;
@@ -2241,6 +2269,32 @@ class PimpoController extends ChangeNotifier {
       if (rowImage.isNotEmpty && existing.imageUrl != rowImage) {
         existing.imageUrl = rowImage;
         changed = true;
+      }
+      if (rowPhoto.isNotEmpty && existing.photoBase64 != rowPhoto) {
+        existing.photoBase64 = rowPhoto;
+        changed = true;
+      }
+      if (rowAudio.isNotEmpty && existing.audioBase64 != rowAudio) {
+        existing.audioBase64 = rowAudio;
+        changed = true;
+      }
+      if (rowAudioMs != null && existing.audioDurationMs != rowAudioMs) {
+        existing.audioDurationMs = rowAudioMs;
+        changed = true;
+      }
+      if (rowExpiresAt != null && existing.expiresAt != rowExpiresAt) {
+        existing.expiresAt = rowExpiresAt;
+        changed = true;
+      }
+      if (row.containsKey('reactions')) {
+        final bool same = rowReactions.length == existing.reactions.length &&
+            rowReactions.entries.every((MapEntry<String, int> e) => existing.reactions[e.key] == e.value);
+        if (!same) {
+          existing.reactions
+            ..clear()
+            ..addAll(rowReactions);
+          changed = true;
+        }
       }
       if (rowEditedAt != null && existing.editedAt != rowEditedAt) {
         existing.editedAt = rowEditedAt;
@@ -2252,8 +2306,9 @@ class PimpoController extends ChangeNotifier {
       }
       return changed;
     }
-    final String content = _str(row['content']);
-    if (content.isEmpty) return false;
+    final String contentRaw = _str(row['content']);
+    if (contentRaw.isEmpty && rowPhoto.isEmpty && rowAudio.isEmpty) return false;
+    final String content = contentRaw.isNotEmpty ? contentRaw : (rowAudio.isNotEmpty ? 'Voice note' : 'Photo');
     final String kind = _str(row['kind'], 'room');
     final String senderId = _str(row['sender_id']);
     final String senderName = _str(row['sender_name'], 'Neighbour');
@@ -2312,12 +2367,16 @@ class PimpoController extends ChangeNotifier {
         text: content,
         createdAt: _cloudDate(row['created_at']),
         mine: mine,
-        delivery: DeliveryState.relayed,
+        delivery: mine ? DeliveryState.sent : DeliveryState.relayed,
         hops: 1,
         editedAt: rowEditedAt,
         seenAt: rowSeenAt,
+        expiresAt: rowExpiresAt,
         photoBase64: rowPhoto.isEmpty ? null : rowPhoto,
         imageUrl: rowImage.isEmpty ? null : rowImage,
+        audioBase64: rowAudio.isEmpty ? null : rowAudio,
+        audioDurationMs: rowAudioMs,
+        reactions: rowReactions,
       ),
     );
     final CircleThread? active = activeThreadForTab(circleTab);
@@ -2523,6 +2582,7 @@ class PimpoController extends ChangeNotifier {
       'status_text': own?.statusText ?? '',
       'accent_color': own?.accentColor ?? '',
       'interests': _interestsToDb(own?.interests ?? const <String>[]),
+      'avatar_base64': own?.avatarBase64 ?? '',
       'device_name': deviceName,
       'device_os': deviceOs,
       'app_version': appVersion,
@@ -2631,13 +2691,10 @@ class PimpoController extends ChangeNotifier {
       Position? position;
       try {
         position = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(
-            accuracy: LocationAccuracy.low,
-            timeLimit: Duration(seconds: 8),
-          ),
-        );
+          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+        ).timeout(const Duration(seconds: 6));
       } catch (_) {
-        position = await Geolocator.getLastKnownPosition();
+        position = await Geolocator.getLastKnownPosition(forceAndroidLocationManager: true);
       }
       if (position == null) return;
       if (_disposed) return;
@@ -3964,6 +4021,21 @@ class PimpoController extends ChangeNotifier {
     await updateFullProfile(displayName: name, handle: handle);
   }
 
+  Future<bool> updateAvatar(String avatarBase64) async {
+    final UserProfile? own = profiles[selfId];
+    if (own == null) return false;
+    return updateFullProfile(
+      displayName: own.displayName,
+      handle: own.handle,
+      bio: own.bio,
+      statusText: own.statusText,
+      accentColor: own.accentColor,
+      interests: own.interests,
+      area: own.area,
+      avatarBase64: avatarBase64,
+    );
+  }
+
   void setShowDemo(bool value) {
     if (showDemo == value) return;
     showDemo = false;
@@ -4788,6 +4860,7 @@ class PimpoController extends ChangeNotifier {
         if (ok) {
           _outbox.remove(entry);
           removedAny = true;
+          if (op == 'insert_message') _markMessageSent(_str(payload['id']));
         } else {
           break;
         }
@@ -4898,6 +4971,16 @@ class PimpoController extends ChangeNotifier {
           content: _str(payload['content']),
           createdAt: DateTime.tryParse(_str(payload['created_at'])),
           photoBase64: payload['photo_base64'] == null ? null : _str(payload['photo_base64']),
+          audioBase64: payload['audio_base64'] == null ? null : _str(payload['audio_base64']),
+          audioDurationMs: _intOrNull(payload['audio_duration_ms']),
+          expiresAt: DateTime.tryParse(_str(payload['expires_at'])),
+          reactions: payload['reactions'] is Map ? Map<String, dynamic>.from(payload['reactions'] as Map) : null,
+        );
+      case 'update_message_reactions':
+        final Object? rawReactions = payload['reactions'];
+        return SupabaseService.updateMessageReactions(
+          _str(payload['id']),
+          rawReactions is Map ? Map<String, dynamic>.from(rawReactions) : <String, dynamic>{},
         );
       case 'update_post':
         return SupabaseService.updatePostContent(
@@ -4999,6 +5082,16 @@ class PimpoController extends ChangeNotifier {
         );
       default:
         return true;
+    }
+  }
+
+  void _markMessageSent(String id) {
+    final CircleMessage? message = circleMessageById(id);
+    if (message == null) return;
+    if (message.delivery == DeliveryState.queued) {
+      message.delivery = DeliveryState.sent;
+      _persistCircles();
+      _notify();
     }
   }
 
@@ -5281,6 +5374,10 @@ class PimpoController extends ChangeNotifier {
                     'seenAt': m.seenAt?.millisecondsSinceEpoch,
                     'photoBase64': m.photoBase64,
                     'imageUrl': m.imageUrl,
+                    'audioBase64': m.audioBase64,
+                    'audioDurationMs': m.audioDurationMs,
+                    'reactions': m.reactions,
+                    'myReactions': m.myReactions.toList(),
                   })
               .toList(),
         };
@@ -5314,6 +5411,13 @@ class PimpoController extends ChangeNotifier {
             }
             final int? editedMs = _intOrNull(mm['editedAt']);
             final int? seenMs = _intOrNull(mm['seenAt']);
+            final Set<String> myReactions = <String>{};
+            final Object? rawMyReactions = mm['myReactions'];
+            if (rawMyReactions is List) {
+              for (final Object? emoji in rawMyReactions) {
+                if (emoji != null) myReactions.add(emoji.toString());
+              }
+            }
             messages.add(
               CircleMessage(
                 id: _str(mm['id'], newMeshId('msg')),
@@ -5323,7 +5427,10 @@ class PimpoController extends ChangeNotifier {
                 createdAt: DateTime.fromMillisecondsSinceEpoch(_intOrNull(mm['createdAt']) ?? 0),
                 mine: _bool(mm['mine'], false),
                 voiceSeconds: _intOrNull(mm['voiceSeconds']),
-                delivery: DeliveryState.relayed,
+                delivery: DeliveryState.values.firstWhere(
+                  (DeliveryState e) => e.name == _str(mm['delivery']),
+                  orElse: () => DeliveryState.relayed,
+                ),
                 hops: _intOrNull(mm['hops']) ?? 0,
                 selfDestructSeconds: _intOrNull(mm['selfDestructSeconds']),
                 expiresAt: expiresMs == null ? null : DateTime.fromMillisecondsSinceEpoch(expiresMs),
@@ -5333,6 +5440,10 @@ class PimpoController extends ChangeNotifier {
                 seenAt: seenMs == null ? null : DateTime.fromMillisecondsSinceEpoch(seenMs),
                 photoBase64: _str(mm['photoBase64']).isEmpty ? null : _str(mm['photoBase64']),
                 imageUrl: _str(mm['imageUrl']).isEmpty ? null : _str(mm['imageUrl']),
+                audioBase64: _str(mm['audioBase64']).isEmpty ? null : _str(mm['audioBase64']),
+                audioDurationMs: _intOrNull(mm['audioDurationMs']),
+                reactions: _parseReactions(mm['reactions']),
+                myReactions: myReactions,
               ),
             );
           }
@@ -5613,14 +5724,24 @@ class PimpoController extends ChangeNotifier {
       needsRebuild = true;
       dropsChanged = true;
     }
+    final List<String> expiredMessageIds = <String>[];
     for (final CircleThread thread in threads) {
       final int before = thread.messages.length;
-      thread.messages.removeWhere((CircleMessage m) => m.expiresAt != null && !m.expiresAt!.isAfter(current));
+      thread.messages.removeWhere((CircleMessage m) {
+        final bool expired = m.expiresAt != null && !m.expiresAt!.isAfter(current);
+        if (expired) expiredMessageIds.add(m.id);
+        return expired;
+      });
       if (thread.messages.length != before) {
         needsRebuild = true;
         circlesChanged = true;
       }
       if (thread.messages.any((CircleMessage m) => m.expiresAt != null)) needsRebuild = true;
+    }
+    if (expiredMessageIds.isNotEmpty && isLoggedIn) {
+      for (final String id in expiredMessageIds) {
+        unawaited(SupabaseService.deleteMessage(id));
+      }
     }
     if (circlesChanged) _persistCircles();
     if (storiesChanged) _persistStories();
@@ -6437,7 +6558,7 @@ class PimpoController extends ChangeNotifier {
     unawaited(engine.sendPacket(packet));
   }
 
-  static const List<String> quickReactions = <String>['🔥', '❤️', '🙌', '⚡'];
+  static const List<String> quickReactions = <String>['❤️', '🔥', '😂', '👀'];
 
   void toggleReaction(String postId, String emoji) {
     final PulsePost? post = postById(postId);
@@ -6460,6 +6581,33 @@ class PimpoController extends ChangeNotifier {
     unawaited(
       SupabaseService.updatePostReactions(post.id, Map<String, dynamic>.from(post.reactions)),
     );
+  }
+
+  Future<void> toggleMessageReaction(String messageId, String emoji) async {
+    final CircleMessage? message = circleMessageById(messageId);
+    if (message == null || emoji.isEmpty) return;
+    if (message.myReactions.contains(emoji)) {
+      message.myReactions.remove(emoji);
+      final int next = (message.reactions[emoji] ?? 1) - 1;
+      if (next <= 0) {
+        message.reactions.remove(emoji);
+      } else {
+        message.reactions[emoji] = next;
+      }
+    } else {
+      message.myReactions.add(emoji);
+      message.reactions[emoji] = (message.reactions[emoji] ?? 0) + 1;
+    }
+    _persistCircles();
+    _notify();
+    final Map<String, dynamic> cloud = Map<String, dynamic>.from(message.reactions);
+    final bool ok = await SupabaseService.updateMessageReactions(message.id, cloud);
+    if (!ok) {
+      _enqueueOutbox('update_message_reactions', <String, dynamic>{
+        'id': message.id,
+        'reactions': cloud,
+      });
+    }
   }
 
   void votePoll(String postId, int index) {
@@ -6942,14 +7090,13 @@ class PimpoController extends ChangeNotifier {
   }
 
   List<UserProfile> get nearbyActiveUsers {
-    final DateTime now = DateTime.now();
     final List<UserProfile> list = profiles.values
         .where((UserProfile p) =>
             p.id != selfId &&
+            p.id != identity.id &&
             p.isApproved &&
             p.handle.isNotEmpty &&
-            p.lastSeen != null &&
-            now.difference(p.lastSeen!) <= const Duration(hours: 24))
+            !p.isPresenceOffline)
         .toList();
     if (myLat != null && myLng != null) {
       list.sort((UserProfile a, UserProfile b) {
@@ -6958,7 +7105,9 @@ class PimpoController extends ChangeNotifier {
         return da.compareTo(db);
       });
     } else {
-      list.sort((UserProfile a, UserProfile b) => b.lastSeen!.compareTo(a.lastSeen!));
+      list.sort((UserProfile a, UserProfile b) =>
+          (b.lastSeen ?? DateTime.fromMillisecondsSinceEpoch(0))
+              .compareTo(a.lastSeen ?? DateTime.fromMillisecondsSinceEpoch(0)));
     }
     return list;
   }
@@ -7297,18 +7446,24 @@ class PimpoController extends ChangeNotifier {
     int? selfDestructSeconds,
     bool viaAgent = false,
     String? photoBase64,
+    String? audioBase64,
+    int? audioDurationMs,
   }) async {
     final CircleThread? thread = threadById(threadId);
     if (thread == null) return null;
     if (!canMessageThread(thread)) return null;
     final String trimmed = rawText.trim();
     final String? photo = (photoBase64 == null || photoBase64.trim().isEmpty) ? null : photoBase64.trim();
-    if (trimmed.isEmpty && voiceSeconds == null && photo == null) return null;
+    final String? audio = (audioBase64 == null || audioBase64.trim().isEmpty) ? null : audioBase64.trim();
+    if (trimmed.isEmpty && voiceSeconds == null && photo == null && audio == null) return null;
     final String text = trimmed.isNotEmpty
         ? trimmed
-        : (voiceSeconds != null ? 'Voice note • ${voiceSeconds}s' : 'Photo');
+        : (audio != null
+            ? 'Voice note • ${((audioDurationMs ?? 1000) / 1000).round()}s'
+            : (voiceSeconds != null ? 'Voice note • ${voiceSeconds}s' : 'Photo'));
     if (text.isEmpty) return null;
     final DateTime now = DateTime.now();
+    final DateTime? expiresAt = selfDestructSeconds == null ? null : now.add(Duration(seconds: selfDestructSeconds));
     final MeshPacket packet = MeshPacket.create(
       type: PacketType.circle,
       senderName: identity.name,
@@ -7319,8 +7474,11 @@ class PimpoController extends ChangeNotifier {
         'threadTitle': thread.title,
         'text': text,
         if (photo != null) 'photoBase64': photo,
+        if (audio != null) 'audioBase64': audio,
+        if (audioDurationMs != null) 'audioDurationMs': audioDurationMs,
         'voiceSeconds': voiceSeconds,
         'selfDestructSeconds': selfDestructSeconds,
+        'expiresAt': expiresAt?.millisecondsSinceEpoch,
         'direct': thread.kind == CircleKind.direct,
         'broadcast': thread.kind == CircleKind.broadcast,
         'viaAgent': viaAgent,
@@ -7334,13 +7492,16 @@ class PimpoController extends ChangeNotifier {
       createdAt: now,
       mine: true,
       voiceSeconds: voiceSeconds,
-      delivery: DeliveryState.relayed,
-      hops: 1,
+      delivery: DeliveryState.queued,
+      hops: 0,
       selfDestructSeconds: selfDestructSeconds,
-      expiresAt: selfDestructSeconds == null ? null : now.add(Duration(seconds: selfDestructSeconds)),
+      expiresAt: expiresAt,
       packetId: packet.id,
       viaAgent: viaAgent,
       photoBase64: photo,
+      audioBase64: audio,
+      audioDurationMs: audioDurationMs,
+      reactions: <String, int>{},
     );
     thread.messages.add(message);
     _persistCircles();
@@ -7356,31 +7517,52 @@ class PimpoController extends ChangeNotifier {
     final String roomId = thread.kind == CircleKind.direct
         ? _directRoomId(selfId, thread.peerId ?? '')
         : thread.id;
-    _attemptWrite(
-      'insert_message',
-      <String, dynamic>{
-        'id': message.id,
-        'room_id': roomId,
-        'kind': thread.kind.name,
-        'sender_id': selfId,
-        'sender_name': identity.name,
-        'recipient_id': thread.kind == CircleKind.direct ? thread.peerId : null,
-        'content': text,
-        if (photo != null) 'photo_base64': photo,
-        'created_at': now.toUtc().toIso8601String(),
-      },
-      () => SupabaseService.insertMessage(
-        id: message.id,
-        roomId: roomId,
-        kind: thread.kind.name,
-        senderId: selfId,
-        senderName: identity.name,
-        recipientId: thread.kind == CircleKind.direct ? thread.peerId : null,
-        content: text,
-        createdAt: now,
-        photoBase64: photo,
-      ),
-    );
+    final Map<String, dynamic> messagePayload = <String, dynamic>{
+      'id': message.id,
+      'room_id': roomId,
+      'kind': thread.kind.name,
+      'sender_id': selfId,
+      'sender_name': identity.name,
+      'recipient_id': thread.kind == CircleKind.direct ? thread.peerId : null,
+      'content': text,
+      if (photo != null) 'photo_base64': photo,
+      if (audio != null) 'audio_base64': audio,
+      if (audioDurationMs != null) 'audio_duration_ms': audioDurationMs,
+      if (expiresAt != null) 'expires_at': expiresAt.toUtc().toIso8601String(),
+      if (message.reactions.isNotEmpty) 'reactions': Map<String, dynamic>.from(message.reactions),
+      'created_at': now.toUtc().toIso8601String(),
+    };
+    if (isLoggedIn) {
+      unawaited(
+        SupabaseService.insertMessage(
+          id: message.id,
+          roomId: roomId,
+          kind: thread.kind.name,
+          senderId: selfId,
+          senderName: identity.name,
+          recipientId: thread.kind == CircleKind.direct ? thread.peerId : null,
+          content: text,
+          createdAt: now,
+          photoBase64: photo,
+          audioBase64: audio,
+          audioDurationMs: audioDurationMs,
+          expiresAt: expiresAt,
+          reactions: message.reactions.isEmpty ? null : Map<String, dynamic>.from(message.reactions),
+        ).then((bool ok) async {
+          if (_disposed) return;
+          if (ok) {
+            _markMessageSent(message.id);
+            if (_outbox.isNotEmpty) await _flushOutbox();
+          } else {
+            _enqueueOutbox('insert_message', messagePayload);
+          }
+        }),
+      );
+    } else {
+      message.delivery = DeliveryState.sent;
+      _persistCircles();
+      _notify();
+    }
     final MeshSendResult result = await engine.sendPacket(packet);
     if (_disposed) return message;
     if (result.queued) {
