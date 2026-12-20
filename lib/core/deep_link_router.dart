@@ -52,6 +52,10 @@ Future<void> handleNotificationPayload(
     final String id = clean.substring('admin:'.length).trim();
     for (final ActivityItem item in controller.activityFeed) {
       if (item.targetId == id || item.id == 'admin_$id') {
+        if (item.type == 'radar_request') {
+          await _showRadarRequestDialog(context, controller);
+          return;
+        }
         await _showAdminNotice(context, controller, item.title, item.body, targetId: id);
         return;
       }
@@ -112,6 +116,9 @@ Future<void> openActivityItem(
       return;
     case 'admin_notice':
       await _showAdminNotice(context, controller, item.title, item.body, targetId: item.targetId);
+      return;
+    case 'radar_request':
+      await _showRadarRequestDialog(context, controller);
       return;
     case 'approval':
       if (controller.isAdmin) {
@@ -271,6 +278,44 @@ Future<void> _showCallBackDialog(
   }
   await Navigator.of(context).push(
     MaterialPageRoute<void>(builder: (_) => CallScreen(controller: controller)),
+  );
+}
+
+Future<void> _showRadarRequestDialog(
+  BuildContext context,
+  PimpoController controller,
+) async {
+  final bool? allow = await showDialog<bool>(
+    context: context,
+    builder: (BuildContext dialogContext) => AlertDialog(
+      title: Row(
+        children: <Widget>[
+          const Icon(Icons.my_location_rounded, size: 20, color: PimpoColors.cobalt),
+          const SizedBox(width: 8),
+          const Expanded(child: Text('Enable Visible on Radar?')),
+        ],
+      ),
+      content: const Text('Allow Pimpo to show your live location on Radar? You can turn this off anytime.'),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: const Text('Not Now'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: const Text('Allow'),
+        ),
+      ],
+    ),
+  );
+  if (allow != true || !context.mounted) return;
+  await controller.setShowOnRadar(true);
+  if (!context.mounted) return;
+  final String? err = controller.radarSyncError;
+  showPimpoToast(
+    context,
+    err == null || err.isEmpty ? 'Visible on Radar enabled.' : err,
+    coral: err != null && err.isNotEmpty,
   );
 }
 

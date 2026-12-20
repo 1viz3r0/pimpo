@@ -92,10 +92,12 @@ class MusicPlayerService extends ChangeNotifier {
       }
     });
     _player.onPositionChanged.listen((Duration value) {
+      if (current?.isRadio == true) return;
       position = value;
       notifyListeners();
     });
     _player.onDurationChanged.listen((Duration value) {
+      if (current?.isRadio == true) return;
       if (value.inMilliseconds > 0) {
         duration = value;
         final MusicTrack? track = current;
@@ -269,9 +271,9 @@ class MusicPlayerService extends ChangeNotifier {
     try {
       await _player.stop();
       if (track.localPath.isNotEmpty) {
-        await _player.setSourceDeviceFile(track.localPath);
+        await _player.setSource(DeviceFileSource(track.localPath));
       } else {
-        await _player.setSourceUrl(track.audioUrl);
+        await _player.setSource(UrlSource(track.audioUrl));
       }
       if (start) {
         await _player.resume();
@@ -342,6 +344,7 @@ class MusicPlayerService extends ChangeNotifier {
   }
 
   Future<void> seek(Duration target) async {
+    if (current?.isRadio == true) return;
     Duration clamped = target;
     if (clamped.isNegative) clamped = Duration.zero;
     if (duration > Duration.zero && clamped > duration) clamped = duration;
@@ -353,6 +356,15 @@ class MusicPlayerService extends ChangeNotifier {
   }
 
   Future<void> _handleComplete() async {
+    if (current?.isRadio == true) {
+      try {
+        await _player.resume();
+        playing = true;
+      } catch (_) {}
+      _updateNativeMedia();
+      notifyListeners();
+      return;
+    }
     if (repeatMode == RepeatMode.one) {
       await seek(Duration.zero);
       try {
@@ -437,7 +449,9 @@ class MusicPlayerService extends ChangeNotifier {
     final MusicTrack? track = current;
     final String next = forceClear || track == null
         ? ''
-        : (playing ? '🎵 ${track.title} · ${track.artist}' : '');
+        : (playing
+            ? '${track.isRadio ? '📻 LIVE' : '🎵'} ${track.title} · ${track.artist}'
+            : '');
     if (next == _lastPublished) return;
     _lastPublished = next;
     unawaited(_controller?.updateNowPlaying(next));

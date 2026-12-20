@@ -19,6 +19,7 @@ import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
 import 'call_screen.dart';
+import 'chill_screen.dart';
 import 'contacts_screen.dart';
 import 'social_sections.dart';
 
@@ -140,7 +141,9 @@ class _ChatsScreenState extends State<ChatsScreen> {
               const SizedBox(height: 4),
               _FriendsVibeRail(controller: c, onOpenProfile: _openProfile),
               const SizedBox(height: 8),
-              Row(
+              Wrap(
+                spacing: 7,
+                runSpacing: 6,
                 children: <Widget>[
                   V8PillButton(
                     label: 'Vibe Note',
@@ -150,7 +153,6 @@ class _ChatsScreenState extends State<ChatsScreen> {
                     fontSize: 9.5,
                     onTap: _addVibeNote,
                   ),
-                  const SizedBox(width: 7),
                   V8PillButton(
                     label: 'Listening',
                     icon: Icons.headphones_rounded,
@@ -158,6 +160,17 @@ class _ChatsScreenState extends State<ChatsScreen> {
                     height: 30,
                     fontSize: 9.5,
                     onTap: () => showNowPlayingSheet(context, c),
+                  ),
+                  V8PillButton(
+                    label: 'Chill Lounge',
+                    icon: Icons.nightlife_rounded,
+                    color: PimpoColors.cobalt,
+                    filled: true,
+                    height: 30,
+                    fontSize: 9.5,
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(builder: (_) => ChillScreen(controller: c)),
+                    ),
                   ),
                 ],
               ),
@@ -1698,10 +1711,17 @@ class _FriendsVibeRail extends StatelessWidget {
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
         clipBehavior: Clip.none,
-        itemCount: entries.length,
+        itemCount: entries.length + 1,
         separatorBuilder: (BuildContext context, int index) => const SizedBox(width: 10),
         itemBuilder: (BuildContext context, int index) {
-          final _RailFriend entry = entries[index];
+          if (index == 0) {
+            return _ChillRailTile(
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => ChillScreen(controller: controller)),
+              ),
+            );
+          }
+          final _RailFriend entry = entries[index - 1];
           return _FriendVibeTile(
             entry: entry,
             onTapStory: () {
@@ -1717,6 +1737,73 @@ class _FriendsVibeRail extends StatelessWidget {
             onTapVibe: () => onOpenProfile(context, controller.profiles[entry.id]),
           );
         },
+      ),
+    );
+  }
+}
+
+class _ChillRailTile extends StatelessWidget {
+  const _ChillRailTile({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 102,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const SizedBox(height: 38),
+          GestureDetector(
+            onTap: onTap,
+            child: Container(
+              width: 102,
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 7),
+              decoration: BoxDecoration(
+                color: const Color(0xFF141418),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: PimpoColors.cobalt.withValues(alpha: 0.75)),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Container(
+                    width: 50,
+                    height: 50,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: PimpoColors.cobalt.withValues(alpha: 0.18),
+                      border: Border.all(color: PimpoColors.cobalt, width: 1.5),
+                    ),
+                    child: const Icon(Icons.nightlife_rounded, size: 25, color: PimpoColors.cobalt),
+                  ),
+                  const SizedBox(height: 5),
+                  const Text(
+                    'Chill',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: Color(0xFFEDEAE2), fontSize: 9.5, fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 4),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0B0B0E),
+                      borderRadius: BorderRadius.circular(5),
+                      border: Border.all(color: const Color(0xFF26262E)),
+                    ),
+                    child: const Text(
+                      'AD-FREE MP3',
+                      style: TextStyle(color: Color(0xFF22C55E), fontSize: 6.5, fontWeight: FontWeight.w900),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

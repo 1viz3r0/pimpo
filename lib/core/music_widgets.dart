@@ -59,6 +59,7 @@ class PimpoMiniPlayer extends StatelessWidget {
                           Container(
                             width: 40,
                             height: 40,
+                            clipBehavior: Clip.antiAlias,
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(10),
                               gradient: const LinearGradient(
@@ -67,26 +68,65 @@ class PimpoMiniPlayer extends StatelessWidget {
                                 end: Alignment.bottomRight,
                               ),
                             ),
-                            child: const Icon(Icons.music_note_rounded, size: 21, color: Colors.white),
+                            child: track.artworkUrl.isEmpty
+                                ? Icon(
+                                    track.isRadio ? Icons.radio_rounded : Icons.music_note_rounded,
+                                    size: 21,
+                                    color: Colors.white,
+                                  )
+                                : Image.network(
+                                    track.artworkUrl,
+                                    fit: BoxFit.cover,
+                                    errorBuilder: (BuildContext _, Object __, StackTrace? ___) => Icon(
+                                      track.isRadio ? Icons.radio_rounded : Icons.music_note_rounded,
+                                      size: 21,
+                                      color: Colors.white,
+                                    ),
+                                  ),
                           ),
                           const SizedBox(width: 9),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: <Widget>[
-                                Text(
-                                  track.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Color(0xFFEDEAE2),
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w800,
-                                  ),
+                                Row(
+                                  children: <Widget>[
+                                    if (track.isRadio) ...<Widget>[
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFF43F5E),
+                                          borderRadius: BorderRadius.circular(4),
+                                        ),
+                                        child: const Text(
+                                          'LIVE',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 7,
+                                            fontWeight: FontWeight.w900,
+                                            letterSpacing: 0.5,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 4),
+                                    ],
+                                    Expanded(
+                                      child: Text(
+                                        track.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Color(0xFFEDEAE2),
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w800,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                                 const SizedBox(height: 1),
                                 Text(
-                                  track.artist,
+                                  track.isRadio ? '24/7 Radio · ${track.artist}' : track.artist,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -128,10 +168,12 @@ class PimpoMiniPlayer extends StatelessWidget {
                       ),
                     ),
                     LinearProgressIndicator(
-                      value: player.progress,
+                      value: track.isRadio ? null : player.progress,
                       minHeight: 2.5,
                       backgroundColor: const Color(0xFF26262E),
-                      valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF22C55E)),
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        track.isRadio ? const Color(0xFFF43F5E) : const Color(0xFF22C55E),
+                      ),
                     ),
                   ],
                 ),
@@ -250,6 +292,7 @@ class _NowPlayingSheet extends StatelessWidget {
                         child: Container(
                           width: 200,
                           height: 200,
+                          clipBehavior: Clip.antiAlias,
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(20),
                             gradient: const LinearGradient(
@@ -265,10 +308,45 @@ class _NowPlayingSheet extends StatelessWidget {
                               ),
                             ],
                           ),
-                          child: const Icon(Icons.music_note_rounded, size: 88, color: Colors.white),
+                          child: (track?.artworkUrl ?? '').isNotEmpty
+                              ? Image.network(
+                                  track!.artworkUrl,
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (BuildContext _, Object __, StackTrace? ___) => Icon(
+                                    track.isRadio ? Icons.radio_rounded : Icons.music_note_rounded,
+                                    size: 88,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : Icon(
+                                  (track?.isRadio ?? false) ? Icons.radio_rounded : Icons.music_note_rounded,
+                                  size: 88,
+                                  color: Colors.white,
+                                ),
                         ),
                       ),
                       const SizedBox(height: 18),
+                      if (track?.isRadio ?? false) ...<Widget>[
+                        Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF43F5E),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Text(
+                              'LIVE · 24/7 RADIO',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 9,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 1.0,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
                       Text(
                         track?.title ?? 'Nothing playing',
                         textAlign: TextAlign.center,
@@ -285,34 +363,56 @@ class _NowPlayingSheet extends StatelessWidget {
                         style: const TextStyle(color: muted, fontSize: 12, fontWeight: FontWeight.w600),
                       ),
                       const SizedBox(height: 16),
-                      SliderTheme(
-                        data: SliderTheme.of(context).copyWith(
-                          trackHeight: 3,
-                          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                          overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-                          activeTrackColor: const Color(0xFF22C55E),
-                          inactiveTrackColor: line,
-                          thumbColor: const Color(0xFF22C55E),
+                      if (track?.isRadio ?? false)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: BoxDecoration(
+                            color: card,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: line),
+                          ),
+                          child: const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: <Widget>[
+                              Icon(Icons.sensors_rounded, size: 15, color: Color(0xFFF43F5E)),
+                              SizedBox(width: 6),
+                              Text(
+                                'Live stream · seek disabled',
+                                style: TextStyle(color: muted, fontSize: 10.5, fontWeight: FontWeight.w700),
+                              ),
+                            ],
+                          ),
+                        )
+                      else ...<Widget>[
+                        SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 3,
+                            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                            activeTrackColor: const Color(0xFF22C55E),
+                            inactiveTrackColor: line,
+                            thumbColor: const Color(0xFF22C55E),
+                          ),
+                          child: Slider(
+                            value: valueMs,
+                            min: 0,
+                            max: maxMs,
+                            onChanged: track == null
+                                ? null
+                                : (double value) => unawaited(player.seek(Duration(milliseconds: value.round()))),
+                          ),
                         ),
-                        child: Slider(
-                          value: valueMs,
-                          min: 0,
-                          max: maxMs,
-                          onChanged: track == null
-                              ? null
-                              : (double value) => unawaited(player.seek(Duration(milliseconds: value.round()))),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          child: Row(
+                            children: <Widget>[
+                              Text(_fmtDuration(player.position), style: const TextStyle(color: muted, fontSize: 9.5, fontWeight: FontWeight.w700)),
+                              const Spacer(),
+                              Text(_fmtDuration(total), style: const TextStyle(color: muted, fontSize: 9.5, fontWeight: FontWeight.w700)),
+                            ],
+                          ),
                         ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        child: Row(
-                          children: <Widget>[
-                            Text(_fmtDuration(player.position), style: const TextStyle(color: muted, fontSize: 9.5, fontWeight: FontWeight.w700)),
-                            const Spacer(),
-                            Text(_fmtDuration(total), style: const TextStyle(color: muted, fontSize: 9.5, fontWeight: FontWeight.w700)),
-                          ],
-                        ),
-                      ),
+                      ],
                       const SizedBox(height: 10),
                       Row(
                         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -495,9 +595,13 @@ class _QueueTile extends StatelessWidget {
         child: Row(
           children: <Widget>[
             Icon(
-              active && playing ? Icons.graphic_eq_rounded : Icons.music_note_rounded,
+              active && playing
+                  ? Icons.graphic_eq_rounded
+                  : (track.isRadio ? Icons.radio_rounded : Icons.music_note_rounded),
               size: 17,
-              color: active ? const Color(0xFF22C55E) : const Color(0xFFA6A29A),
+              color: track.isRadio
+                  ? const Color(0xFFF43F5E)
+                  : (active ? const Color(0xFF22C55E) : const Color(0xFFA6A29A)),
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -515,7 +619,7 @@ class _QueueTile extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    '${track.artist}${track.isLocal ? ' · LOCAL' : ''}',
+                    '${track.artist}${track.isLocal ? ' · LOCAL' : (track.isRadio ? ' · LIVE' : '')}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(color: Color(0xFFA6A29A), fontSize: 9),

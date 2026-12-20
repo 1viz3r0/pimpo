@@ -104,6 +104,29 @@ class CallService extends ChangeNotifier {
   bool get hasRemoteVideo =>
       _remoteStreams.values.any((MediaStream s) => s.getVideoTracks().isNotEmpty);
 
+  /// v0.9.6: before opening the QR camera, stop any lingering WebRTC local
+  /// video track when no call is active so CameraX can start cleanly.
+  Future<void> releaseIdleLocalVideo() async {
+    if (inCall) return;
+    final MediaStream? stream = _localStream;
+    if (stream == null) return;
+    for (final MediaStreamTrack track in stream.getVideoTracks()) {
+      try {
+        await track.stop();
+      } catch (_) {}
+    }
+    final bool hasAudio = stream.getAudioTracks().isNotEmpty;
+    if (!hasAudio) {
+      _localStream = null;
+      await _disposeStream(stream);
+      final RTCVideoRenderer? localRenderer = _localRenderer;
+      _localRenderer = null;
+      _renderersInitialized = false;
+      await _disposeRenderer(localRenderer);
+      notifyListeners();
+    }
+  }
+
   bool hasRemoteVideoFor(String id) =>
       _remoteStreams[id]?.getVideoTracks().isNotEmpty ?? false;
 

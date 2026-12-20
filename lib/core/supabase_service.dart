@@ -461,6 +461,8 @@ class SupabaseService {
     }
   }
 
+  /// v0.9.6: fetches ALL rows from public.profiles (paginated) so Radar can
+  /// see every user, not just approved/active rows.
   static Future<List<Map<String, dynamic>>> fetchProfiles() async {
     if (!_ready) return const <Map<String, dynamic>>[];
     const int pageSize = 500;
@@ -472,8 +474,33 @@ class SupabaseService {
         final List<dynamic> rows = await _client!
             .from('profiles')
             .select()
-            .inFilter('status', const <String>['approved', 'active'])
             .order('last_seen', ascending: false)
+            .order('id', ascending: true)
+            .range(from, from + pageSize - 1)
+            .timeout(const Duration(seconds: 8));
+        out.addAll(rows.whereType<Map>().map((Map row) => Map<String, dynamic>.from(row)));
+        if (rows.length < pageSize) break;
+      }
+      _setOnline(true);
+      return out;
+    } catch (_) {
+      _setOnline(false);
+      return out;
+    }
+  }
+
+  /// v0.9.6: ALL profiles for the Admin Push Center user picker.
+  static Future<List<Map<String, dynamic>>> fetchPushProfiles() async {
+    if (!_ready) return const <Map<String, dynamic>>[];
+    const int pageSize = 500;
+    const int maxPages = 20;
+    final List<Map<String, dynamic>> out = <Map<String, dynamic>>[];
+    try {
+      for (int page = 0; page < maxPages; page++) {
+        final int from = page * pageSize;
+        final List<dynamic> rows = await _client!
+            .from('profiles')
+            .select('id, handle, display_name, is_admin')
             .order('id', ascending: true)
             .range(from, from + pageSize - 1)
             .timeout(const Duration(seconds: 8));
@@ -2049,15 +2076,21 @@ class SupabaseService {
     }
   }
 
+  static String? _lastAdminNotificationError;
+  static String? get lastAdminNotificationError => _lastAdminNotificationError;
+
   static Future<List<Map<String, dynamic>>> fetchAdminNotifications({
     String? userId,
     int limit = 100,
+    DateTime? since,
   }) async {
     if (!_ready) return const <Map<String, dynamic>>[];
     try {
-      final List<dynamic> rows = await _client!
-          .from('admin_notifications')
-          .select()
+      var query = _client!.from('admin_notifications').select();
+      if (since != null) {
+        query = query.gte('created_at', since.toUtc().toIso8601String());
+      }
+      final List<dynamic> rows = await query
           .order('created_at', ascending: false)
           .limit(limit)
           .timeout(const Duration(seconds: 8));
@@ -2089,25 +2122,40 @@ class SupabaseService {
     required String title,
     required String body,
     String? targetUserId,
-    required String createdBy,
+    String? senderId,
+    String? targetType,
+    String? targetId,
   }) async {
-    if (!_ready || id.isEmpty) return false;
+    if (!_ready || id.isEmpty) {
+      _lastAdminNotificationError = 'Service unavailable. Check your internet and restart.';
+      return false;
+    }
     final String? target =
         (targetUserId ?? '').trim().isEmpty ? null : targetUserId!.trim().toLowerCase();
+    final String type = (targetType ?? '').trim().isNotEmpty
+        ? targetType!.trim().toLowerCase()
+        : (target == null ? 'broadcast' : 'direct');
+    final String? targetRowId =
+        (targetId ?? '').trim().isEmpty ? target : targetId!.trim().toLowerCase();
     final Map<String, dynamic> row = <String, dynamic>{
       'id': id,
+      'sender_id': (senderId ?? '').trim(),
+      'target_user_id': target,
       'title': title.trim(),
       'body': body.trim(),
-      'message': body.trim(),
-      'target_user_id': target,
-      'created_by': createdBy,
+      'target_type': type,
+      'target_id': targetRowId,
       'created_at': DateTime.now().toUtc().toIso8601String(),
     };
     try {
       await _upsertWithFallback('admin_notifications', row);
+      _lastAdminNotificationError = null;
       _setOnline(true);
       return true;
-    } catch (_) {
+    } catch (error) {
+      _lastAdminNotificationError = error.toString().trim().isEmpty
+          ? 'Could not insert into admin_notifications.'
+          : error.toString().trim();
       _setOnline(false);
       return false;
     }

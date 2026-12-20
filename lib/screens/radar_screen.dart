@@ -11,7 +11,8 @@ import '../core/widgets.dart';
 import 'chats_screen.dart';
 import 'qr_screen.dart';
 
-/// v0.9.5 GPS Radar: fixed indoor/outdoor chain, exact distances, radius chips.
+/// v0.9.6 super-precise WGS-84 Radar: all users, exact distance sorting,
+/// true bearing pin placement, NEARBY & LOCATED + OTHER USERS dark cards.
 class RadarScreen extends StatefulWidget {
   const RadarScreen({super.key, required this.controller});
 
@@ -53,17 +54,55 @@ class _RadarScreenState extends State<RadarScreen> {
     );
   }
 
+  Future<void> _openDm(BuildContext context, UserProfile profile) async {
+    if (controller.isFriend(profile.id)) {
+      final CircleThread? thread = controller.openDirectWithProfile(profile);
+      if (thread != null && context.mounted) {
+        await Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => ChatDetailScreen(controller: controller, threadId: thread.id),
+          ),
+        );
+      }
+      return;
+    }
+    if (context.mounted) {
+      showPimpoToast(
+        context,
+        'Wave first to connect with @${profile.handle.isEmpty ? profile.displayName : profile.handle}.',
+      );
+      _openProfile(context, profile);
+    }
+  }
+
+  Future<void> _wave(BuildContext context, UserProfile profile) async {
+    final bool ok = await controller.waveUser(profile);
+    if (context.mounted) {
+      showPimpoToast(
+        context,
+        ok ? 'Wave sent to ${profile.displayName}.' : 'Could not wave right now.',
+        coral: !ok,
+      );
+    }
+  }
+
+  String _freshness(UserProfile profile) {
+    final DateTime? at = profile.locationUpdatedAt ?? profile.lastSeen ?? profile.realLastSeen;
+    if (at == null) return 'GPS freshness unknown';
+    return 'GPS updated ${pimpoAgo(at)}';
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: controller,
       builder: (BuildContext context, Widget? _) {
         final bool hasLocation = controller.myLat != null && controller.myLng != null;
-        final List<UserProfile> visible = controller.radarProfiles;
+        final List<UserProfile> located = controller.radarProfiles;
+        final List<UserProfile> others = controller.otherRadarProfiles;
         final List<(UserProfile, double?)> entries = <(UserProfile, double?)>[
-          for (final UserProfile profile in visible) (profile, controller.distanceKmTo(profile)),
+          for (final UserProfile profile in located) (profile, controller.distanceMetersTo(profile)),
         ];
-        final double radius = controller.radarRadiusKm;
         return RefreshIndicator(
           color: PimpoColors.cobalt,
           backgroundColor: context.pCard,
@@ -94,8 +133,8 @@ class _RadarScreenState extends State<RadarScreen> {
                         const SizedBox(height: 3),
                         Text(
                           hasLocation
-                              ? 'LIVE GPS · ${controller.myAccuracy == null ? 'accuracy pending' : '±${controller.myAccuracy!.round()} m accuracy'}'
-                              : 'LIVE GPS · waiting for a fix',
+                              ? 'WGS-84 GPS · ${controller.myAccuracy == null ? 'accuracy pending' : '±${controller.myAccuracy!.round()} m accuracy'}'
+                              : 'WGS-84 GPS · waiting for a fix',
                           style: context.pMono(
                             size: 8.5,
                             weight: FontWeight.w700,
@@ -162,48 +201,21 @@ class _RadarScreenState extends State<RadarScreen> {
               ],
               const SizedBox(height: 12),
               _RadarScope(controller: controller, entries: entries, onOpenProfile: _openProfile),
+              const SizedBox(height: 6),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  Text('INNER <250 m', style: context.pMono(size: 7.8, weight: FontWeight.w800, color: context.pMuted)),
+                  Text('MIDDLE 250 m–2 km', style: context.pMono(size: 7.8, weight: FontWeight.w800, color: context.pMuted)),
+                  Text('OUTER >2 km', style: context.pMono(size: 7.8, weight: FontWeight.w800, color: context.pMuted)),
+                ],
+              ),
               const SizedBox(height: 12),
               Container(
                 padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                 decoration: context.pZineCard(radius: 16),
                 child: Column(
                   children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        const Icon(Icons.radar_rounded, size: 17, color: PimpoColors.vermilion),
-                        const SizedBox(width: 6),
-                        Text('Radius', style: context.pStyle(size: 12, weight: FontWeight.w700)),
-                        const Spacer(),
-                        Text(
-                          radius <= 0 ? 'ALL' : '${radius.round()} km',
-                          style: context.pMono(size: 11, weight: FontWeight.w800, color: PimpoColors.vermilion),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: <Widget>[
-                        for (final (String label, double km) in const <(String, double)>[
-                          ('1 km', 1),
-                          ('10 km', 10),
-                          ('All', 0),
-                        ]) ...<Widget>[
-                          Expanded(
-                            child: V8PillButton(
-                              label: label,
-                              color: PimpoColors.vermilion,
-                              filled: radius <= 0 ? km == 0 : (radius - km).abs() < 0.01,
-                              height: 32,
-                              fontSize: 10.5,
-                              expand: true,
-                              onTap: () => controller.setRadarRadiusKm(km),
-                            ),
-                          ),
-                          if (km != 0) const SizedBox(width: 7),
-                        ],
-                      ],
-                    ),
-                    const SizedBox(height: 10),
                     Row(
                       children: <Widget>[
                         Expanded(
@@ -255,45 +267,151 @@ class _RadarScreenState extends State<RadarScreen> {
                       fontSize: 11,
                       expand: true,
                       onTap: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(builder: (_) => QrScreen(controller: controller, initialScan: true)),
+                        MaterialPageRoute<void>(builder: (_) => QrScannerScreen(controller: controller)),
                       ),
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: 16),
-              V8SectionHeader(
-                title: 'NEARBY PEOPLE',
-                subtitle: '${entries.length} visible',
+              _darkSectionCard(
+                title: 'NEARBY & LOCATED',
+                subtitle: '${entries.length} GPS-active · closest first',
+                icon: Icons.radar_rounded,
                 accent: PimpoColors.vermilion,
-                icon: Icons.people_alt_rounded,
-              ),
-              const SizedBox(height: 8),
-              if (entries.isEmpty)
-                V8EmptyHint(
-                  icon: Icons.radar_rounded,
-                  title: hasLocation ? 'No one visible' : 'Location needed',
-                  message: hasLocation
-                      ? 'People with Radar on and a valid GPS fix appear here.'
-                      : 'Tap Refresh GPS to get a fix and load nearby people.',
-                )
-              else
-                for (final (UserProfile profile, double? distance) in entries)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 7),
-                    child: _NearbyTile(
-                      controller: controller,
-                      profile: profile,
-                      distanceKm: distance,
-                      onOpen: () => _openProfile(context, profile),
+                emptyText: hasLocation
+                    ? 'No one has Radar on with a valid GPS fix yet.'
+                    : 'Tap Refresh GPS to get your fix and measure everyone.',
+                children: <Widget>[
+                  for (final (UserProfile profile, double? meters) in entries)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 7),
+                      child: _RadarPersonTile(
+                        controller: controller,
+                        profile: profile,
+                        distanceLabel: pimpoFormatExactMeters(meters),
+                        subtitle: _freshness(profile),
+                        onOpen: () => _openProfile(context, profile),
+                        onWave: () => unawaited(_wave(context, profile)),
+                        onDm: () => unawaited(_openDm(context, profile)),
+                      ),
                     ),
-                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              _darkSectionCard(
+                title: 'OTHER USERS (LOCATION OFF / NO GPS YET)',
+                subtitle: '${others.length} remaining · everyone is reachable',
+                icon: Icons.people_alt_rounded,
+                accent: PimpoColors.cobalt,
+                emptyText: 'Everyone in the network is located on Radar.',
+                children: <Widget>[
+                  for (final UserProfile profile in others)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 7),
+                      child: _RadarPersonTile(
+                        controller: controller,
+                        profile: profile,
+                        distanceLabel: profile.showOnRadar ? 'NO GPS' : 'RADAR OFF',
+                        subtitle: profile.showOnRadar
+                            ? 'No GPS fix yet'
+                            : 'Location off / hidden from Radar',
+                        onOpen: () => _openProfile(context, profile),
+                        onWave: () => unawaited(_wave(context, profile)),
+                        onDm: () => unawaited(_openDm(context, profile)),
+                      ),
+                    ),
+                ],
+              ),
             ],
           ),
         );
       },
     );
   }
+
+  Widget _darkSectionCard({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color accent,
+    required String emptyText,
+    required List<Widget> children,
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF141418),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFF26262E)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(icon, size: 17, color: accent),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFFEDEAE2),
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFFA6A29A),
+                        fontSize: 8.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (children.isEmpty)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1C1C22),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFF26262E)),
+              ),
+              child: Text(
+                emptyText,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Color(0xFFA6A29A), fontSize: 10.5, height: 1.35),
+              ),
+            )
+          else
+            ...children,
+        ],
+      ),
+    );
+  }
+}
+
+String pimpoFormatExactMeters(double? meters) {
+  if (meters == null) return 'GPS needed';
+  if (meters < 1000) return '${meters.round()} m';
+  return '${(meters / 1000).toStringAsFixed(1)} km';
 }
 
 class _RadarScope extends StatelessWidget {
@@ -307,12 +425,11 @@ class _RadarScope extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
-        final double size = math.min(constraints.maxWidth, 320);
-        double maxKm = 1;
-        for (final (UserProfile _, double? km) in entries) {
-          if (km != null && km > maxKm) maxKm = km;
+        final double size = math.min(constraints.maxWidth, 330);
+        double maxMeters = 250;
+        for (final (UserProfile _, double? meters) in entries) {
+          if (meters != null && meters > maxMeters) maxMeters = meters;
         }
-        final double span = controller.radarRadiusKm > 0 ? controller.radarRadiusKm : maxKm;
         return Center(
           child: SizedBox(
             width: size,
@@ -324,16 +441,16 @@ class _RadarScope extends StatelessWidget {
                   size: Size.square(size),
                   painter: _RadarPainter(
                     line: context.pLine,
-                    ring: PimpoColors.vermilion.withValues(alpha: context.pDark ? 0.35 : 0.45),
-                    sweep: PimpoColors.vermilion.withValues(alpha: context.pDark ? 0.14 : 0.18),
+                    ring: PimpoColors.cobalt.withValues(alpha: context.pDark ? 0.40 : 0.45),
+                    sweep: PimpoColors.cobalt.withValues(alpha: context.pDark ? 0.12 : 0.14),
                   ),
                 ),
                 Positioned(
                   left: 10,
                   top: 8,
                   child: Text(
-                    controller.radarRadiusKm <= 0 ? 'ALL' : '${controller.radarRadiusKm.round()} KM',
-                    style: context.pMono(size: 18, weight: FontWeight.w800, color: context.pInk),
+                    'ALL PEOPLE',
+                    style: context.pMono(size: 14, weight: FontWeight.w800, color: context.pInk),
                   ),
                 ),
                 Positioned(
@@ -349,12 +466,13 @@ class _RadarScope extends StatelessWidget {
                     icon: Icons.gps_fixed_rounded,
                   ),
                 ),
-                for (final (UserProfile profile, double? _) in entries.take(32))
+                for (final (UserProfile profile, double? meters) in entries)
                   _RadarDot(
                     controller: controller,
                     profile: profile,
+                    distanceMeters: meters,
+                    maxMeters: maxMeters,
                     size: size,
-                    spanKm: span,
                     onTap: () => onOpenProfile(context, profile),
                   ),
                 Center(
@@ -377,85 +495,132 @@ class _RadarScope extends StatelessWidget {
   }
 }
 
+double _radarFraction(double? meters, double maxMeters) {
+  if (meters == null) return 0.94;
+  if (meters < 250) {
+    return (0.06 + 0.26 * (meters / 250.0)).clamp(0.06, 0.32).toDouble();
+  }
+  if (meters <= 2000) {
+    return (0.36 + 0.28 * ((meters - 250.0) / 1750.0)).clamp(0.36, 0.64).toDouble();
+  }
+  final double upper = maxMeters > 2000 ? maxMeters : 2000;
+  double t = 0;
+  if (upper > 2000) {
+    t = math.log(meters / 2000.0) / math.log(upper / 2000.0);
+  }
+  return (0.70 + 0.26 * t.clamp(0.0, 1.0)).clamp(0.70, 0.96).toDouble();
+}
+
 class _RadarDot extends StatelessWidget {
   const _RadarDot({
     required this.controller,
     required this.profile,
+    required this.distanceMeters,
+    required this.maxMeters,
     required this.size,
-    required this.spanKm,
     required this.onTap,
   });
 
   final PimpoController controller;
   final UserProfile profile;
+  final double? distanceMeters;
+  final double maxMeters;
   final double size;
-  final double spanKm;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final double center = size / 2;
     final double radius = center - 24;
-    final double? distance = controller.distanceKmTo(profile);
-    final double safeSpan = spanKm <= 0 ? 1 : spanKm;
-    final double fraction = distance == null
-        ? 0.94
-        : (distance / safeSpan).clamp(0.08, 1.0).toDouble();
-    final double angle = controller.radarAngleFor(profile);
-    final double x = center + math.cos(angle) * fraction * radius;
-    final double y = center + math.sin(angle) * fraction * radius;
+    final double fraction = _radarFraction(distanceMeters, maxMeters);
+    final double? trueBearing = controller.bearingDegreesTo(profile);
+    final double bearingDeg = trueBearing ?? (controller.radarAngleFor(profile) * 180.0 / math.pi);
+    final double rad = bearingDeg * math.pi / 180.0;
+    final double x = center + math.sin(rad) * fraction * radius;
+    final double y = center - math.cos(rad) * fraction * radius;
     return Positioned(
-      left: x - 17,
+      left: x - 32,
       top: y - 17,
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          width: 34,
-          height: 34,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: context.pCard,
-            shape: BoxShape.circle,
-            border: Border.all(color: PimpoColors.vermilion, width: 1.5),
-          ),
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: <Widget>[
-              AvatarCircle(
-                name: profile.displayName,
-                size: 27,
-                imageUrl: profile.avatarUrl,
-                cacheKey: profile.id,
+      width: 64,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          GestureDetector(
+            onTap: onTap,
+            child: Container(
+              width: 34,
+              height: 34,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: context.pCard,
+                shape: BoxShape.circle,
+                border: Border.all(color: PimpoColors.vermilion, width: 1.5),
               ),
-              Positioned(
-                right: -1,
-                bottom: -1,
-                child: Container(
-                  padding: const EdgeInsets.all(1.5),
-                  decoration: BoxDecoration(color: context.pCard, shape: BoxShape.circle),
-                  child: PresenceDot(state: pimpoPresenceInfo(profile).state, size: 8),
-                ),
+              child: Stack(
+                clipBehavior: Clip.none,
+                children: <Widget>[
+                  AvatarCircle(
+                    name: profile.displayName,
+                    size: 27,
+                    imageUrl: profile.avatarUrl,
+                    cacheKey: profile.id,
+                  ),
+                  Positioned(
+                    right: -1,
+                    bottom: -1,
+                    child: Container(
+                      padding: const EdgeInsets.all(1.5),
+                      decoration: BoxDecoration(color: context.pCard, shape: BoxShape.circle),
+                      child: PresenceDot(state: pimpoPresenceInfo(profile).state, size: 8),
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
+          const SizedBox(height: 1),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0B0B0E).withValues(alpha: 0.82),
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: const Color(0xFF26262E)),
+            ),
+            child: Text(
+              pimpoFormatExactMeters(distanceMeters),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Color(0xFFEDEAE2),
+                fontSize: 7.5,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _NearbyTile extends StatelessWidget {
-  const _NearbyTile({
+class _RadarPersonTile extends StatelessWidget {
+  const _RadarPersonTile({
     required this.controller,
     required this.profile,
-    required this.distanceKm,
+    required this.distanceLabel,
+    required this.subtitle,
     required this.onOpen,
+    required this.onWave,
+    required this.onDm,
   });
 
   final PimpoController controller;
   final UserProfile profile;
-  final double? distanceKm;
+  final String distanceLabel;
+  final String subtitle;
   final VoidCallback onOpen;
+  final VoidCallback onWave;
+  final VoidCallback onDm;
 
   @override
   Widget build(BuildContext context) {
@@ -469,99 +634,118 @@ class _NearbyTile extends StatelessWidget {
         ? PimpoColors.mint
         : (incoming ? PimpoColors.cobalt : (outgoing ? PimpoColors.marigold : PimpoColors.violet));
     return InkWell(
-      borderRadius: BorderRadius.circular(17),
+      borderRadius: BorderRadius.circular(14),
       onTap: onOpen,
       child: Container(
-        padding: const EdgeInsets.fromLTRB(10, 9, 9, 9),
-        decoration: context.pZineCard(radius: 16),
-        child: Row(
+        padding: const EdgeInsets.fromLTRB(9, 8, 9, 8),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1C1C22),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFF26262E)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Stack(
-              clipBehavior: Clip.none,
+            Row(
               children: <Widget>[
-                AvatarCircle(
-                  name: profile.displayName,
-                  size: 40,
-                  imageUrl: profile.avatarUrl,
-                  cacheKey: profile.id,
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: <Widget>[
+                    AvatarCircle(
+                      name: profile.displayName,
+                      size: 38,
+                      imageUrl: profile.avatarUrl,
+                      cacheKey: profile.id,
+                    ),
+                    Positioned(
+                      right: -1,
+                      bottom: -1,
+                      child: Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: const BoxDecoration(color: Color(0xFF1C1C22), shape: BoxShape.circle),
+                        child: PresenceDot(state: pimpoPresenceInfo(profile).state, size: 8),
+                      ),
+                    ),
+                  ],
                 ),
-                Positioned(
-                  right: -1,
-                  bottom: -1,
-                  child: Container(
-                    padding: const EdgeInsets.all(2),
-                    decoration: BoxDecoration(color: context.pCard, shape: BoxShape.circle),
-                    child: PresenceDot(state: pimpoPresenceInfo(profile).state, size: 9),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Flexible(
+                            child: Text(
+                              profile.displayName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Color(0xFFEDEAE2), fontSize: 12, fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                          if (profile.isAdmin) ...<Widget>[
+                            const SizedBox(width: 4),
+                            const PimpoBadge(label: 'ADMIN', color: PimpoColors.violet, filled: true, fontSize: 7),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        '@${profile.handle.isEmpty ? profile.id : profile.handle}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Color(0xFFA6A29A), fontSize: 8.5, fontWeight: FontWeight.w700),
+                      ),
+                      const SizedBox(height: 1),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: Color(0xFFA6A29A), fontSize: 8.2, fontWeight: FontWeight.w600),
+                      ),
+                    ],
                   ),
+                ),
+                const SizedBox(width: 6),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: <Widget>[
+                    Text(
+                      distanceLabel,
+                      style: const TextStyle(color: Color(0xFFF43F5E), fontSize: 9.5, fontWeight: FontWeight.w900),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(state, style: TextStyle(color: tone, fontSize: 7.5, fontWeight: FontWeight.w800)),
+                  ],
                 ),
               ],
             ),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Flexible(
-                        child: Text(
-                          profile.displayName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.pStyle(size: 12.5, weight: FontWeight.w800),
-                        ),
-                      ),
-                      if (profile.isAdmin) ...<Widget>[
-                        const SizedBox(width: 4),
-                        const PimpoBadge(label: 'ADMIN', color: PimpoColors.violet, filled: true, fontSize: 7),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Row(
-                    children: <Widget>[
-                      Flexible(
-                        child: Text(
-                          '@${profile.handle}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.pMono(size: 8.5, color: context.pMuted),
-                        ),
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        distanceKm == null ? 'distance pending' : pimpoFormatDistanceKm(distanceKm!),
-                        style: context.pMono(size: 8.5, weight: FontWeight.w700, color: PimpoColors.vermilion),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
+            const SizedBox(height: 7),
+            Row(
               children: <Widget>[
-                Text(state, style: context.pMono(size: 7.8, weight: FontWeight.w800, color: tone)),
-                const SizedBox(height: 3),
-                V8PillButton(
-                  label: cooling ? '${cooldown}s' : 'Wave',
-                  icon: cooling ? Icons.timer_outlined : Icons.waving_hand_rounded,
-                  color: cooling ? PimpoColors.mint : PimpoColors.vermilion,
-                  filled: cooling,
-                  height: 27,
-                  fontSize: 9,
-                  onTap: cooling
-                      ? null
-                      : () async {
-                          final bool ok = await controller.waveUser(profile);
-                          if (context.mounted) {
-                            showPimpoToast(
-                              context,
-                              ok ? 'Wave sent to ${profile.displayName}.' : 'Could not wave right now.',
-                              coral: !ok,
-                            );
-                          }
-                        },
+                Expanded(
+                  child: V8PillButton(
+                    label: cooling ? '${cooldown}s' : 'Wave',
+                    icon: cooling ? Icons.timer_outlined : Icons.waving_hand_rounded,
+                    color: cooling ? PimpoColors.mint : PimpoColors.vermilion,
+                    filled: cooling,
+                    height: 28,
+                    fontSize: 9,
+                    expand: true,
+                    onTap: cooling ? null : onWave,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: V8PillButton(
+                    label: 'DM',
+                    icon: Icons.chat_bubble_rounded,
+                    color: PimpoColors.jade,
+                    height: 28,
+                    fontSize: 9,
+                    expand: true,
+                    onTap: onDm,
+                  ),
                 ),
               ],
             ),
@@ -609,7 +793,7 @@ class _RadarPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2
         ..shader = SweepGradient(
-          colors: <Color>[PimpoColors.vermilion.withValues(alpha: 0.0), PimpoColors.vermilion.withValues(alpha: 0.65)],
+          colors: <Color>[PimpoColors.cobalt.withValues(alpha: 0.0), PimpoColors.cobalt.withValues(alpha: 0.65)],
           stops: const <double>[0.55, 1.0],
           transform: const GradientRotation(-math.pi / 2),
         ).createShader(Rect.fromCircle(center: center, radius: radius)),

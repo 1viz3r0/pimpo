@@ -111,6 +111,7 @@ class UserProfile {
     this.realLastSeen,
     this.email = '',
     this.nowPlaying = '',
+    this.locationUpdatedAt,
   });
 
   final String id;
@@ -139,6 +140,7 @@ class UserProfile {
   DateTime? realLastSeen;
   String email;
   String nowPlaying;
+  DateTime? locationUpdatedAt;
 
   bool get isApproved => status.isEmpty || status == 'approved' || status == 'active';
   bool get isPending => status == 'pending';
@@ -540,6 +542,8 @@ class MusicTrack {
     this.durationMs = 0,
     DateTime? createdAt,
     this.localPath = '',
+    this.isRadio = false,
+    this.artworkUrl = '',
   }) : createdAt = createdAt ?? DateTime.now();
 
   final String id;
@@ -551,6 +555,8 @@ class MusicTrack {
   int durationMs;
   final DateTime createdAt;
   String localPath;
+  bool isRadio;
+  String artworkUrl;
 
   bool get isLocal => localPath.trim().isNotEmpty;
   bool get isPlayable => isLocal || audioUrl.trim().isNotEmpty;
@@ -565,6 +571,8 @@ class MusicTrack {
         'duration_ms': durationMs,
         'created_at': createdAt.millisecondsSinceEpoch,
         'local_path': localPath,
+        'is_radio': isRadio,
+        'artwork_url': artworkUrl,
       };
 
   static MusicTrack? fromJson(Object? raw) {
@@ -590,6 +598,8 @@ class MusicTrack {
           : int.tryParse('${raw['duration_ms'] ?? ''}') ?? 0,
       createdAt: when,
       localPath: (raw['local_path'] ?? raw['localPath'] ?? '').toString(),
+      isRadio: raw['is_radio'] == true || raw['isRadio'] == true,
+      artworkUrl: (raw['artwork_url'] ?? raw['artworkUrl'] ?? '').toString(),
     );
   }
 }
@@ -1406,7 +1416,10 @@ class PimpoController extends ChangeNotifier {
         if (_ingestCloudWave(row, live: true)) changed = true;
       }
       final List<Map<String, dynamic>> notices =
-          await SupabaseService.fetchAdminNotifications(userId: selfId);
+          await SupabaseService.fetchAdminNotifications(
+        userId: selfId,
+        since: DateTime.now().subtract(const Duration(minutes: 2)),
+      );
       if (_disposed) return;
       for (final Map<String, dynamic> row in notices.reversed) {
         if (_ingestAdminNotification(row, live: true)) changed = true;
@@ -1518,44 +1531,61 @@ class PimpoController extends ChangeNotifier {
     return lat.abs() <= 90 && lng.abs() <= 180;
   }
 
-  double? distanceKmTo(UserProfile p) {
+  /// Exact WGS-84 distance in meters via Geolocator.distanceBetween.
+  double? distanceMetersTo(UserProfile p) {
     if (!_validRadarCoord(myLat, myLng) || !_validRadarCoord(p.lat, p.lng)) return null;
-    return haversineKm(myLat!, myLng!, p.lat!, p.lng!);
+    return Geolocator.distanceBetween(myLat!, myLng!, p.lat!, p.lng!);
   }
 
-  /// v0.9.5: all visible users with valid non-zero coordinates, sorted by
-  /// exact distance. `radarRadiusKm == 0` means All.
+  double? distanceKmTo(UserProfile p) {
+    final double? meters = distanceMetersTo(p);
+    return meters == null ? null : meters / 1000.0;
+  }
+
+  /// True WGS-84 bearing in degrees clockwise from north (0..360).
+  double? bearingDegreesTo(UserProfile p) {
+    if (!_validRadarCoord(myLat, myLng) || !_validRadarCoord(p.lat, p.lng)) return null;
+    final double deg = Geolocator.bearingBetween(myLat!, myLng!, p.lat!, p.lng!);
+    if (!deg.isFinite) return null;
+    return (deg + 360.0) % 360.0;
+  }
+
+  /// v0.9.6: ALL GPS-active users (radar_visible != false, valid non-zero
+  /// coordinates) sorted strictly closest -> farthest by exact meters.
   List<UserProfile> get radarProfiles {
     final List<UserProfile> list = profiles.values.where((UserProfile p) {
       if (p.id == selfId || p.id == identity.id) return false;
       if (!p.showOnRadar) return false;
       if (!_validRadarCoord(p.lat, p.lng)) return false;
-      if (myLat != null && myLng != null && radarRadiusKm > 0) {
-        final double km = haversineKm(myLat!, myLng!, p.lat!, p.lng!);
-        if (km > radarRadiusKm) return false;
-      }
       return true;
     }).toList();
-    if (myLat != null && myLng != null) {
-      list.sort((UserProfile a, UserProfile b) {
-        final double da = haversineKm(myLat!, myLng!, a.lat!, a.lng!);
-        final double db = haversineKm(myLat!, myLng!, b.lat!, b.lng!);
-        return da.compareTo(db);
-      });
-    }
+    list.sort((UserProfile a, UserProfile b) {
+      final double? da = distanceMetersTo(a);
+      final double? db = distanceMetersTo(b);
+      if (da != null && db != null) return da.compareTo(db);
+      if (da != null) return -1;
+      if (db != null) return 1;
+      return a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase());
+    });
+    return list;
+  }
+
+  /// v0.9.6: every remaining user (location off / radar hidden / no GPS yet).
+  List<UserProfile> get otherRadarProfiles {
+    final Set<String> located = radarProfiles.map((UserProfile p) => p.id).toSet();
+    final List<UserProfile> list = profiles.values.where((UserProfile p) {
+      if (p.id == selfId || p.id == identity.id) return false;
+      return !located.contains(p.id);
+    }).toList();
+    list.sort((UserProfile a, UserProfile b) =>
+        a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
     return list;
   }
 
   double radarAngleFor(UserProfile profile) {
-    if (myLat == null || myLng == null || profile.lat == null || profile.lng == null) {
-      return _seedAngle(profile.id);
-    }
-    final double lat1 = myLat! * math.pi / 180.0;
-    final double lat2 = profile.lat! * math.pi / 180.0;
-    final double dLng = (profile.lng! - myLng!) * math.pi / 180.0;
-    final double y = math.sin(dLng) * math.cos(lat2);
-    final double x = math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(dLng);
-    return math.atan2(y, x);
+    final double? bearing = bearingDegreesTo(profile);
+    if (bearing == null) return _seedAngle(profile.id);
+    return bearing * math.pi / 180.0;
   }
 
   String get pendingSignupEmail => pendingVerificationEmail;
@@ -1865,7 +1895,7 @@ class PimpoController extends ChangeNotifier {
           await SupabaseService.fetchAdminNotifications(userId: selfId);
       if (_disposed) return;
       for (final Map<String, dynamic> row in notices.reversed) {
-        if (_ingestAdminNotification(row, live: false)) changed = true;
+        if (_ingestAdminNotification(row, live: _isRecentAdminRow(row))) changed = true;
       }
       _subscribeAdminNotifications();
       final List<Map<String, dynamic>> waves = await SupabaseService.fetchWavesForUser(selfId);
@@ -1905,12 +1935,18 @@ class PimpoController extends ChangeNotifier {
     );
   }
 
+  bool _isRecentAdminRow(Map<String, dynamic> row) {
+    final DateTime created = row['created_at'] == null ? DateTime.now() : _cloudDate(row['created_at']);
+    return created.isAfter(DateTime.now().subtract(const Duration(minutes: 2)));
+  }
+
   bool _ingestAdminNotification(Map<String, dynamic> row, {bool live = false}) {
     final String id = _str(row['id']).trim();
     if (id.isEmpty) return false;
+    final String targetType = _str(row['target_type']).trim().toLowerCase();
     final String target = _str(
       row['target_user_id'],
-      _str(row['user_id'], _str(row['recipient_id'], _str(row['target_id']))),
+      _str(row['user_id'], _str(row['recipient_id'], row['target_id'])),
     ).trim().toLowerCase();
     if (target.isNotEmpty && target != selfId.trim().toLowerCase()) return false;
     final String activityId = 'admin_$id';
@@ -1923,11 +1959,12 @@ class PimpoController extends ChangeNotifier {
     ).trim();
     final DateTime created =
         row['created_at'] == null ? DateTime.now() : _cloudDate(row['created_at']);
+    final bool radarRequest = targetType == 'radar_request';
     _pushActivity(
       id: activityId,
-      type: 'admin_notice',
+      type: radarRequest ? 'radar_request' : 'admin_notice',
       category: 'admin',
-      title: title.isEmpty ? 'Admin notice' : title,
+      title: title.isEmpty ? (radarRequest ? 'Radar location requested' : 'Admin notice') : title,
       body: body,
       createdAt: created,
       targetId: id,
@@ -1941,33 +1978,106 @@ class PimpoController extends ChangeNotifier {
     required String title,
     required String body,
     String? targetUserId,
+    String? targetType,
   }) async {
-    if (!isAdmin || title.trim().isEmpty || body.trim().isEmpty) return false;
+    if (!isAdmin) {
+      adminActionError = 'Admins only.';
+      _notify();
+      return false;
+    }
+    if (title.trim().isEmpty || body.trim().isEmpty) {
+      adminActionError = 'Title and message are required.';
+      _notify();
+      return false;
+    }
+    final String? target = (targetUserId ?? '').trim().isEmpty ? null : targetUserId!.trim().toLowerCase();
+    final String resolvedType = (targetType ?? '').trim().isNotEmpty
+        ? targetType!.trim().toLowerCase()
+        : (target == null ? 'broadcast' : 'direct');
     final String id = newMeshId('admin');
     final bool ok = await SupabaseService.insertAdminNotification(
       id: id,
       title: title.trim(),
       body: body.trim(),
-      targetUserId: targetUserId,
-      createdBy: selfId,
+      targetUserId: target,
+      senderId: selfId,
+      targetType: resolvedType,
+      targetId: target,
     );
     if (!ok) {
-      adminActionError = 'Could not send notification — check connection.';
+      adminActionError = SupabaseService.lastAdminNotificationError ??
+          'Could not send notification. Check connection and schema.';
       _notify();
       return false;
     }
     adminActionError = null;
-    final String? target = (targetUserId ?? '').trim().isEmpty ? null : targetUserId!.trim().toLowerCase();
     _ingestAdminNotification(<String, dynamic>{
       'id': id,
+      'sender_id': selfId,
       'title': title.trim(),
       'body': body.trim(),
       'target_user_id': target,
+      'target_type': resolvedType,
+      'target_id': target,
       'created_at': DateTime.now().toUtc().toIso8601String(),
     }, live: false);
-    _logEvent('admin_push', 'admin', target == null ? 'Broadcast push: ${title.trim()}' : 'Direct push to @${profiles[target]?.handle ?? target}');
+    _logEvent(
+      'admin_push',
+      'admin',
+      target == null
+          ? 'Broadcast push: ${title.trim()}'
+          : (resolvedType == 'radar_request'
+              ? 'Requested Radar location from @${profiles[target]?.handle ?? target}'
+              : 'Direct push to @${profiles[target]?.handle ?? target}'),
+    );
     _notify();
     return true;
+  }
+
+  Future<bool> requestRadarLocation(String userId) async {
+    final String target = userId.trim().toLowerCase();
+    if (!isAdmin || target.isEmpty) return false;
+    final String requester = handle.trim().isEmpty ? '1vi' : handle.trim();
+    return sendAdminNotification(
+      title: 'Radar location requested',
+      body: '@$requester requested your Radar location — tap to enable',
+      targetUserId: target,
+      targetType: 'radar_request',
+    );
+  }
+
+  /// Queries ALL profiles via `select('id, handle, display_name, is_admin')`
+  /// so the Push Center picker always populates every user.
+  Future<List<UserProfile>> fetchPushRecipients() async {
+    final List<Map<String, dynamic>> rows = await SupabaseService.fetchPushProfiles();
+    final List<UserProfile> out = <UserProfile>[];
+    for (final Map<String, dynamic> row in rows) {
+      final String id = _str(row['id']).trim();
+      if (id.isEmpty) continue;
+      final String handle = _sanitizeHandle(_str(row['handle']));
+      final String displayName = _str(row['display_name'], 'Neighbour').trim();
+      final bool admin = _bool(row['is_admin']) || _str(row['is_admin']).toLowerCase() == 'true';
+      final UserProfile? existing = profiles[id];
+      if (existing != null) {
+        existing.handle = handle;
+        existing.displayName = displayName.isEmpty ? existing.displayName : displayName;
+        existing.isAdmin = admin;
+        out.add(existing);
+      } else {
+        final UserProfile created = UserProfile(
+          id: id,
+          handle: handle,
+          displayName: displayName.isEmpty ? 'Neighbour' : displayName,
+          isAdmin: admin,
+        );
+        profiles[id] = created;
+        out.add(created);
+      }
+    }
+    out.sort((UserProfile a, UserProfile b) =>
+        a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
+    if (out.isNotEmpty && !_disposed) _notify();
+    return out;
   }
 
   Future<void> _maybeAutoSaveIncomingPhoto(
@@ -2131,6 +2241,7 @@ class PimpoController extends ChangeNotifier {
       realLastSeen: realLastSeen,
       email: _str(row['email']).trim(),
       nowPlaying: _str(row['now_playing']).trim(),
+      locationUpdatedAt: row['location_updated_at'] == null ? null : _cloudDate(row['location_updated_at']),
     );
     profiles[id] = profile;
     if (id == selfId) {
@@ -3368,6 +3479,7 @@ class PimpoController extends ChangeNotifier {
       own.lng = lng;
       own.showOnRadar = true;
       own.lastSeen = DateTime.now();
+      own.locationUpdatedAt = DateTime.now();
     } else {
       profiles[selfId] = UserProfile(
         id: selfId,
@@ -3918,7 +4030,7 @@ class PimpoController extends ChangeNotifier {
     unawaited(_persistActivity());
     if (notify && _presenceMode != 'dnd') {
       final String payload = 'activity:${item.id}';
-      if (type == 'admin_notice') {
+      if (type == 'admin_notice' || type == 'radar_request') {
         unawaited(NotificationService.showAdmin(title: title, body: body, payload: payload));
       } else if (type == 'call') {
         unawaited(NotificationService.showCall(title: title, body: body, payload: payload));
@@ -5254,15 +5366,24 @@ class PimpoController extends ChangeNotifier {
     if (!isAdmin || userId.isEmpty) return false;
     final UserProfile? profile = profiles[userId];
     if (profile == null) return false;
-    final bool next = !profile.showOnRadar;
-    profile.showOnRadar = next;
+    return setRadarVisibilityForUser(userId, !profile.showOnRadar);
+  }
+
+  /// v0.9.6: explicit admin control (`update profiles set radar_visible = ...`).
+  Future<bool> setRadarVisibilityForUser(String userId, bool visible) async {
+    if (!isAdmin || userId.isEmpty) return false;
+    final UserProfile? profile = profiles[userId];
+    if (profile == null) return false;
+    final bool previous = profile.showOnRadar;
+    profile.showOnRadar = visible;
     _notify();
     final bool ok = await SupabaseService.updateProfileFields(userId, <String, dynamic>{
-      'radar_visible': next,
-      'show_on_radar': next,
+      'radar_visible': visible,
+      'show_on_radar': visible,
     });
     if (!ok) {
-      adminActionError = 'Could not toggle Radar for this user.';
+      profile.showOnRadar = previous;
+      adminActionError = SupabaseService.lastProfileError ?? 'Could not update Radar visibility for this user.';
       _notify();
       return false;
     }
@@ -5270,11 +5391,13 @@ class PimpoController extends ChangeNotifier {
     _logEvent(
       'admin_radar_toggle',
       'admin',
-      '${next ? 'Enabled' : 'Disabled'} Radar for @${profile.handle.isEmpty ? userId : profile.handle}',
+      '${visible ? 'Enabled' : 'Disabled'} Radar for @${profile.handle.isEmpty ? userId : profile.handle}',
     );
     _notify();
     return true;
   }
+
+  Future<bool> hideUserFromRadar(String userId) => setRadarVisibilityForUser(userId, false);
 
   Future<bool> toggleUserSuspended(String userId) async {
     final UserProfile? profile = profiles[userId];
@@ -7339,7 +7462,7 @@ class PimpoController extends ChangeNotifier {
   }
 
   void selectTab(int index) {
-    if (index < 0 || index > 4) return;
+    if (index < 0 || index > 5) return;
     if (tabIndex == index) {
       unawaited(_refreshProfiles());
       unawaited(_flushOutbox());

@@ -129,11 +129,12 @@ class _AdminConsoleState extends State<AdminConsole> {
                           if (!dialogContext.mounted) return;
                           Navigator.of(dialogContext).pop();
                           if (mounted) {
+                            final String success = target == null
+                                ? 'Broadcast sent to all'
+                                : 'Sent to @${target.handle.isEmpty ? target.id : target.handle}';
                             showPimpoToast(
                               this.context,
-                              ok
-                                  ? (target == null ? 'Broadcast sent to ALL users.' : 'Direct push sent to ${target.displayName}.')
-                                  : (c.adminActionError ?? 'Could not send notification.'),
+                              ok ? success : (c.adminActionError ?? 'Could not send notification.'),
                               coral: !ok,
                             );
                           }
@@ -153,7 +154,15 @@ class _AdminConsoleState extends State<AdminConsole> {
 
   Future<void> _pickUserForPush() async {
     final PimpoController c = widget.controller;
-    final List<UserProfile> users = c.adminUsers;
+    List<UserProfile> users = await c.fetchPushRecipients();
+    if (!mounted) return;
+    if (users.isEmpty) {
+      users = c.adminUsers;
+      if (users.isEmpty) {
+        showPimpoToast(context, 'No users found. Refresh and try again.', coral: true);
+        return;
+      }
+    }
     final UserProfile? picked = await showModalBottomSheet<UserProfile>(
       context: context,
       isScrollControlled: true,
@@ -429,12 +438,26 @@ class _AdminConsoleState extends State<AdminConsole> {
                 user: user,
                 onOpen: () => _openUser(user),
                 onPush: () => _showPushDialog(target: user),
-                onToggleRadar: () async {
-                  final bool ok = await c.toggleRadarForUser(user.id);
+                onHideRadar: () async {
+                  final bool ok = await c.hideUserFromRadar(user.id);
                   if (context.mounted) {
                     showPimpoToast(
                       context,
-                      ok ? 'Radar ${user.showOnRadar ? 'ON' : 'OFF'} for ${user.displayName}.' : (c.adminActionError ?? 'Could not toggle Radar.'),
+                      ok
+                          ? '${user.displayName} hidden from Radar.'
+                          : (c.adminActionError ?? 'Could not hide user from Radar.'),
+                      coral: !ok,
+                    );
+                  }
+                },
+                onRequestLocation: () async {
+                  final bool ok = await c.requestRadarLocation(user.id);
+                  if (context.mounted) {
+                    showPimpoToast(
+                      context,
+                      ok
+                          ? 'Radar location requested from @${user.handle.isEmpty ? user.id : user.handle}.'
+                          : (c.adminActionError ?? 'Could not request location.'),
                       coral: !ok,
                     );
                   }
@@ -872,7 +895,8 @@ class _AdminUserCard extends StatelessWidget {
     required this.user,
     required this.onOpen,
     required this.onPush,
-    required this.onToggleRadar,
+    required this.onHideRadar,
+    required this.onRequestLocation,
     required this.onToggleStatus,
     required this.onDm,
   });
@@ -881,7 +905,8 @@ class _AdminUserCard extends StatelessWidget {
   final UserProfile user;
   final VoidCallback onOpen;
   final VoidCallback onPush;
-  final VoidCallback onToggleRadar;
+  final VoidCallback onHideRadar;
+  final VoidCallback onRequestLocation;
   final VoidCallback onToggleStatus;
   final VoidCallback onDm;
 
@@ -1010,12 +1035,20 @@ class _AdminUserCard extends StatelessWidget {
                   onTap: onPush,
                 ),
                 V8PillButton(
-                  label: user.showOnRadar ? 'Radar ON' : 'Radar OFF',
-                  icon: Icons.radar_rounded,
+                  label: user.showOnRadar ? 'Hide from Radar (Turn Off)' : 'Radar Hidden',
+                  icon: Icons.location_off_rounded,
                   color: PimpoColors.cobalt,
                   height: 27,
                   fontSize: 8.5,
-                  onTap: onToggleRadar,
+                  onTap: user.showOnRadar ? onHideRadar : null,
+                ),
+                V8PillButton(
+                  label: 'Request Location',
+                  icon: Icons.my_location_rounded,
+                  color: PimpoColors.marigold,
+                  height: 27,
+                  fontSize: 8.5,
+                  onTap: onRequestLocation,
                 ),
                 V8PillButton(
                   label: user.isApproved ? 'Suspend' : 'Activate',

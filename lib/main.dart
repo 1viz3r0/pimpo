@@ -19,6 +19,7 @@ import 'screens/activity_screen.dart';
 import 'screens/auth_screens.dart';
 import 'screens/call_screen.dart';
 import 'screens/chats_screen.dart';
+import 'screens/chill_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/permissions_screen.dart';
 import 'screens/profile_screen.dart';
@@ -174,7 +175,7 @@ class PimpoShell extends StatefulWidget {
 }
 
 class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
-  final List<Widget?> _pages = List<Widget?>.filled(5, null);
+  final List<Widget?> _pages = List<Widget?>.filled(6, null);
   bool _incomingDialogOpen = false;
 
   @override
@@ -302,8 +303,10 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
         return ActivityScreen(controller: c);
       case 3:
         return RadarScreen(controller: c);
-      default:
+      case 4:
         return ProfileScreen(controller: c);
+      default:
+        return ChillScreen(controller: c);
     }
   }
 
@@ -313,7 +316,7 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
     return ListenableBuilder(
       listenable: c,
       builder: (BuildContext context, Widget? _) {
-        final int tab = c.tabIndex.clamp(0, 4);
+        final int tab = c.tabIndex.clamp(0, 5);
         _pages[tab] ??= _screenFor(tab);
         return Scaffold(
           backgroundColor: context.pBg,
@@ -482,13 +485,14 @@ class _BottomNav extends StatelessWidget {
 
   final PimpoController controller;
 
-  static const List<String> _labels = <String>['Home', 'Chat', 'Activity', 'Radar', 'Me'];
+  static const List<String> _labels = <String>['Home', 'Chat', 'Activity', 'Radar', 'Me', 'Chill'];
   static const List<IconData> _icons = <IconData>[
     Icons.home_rounded,
     Icons.chat_bubble_rounded,
     Icons.bolt_rounded,
     Icons.radar_rounded,
     Icons.person_rounded,
+    Icons.nightlife_rounded,
   ];
 
   @override
@@ -533,7 +537,7 @@ class _BottomNav extends StatelessWidget {
             color: Colors.transparent,
             child: Row(
               children: <Widget>[
-                for (int i = 0; i < 5; i++)
+                for (int i = 0; i < 6; i++)
                   Expanded(
                     child: _NavItem(
                       label: _labels[i],
