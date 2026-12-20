@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
 
-import 'package:open_filex/open_filex.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
-const String appVersion = '0.9.5';
+const String appVersion = '0.9.7';
 
 class UpdateInfo {
   const UpdateInfo({
@@ -14,6 +16,7 @@ class UpdateInfo {
     required this.notes,
     required this.htmlUrl,
     required this.apkUrl,
+    this.apkAssets = const <Map<String, String>>[],
   });
 
   final String tagName;
@@ -21,6 +24,7 @@ class UpdateInfo {
   final String notes;
   final String htmlUrl;
   final String apkUrl;
+  final List<Map<String, String>> apkAssets;
 
   String get downloadUrl => apkUrl.trim().isNotEmpty ? apkUrl.trim() : htmlUrl.trim();
 }
@@ -33,10 +37,58 @@ class UpdateInstallResult {
   final String fallbackUrl;
 }
 
+class _InstallResumeObserver with WidgetsBindingObserver {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(UpdateChecker._onAppResumed());
+    }
+  }
+}
+
 class UpdateChecker {
   UpdateChecker._();
 
   static const String releasesUrl = 'https://api.github.com/repos/1viz3r0/pimpo/releases/latest';
+  static const MethodChannel _installer = MethodChannel('com.pimpo.app/apk_installer');
+  static const String _apkFileName = 'pimpo_update.apk';
+  static const int _minApkBytes = 5 * 1024 * 1024;
+
+  static GlobalKey<NavigatorState>? navigatorKey;
+  static String? pendingInstallPath;
+  static String? pendingInstallTag;
+
+  static final _InstallResumeObserver _resumeObserver = _InstallResumeObserver();
+  static bool _observerRegistered = false;
+  static bool _awaitingSettings = false;
+  static bool _installing = false;
+  static bool _permissionDialogShowing = false;
+
+  static void _ensureObserver() {
+    if (_observerRegistered) return;
+    _observerRegistered = true;
+    try {
+      WidgetsBinding.instance.addObserver(_resumeObserver);
+    } catch (_) {}
+  }
+
+  /// Returns the device's primary ABI from the native channel (arm64-v8a,
+  /// armeabi-v7a, x86_64, x86) with a dart:ffi fallback for other platforms.
+  static Future<String> primaryAbi() async {
+    try {
+      final String? value = await _installer.invokeMethod<String>('getPrimaryAbi');
+      final String clean = (value ?? '').trim().toLowerCase();
+      if (clean.isNotEmpty) return clean;
+    } catch (_) {}
+    try {
+      final Abi abi = Abi.current();
+      if (abi == Abi.androidArm64) return 'arm64-v8a';
+      if (abi == Abi.androidArm) return 'armeabi-v7a';
+      if (abi == Abi.androidX64) return 'x86_64';
+      if (abi == Abi.androidIA32) return 'x86';
+    } catch (_) {}
+    return 'arm64-v8a';
+  }
 
   static Future<UpdateInfo?> fetchLatest() async {
     final HttpClient client = HttpClient();
@@ -51,11 +103,15 @@ class UpdateChecker {
       if (decoded is! Map) return null;
       final String tag = (decoded['tag_name'] ?? '').toString().trim();
       if (tag.isEmpty) return null;
+      if (pendingInstallTag != null && pendingInstallTag != tag) {
+        pendingInstallPath = null;
+        pendingInstallTag = null;
+      }
       final String htmlUrl = (decoded['html_url'] ?? '').toString().trim();
       String apkUrl = htmlUrl;
+      final List<Map<String, String>> apks = <Map<String, String>>[];
       final Object? assets = decoded['assets'];
       if (assets is List) {
-        final List<Map<String, String>> apks = <Map<String, String>>[];
         for (final Object? asset in assets) {
           if (asset is! Map) continue;
           final String assetName = (asset['name'] ?? '').toString().trim();
@@ -63,8 +119,9 @@ class UpdateChecker {
           if (download.isEmpty || !assetName.toLowerCase().endsWith('.apk')) continue;
           apks.add(<String, String>{'name': assetName, 'url': download});
         }
-        final String? matched = _matchingApkUrl(apks);
-        if (matched != null) apkUrl = matched;
+        final String abi = await primaryAbi();
+        final String? matched = _matchingApkUrl(apks, abi);
+        if (matched != null && matched.isNotEmpty) apkUrl = matched;
       }
       return UpdateInfo(
         tagName: tag,
@@ -72,6 +129,7 @@ class UpdateChecker {
         notes: (decoded['body'] ?? '').toString().trim(),
         htmlUrl: htmlUrl,
         apkUrl: apkUrl,
+        apkAssets: apks,
       );
     } catch (_) {
       return null;
@@ -80,23 +138,32 @@ class UpdateChecker {
     }
   }
 
-  /// Picks the split APK that matches the running Android ABI (arm64-v8a,
-  /// armeabi-v7a, x86_64) with a universal/first-APK fallback.
-  static String? _matchingApkUrl(List<Map<String, String>> apks) {
+  /// Picks the exact split APK matching the device's primary ABI, falling
+  /// back to a universal APK or the first `.apk` asset.
+  static String? _matchingApkUrl(List<Map<String, String>> apks, String abi) {
     if (apks.isEmpty) return null;
-    final Abi abi = Abi.current();
-    final bool arm64 = abi == Abi.androidArm64;
-    final bool arm32 = abi == Abi.androidArm;
-    final bool x64 = abi == Abi.androidX64;
-    final bool x86 = abi == Abi.androidIA32;
-    String? matched;
+    final String target = abi.trim().toLowerCase();
+    final bool wantArm64 =
+        target.contains('arm64') || target.contains('aarch64') || target.contains('v8a');
+    final bool wantArm32 = !wantArm64 &&
+        (target.contains('armeabi') ||
+            target.contains('armv7') ||
+            target.contains('arm-v7') ||
+            target.contains('v7a'));
+    final bool wantX64 = target.contains('x86_64') || target.contains('x64');
+    final bool wantX86 = !wantX64 && (target.contains('x86') || target.contains('i686'));
     String? universal;
     for (final Map<String, String> apk in apks) {
-      final String name = apk['name']!.toLowerCase();
-      final String url = apk['url']!;
+      final String name = (apk['name'] ?? '').toLowerCase();
+      final String url = (apk['url'] ?? '').trim();
+      if (url.isEmpty) continue;
+      if (target.isNotEmpty && name.contains(target)) return url;
       final bool isArm64 = name.contains('arm64') || name.contains('aarch64') || name.contains('v8a');
       final bool isArm32 = !isArm64 &&
-          (name.contains('armeabi') || name.contains('arm-v7') || name.contains('armv7') || name.contains('armeabi-v7a'));
+          (name.contains('armeabi') ||
+              name.contains('arm-v7') ||
+              name.contains('armv7') ||
+              name.contains('v7a'));
       final bool isX64 = name.contains('x86_64') || name.contains('x64');
       final bool isX86 = !isX64 && (name.contains('x86') || name.contains('i686'));
       final bool hasAbi = isArm64 || isArm32 || isX64 || isX86;
@@ -104,21 +171,161 @@ class UpdateChecker {
         universal ??= url;
         continue;
       }
-      if ((arm64 && isArm64) || (arm32 && isArm32) || (x64 && isX64) || (x86 && isX86)) {
-        matched = url;
-        break;
+      if ((wantArm64 && isArm64) ||
+          (wantArm32 && isArm32) ||
+          (wantX64 && isX64) ||
+          (wantX86 && isX86)) {
+        return url;
       }
     }
-    return matched ?? universal ?? apks.first['url'];
+    for (final Map<String, String> apk in apks) {
+      final String name = (apk['name'] ?? '').toLowerCase();
+      final String url = (apk['url'] ?? '').trim();
+      if (url.isNotEmpty && (name.contains('universal') || name.contains('all'))) return url;
+    }
+    return universal ?? (apks.first['url'] ?? '');
   }
 
-  /// Downloads the release APK to temp storage and launches Android's installer.
-  /// Returns a fallback URL on non-Android platforms or any failure.
+  static Future<bool> canInstallPackages() async {
+    try {
+      final bool? allowed = await _installer.invokeMethod<bool>('canInstallPackages');
+      if (allowed != null) return allowed;
+    } catch (_) {}
+    return true;
+  }
+
+  static Future<bool> openInstallSettings() async {
+    _awaitingSettings = true;
+    try {
+      final bool? opened = await _installer.invokeMethod<bool>('openInstallSettings');
+      if (opened == true) return true;
+      _awaitingSettings = false;
+      return false;
+    } on PlatformException catch (error) {
+      _awaitingSettings = false;
+      final String message = (error.message ?? '').trim();
+      _showErrorSnackbar(message.isEmpty ? 'Could not open install settings.' : message);
+      return false;
+    } catch (_) {
+      _awaitingSettings = false;
+      return false;
+    }
+  }
+
+  static Future<UpdateInstallResult> installApk(String path, {String fallbackUrl = ''}) async {
+    try {
+      final bool? ok = await _installer.invokeMethod<bool>(
+        'installApk',
+        <String, dynamic>{'path': path},
+      );
+      if (ok == true) {
+        return UpdateInstallResult(
+          ok: true,
+          message: 'Opening Android installer…',
+          fallbackUrl: fallbackUrl,
+        );
+      }
+      return UpdateInstallResult(
+        ok: false,
+        message: 'Could not open the installer.',
+        fallbackUrl: fallbackUrl,
+      );
+    } on PlatformException catch (error) {
+      final String message = (error.message ?? '').trim();
+      return UpdateInstallResult(
+        ok: false,
+        message: message.isEmpty ? 'Could not open the installer.' : message,
+        fallbackUrl: fallbackUrl,
+      );
+    } on MissingPluginException {
+      return UpdateInstallResult(
+        ok: false,
+        message: 'Installer is unavailable on this device.',
+        fallbackUrl: fallbackUrl,
+      );
+    } catch (_) {
+      return UpdateInstallResult(
+        ok: false,
+        message: 'Could not open the installer.',
+        fallbackUrl: fallbackUrl,
+      );
+    }
+  }
+
+  static Future<UpdateInstallResult> _launchInstaller(File file, {String fallbackUrl = ''}) async {
+    if (_installing) {
+      return UpdateInstallResult(
+        ok: false,
+        message: 'Installer is already opening…',
+        fallbackUrl: fallbackUrl,
+      );
+    }
+    _installing = true;
+    try {
+      return await installApk(file.path, fallbackUrl: fallbackUrl);
+    } finally {
+      _installing = false;
+    }
+  }
+
+  /// Retries installing the already-downloaded APK (inline Install Now button).
+  static Future<UpdateInstallResult> installPending() async {
+    final String path = (pendingInstallPath ?? '').trim();
+    if (path.isEmpty) {
+      return const UpdateInstallResult(
+        ok: false,
+        message: 'No downloaded update is ready. Check for updates again.',
+      );
+    }
+    final File file = File(path);
+    if (!file.existsSync()) {
+      pendingInstallPath = null;
+      pendingInstallTag = null;
+      return const UpdateInstallResult(
+        ok: false,
+        message: 'Downloaded update file is missing. Please download again.',
+      );
+    }
+    _ensureObserver();
+    final bool allowed = await canInstallPackages();
+    if (!allowed) {
+      await _showAllowInstallDialog();
+      return const UpdateInstallResult(
+        ok: true,
+        message: 'Allow Pimpo to install updates, then tap Install Now.',
+      );
+    }
+    return _launchInstaller(file);
+  }
+
+  static Future<void> _onAppResumed() async {
+    if (!_awaitingSettings) return;
+    _awaitingSettings = false;
+    final String path = (pendingInstallPath ?? '').trim();
+    if (path.isEmpty) return;
+    final File file = File(path);
+    if (!file.existsSync()) {
+      pendingInstallPath = null;
+      pendingInstallTag = null;
+      return;
+    }
+    final bool allowed = await canInstallPackages();
+    if (!allowed) return;
+    await _launchInstaller(file);
+  }
+
+  /// Streams the release APK directly to cache/pimpo_update.apk, validates the
+  /// ZIP header + size, then launches the native installer with permission flow.
   static Future<UpdateInstallResult> downloadAndInstall(
     UpdateInfo info, {
     void Function(double progress)? onProgress,
   }) async {
-    final String url = info.downloadUrl;
+    String url = info.downloadUrl;
+    if (info.apkAssets.isNotEmpty) {
+      final String abi = await primaryAbi();
+      final String? matched = _matchingApkUrl(info.apkAssets, abi);
+      if (matched != null && matched.isNotEmpty) url = matched;
+    }
     if (url.isEmpty) {
       return const UpdateInstallResult(ok: false, message: 'No download link found.');
     }
@@ -128,42 +335,91 @@ class UpdateChecker {
     if (!url.toLowerCase().contains('.apk')) {
       return UpdateInstallResult(ok: false, message: 'No APK asset was attached to this release.', fallbackUrl: url);
     }
+    _ensureObserver();
     final HttpClient client = HttpClient();
     IOSink? sink;
     try {
+      final Directory tempDir = await getTemporaryDirectory();
+      final File file = File('${tempDir.path}/$_apkFileName');
+      if (await file.exists()) {
+        try {
+          await file.delete();
+        } catch (_) {}
+      }
       final HttpClientRequest request = await client.getUrl(Uri.parse(url));
       request.headers.set(HttpHeaders.userAgentHeader, 'pimpo-app/$appVersion');
       request.followRedirects = true;
-      final HttpClientResponse response = await request.close().timeout(const Duration(seconds: 20));
+      final HttpClientResponse response = await request.close().timeout(const Duration(seconds: 30));
       if (response.statusCode != 200) {
-        return UpdateInstallResult(ok: false, message: 'Download failed (${response.statusCode}).', fallbackUrl: url);
+        return UpdateInstallResult(
+          ok: false,
+          message: 'Download failed (${response.statusCode}).',
+          fallbackUrl: url,
+        );
       }
-      final Directory dir = await Directory.systemTemp.createTemp('pimpo_update_');
-      final File file = File('${dir.path}/pimpo-${info.tagName.replaceAll(RegExp(r'[^0-9A-Za-z._-]'), '')}.apk');
       sink = file.openWrite();
       final int total = response.contentLength;
       int received = 0;
-      await for (final List<int> chunk in response.timeout(const Duration(seconds: 30))) {
+      await for (final List<int> chunk in response.timeout(const Duration(seconds: 60))) {
         sink.add(chunk);
         received += chunk.length;
-        if (total > 0) onProgress?.call((received / total).clamp(0.0, 1.0));
+        if (total > 0) {
+          onProgress?.call((received / total).clamp(0.0, 1.0).toDouble());
+        }
       }
       await sink.flush();
       await sink.close();
       sink = null;
       onProgress?.call(1.0);
       if (received <= 0) {
+        try {
+          await file.delete();
+        } catch (_) {}
         return UpdateInstallResult(ok: false, message: 'Downloaded file was empty.', fallbackUrl: url);
       }
-      final OpenResult opened = await OpenFilex.open(file.path);
-      if (opened.type == ResultType.done) {
-        return UpdateInstallResult(ok: true, message: 'Opening Android installer…');
+      String? invalid;
+      try {
+        final int length = file.lengthSync();
+        if (length <= _minApkBytes) {
+          invalid =
+              'Downloaded APK is too small (${(length / (1024 * 1024)).toStringAsFixed(1)} MB). Please try again.';
+        } else {
+          final RandomAccessFile raf = file.openSync();
+          List<int> header;
+          try {
+            header = raf.readSync(2);
+          } finally {
+            raf.closeSync();
+          }
+          if (header.length < 2 || header[0] != 0x50 || header[1] != 0x4B) {
+            invalid = 'Downloaded file is not a valid APK (missing PK header). Please try again.';
+          }
+        }
+      } catch (_) {
+        invalid = 'Could not verify the downloaded APK. Please try again.';
       }
-      return UpdateInstallResult(
-        ok: false,
-        message: opened.message.trim().isEmpty ? 'Could not open the installer.' : opened.message,
-        fallbackUrl: url,
-      );
+      if (invalid != null) {
+        try {
+          if (file.existsSync()) file.deleteSync();
+        } catch (_) {}
+        if (pendingInstallTag == info.tagName) {
+          pendingInstallPath = null;
+          pendingInstallTag = null;
+        }
+        _showErrorSnackbar(invalid);
+        return UpdateInstallResult(ok: false, message: invalid, fallbackUrl: url);
+      }
+      pendingInstallPath = file.path;
+      pendingInstallTag = info.tagName;
+      final bool allowed = await canInstallPackages();
+      if (!allowed) {
+        await _showAllowInstallDialog();
+        return const UpdateInstallResult(
+          ok: true,
+          message: 'Allow Pimpo to install updates, then tap Install Now.',
+        );
+      }
+      return await _launchInstaller(file, fallbackUrl: url);
     } catch (_) {
       return UpdateInstallResult(ok: false, message: 'Update download failed.', fallbackUrl: url);
     } finally {
@@ -172,6 +428,69 @@ class UpdateChecker {
       } catch (_) {}
       client.close(force: true);
     }
+  }
+
+  static Future<void> _showAllowInstallDialog() async {
+    if (_permissionDialogShowing) return;
+    final BuildContext? context = navigatorKey?.currentContext;
+    if (context == null || !context.mounted) return;
+    _permissionDialogShowing = true;
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (BuildContext dialogContext) => AlertDialog(
+          title: const Text('Allow Pimpo to install updates'),
+          content: const Text(
+            'Android needs your permission to install updates from Pimpo. Tap Open Settings, enable "Allow from this source", then come back to finish installing.',
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Not Now'),
+            ),
+            FilledButton(
+              onPressed: () {
+                Navigator.of(dialogContext).pop();
+                unawaited(openInstallSettings());
+              },
+              child: const Text('Open Settings'),
+            ),
+          ],
+        ),
+      );
+    } catch (_) {
+    } finally {
+      _permissionDialogShowing = false;
+    }
+  }
+
+  static void _showErrorSnackbar(String message) {
+    final BuildContext? context = navigatorKey?.currentContext;
+    if (context == null || !context.mounted) return;
+    try {
+      final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(context);
+      if (messenger == null) return;
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: const Color(0xFF141418),
+          content: Row(
+            children: <Widget>[
+              const Icon(Icons.error_outline_rounded, size: 18, color: Color(0xFFF43F5E)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message,
+                  style: const TextStyle(color: Color(0xFFEDEAE2), fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    } catch (_) {}
   }
 
   static bool isNewer(String tagName, String current) {

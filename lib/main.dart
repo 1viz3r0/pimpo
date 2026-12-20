@@ -13,6 +13,7 @@ import 'core/music_widgets.dart';
 import 'core/notification_service.dart';
 import 'core/supabase_service.dart';
 import 'core/theme.dart';
+import 'core/update_checker.dart';
 import 'core/v8_widgets.dart';
 import 'core/widgets.dart';
 import 'screens/activity_screen.dart';
@@ -63,6 +64,7 @@ class _PimpoAppState extends State<PimpoApp> {
   void initState() {
     super.initState();
     _signature = _readSignature();
+    UpdateChecker.navigatorKey = pimpoNavigatorKey;
     widget.controller.addListener(_onController);
     MusicPlayerService.instance.bind(widget.controller);
     NotificationService.setOnTap(_handleNotificationTap);
@@ -332,15 +334,21 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
                     title: 'Update ${c.availableUpdate!.tagName} ready',
                     message: c.updateDownloading
                         ? 'Downloading ${(c.updateDownloadProgress * 100).round()}% · matching ABI'
-                        : 'A newer build is available. Pimpo can install it for you.',
+                        : (UpdateChecker.pendingInstallPath != null
+                            ? 'Downloaded APK ready. Tap Install Now to finish.'
+                            : 'A newer build is available. Pimpo can install it for you.'),
                     icon: Icons.system_update_alt_rounded,
                     color: PimpoColors.jade,
-                    actionLabel: c.updateDownloading ? 'Installing…' : 'Install',
+                    actionLabel: c.updateDownloading
+                        ? 'Installing…'
+                        : (UpdateChecker.pendingInstallPath != null ? 'Install Now' : 'Install'),
                     busy: c.updateDownloading,
                     onAction: c.updateDownloading
                         ? null
                         : () async {
-                            final result = await c.performOneClickUpdate();
+                            final UpdateInstallResult? result = UpdateChecker.pendingInstallPath != null
+                                ? await UpdateChecker.installPending()
+                                : await c.performOneClickUpdate();
                             if (context.mounted && result != null) {
                               showPimpoToast(context, result.message, coral: !result.ok);
                             }

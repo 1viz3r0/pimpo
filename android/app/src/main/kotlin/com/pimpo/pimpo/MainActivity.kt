@@ -14,6 +14,8 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -198,6 +200,94 @@ class MainActivity : FlutterActivity() {
                 } catch (error: Exception) {
                     pendingMp3Result = null
                     result.error("PICKER_FAILED", error.message, null)
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.pimpo.app/apk_installer")
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "getPrimaryAbi" -> {
+                            val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+                            result.success(abi)
+                        }
+                        "canInstallPackages" -> {
+                            val can = if (Build.VERSION.SDK_INT >= 26) {
+                                packageManager.canRequestPackageInstalls()
+                            } else {
+                                true
+                            }
+                            result.success(can)
+                        }
+                        "openInstallSettings" -> {
+                            try {
+                                val intent = if (Build.VERSION.SDK_INT >= 26) {
+                                    Intent(
+                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:$packageName")
+                                    ).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                } else {
+                                    Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                }
+                                startActivity(intent)
+                                result.success(true)
+                            } catch (error: Exception) {
+                                result.error(
+                                    "SETTINGS_FAILED",
+                                    error.message ?: "Could not open install settings",
+                                    null
+                                )
+                            }
+                        }
+                        "installApk" -> {
+                            val path = call.argument<String>("path")?.trim().orEmpty()
+                            if (path.isEmpty()) {
+                                result.error("INVALID_PATH", "Missing APK path", null)
+                                return@setMethodCallHandler
+                            }
+                            val file = File(path)
+                            if (!file.exists()) {
+                                result.error("FILE_MISSING", "Downloaded APK was not found", null)
+                                return@setMethodCallHandler
+                            }
+                            try {
+                                val uri = FileProvider.getUriForFile(
+                                    this,
+                                    "$packageName.fileprovider",
+                                    file
+                                )
+                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                    setDataAndType(uri, "application/vnd.android.package-archive")
+                                    addFlags(
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                            Intent.FLAG_ACTIVITY_NEW_TASK
+                                    )
+                                }
+                                startActivity(intent)
+                                result.success(true)
+                            } catch (error: Exception) {
+                                result.error(
+                                    "INSTALL_FAILED",
+                                    error.message ?: "Could not open APK installer",
+                                    null
+                                )
+                            }
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (error: Exception) {
+                    try {
+                        result.error(
+                            "INSTALLER_ERROR",
+                            error.message ?: "Installer error",
+                            null
+                        )
+                    } catch (_: Exception) {
+                    }
                 }
             }
 
