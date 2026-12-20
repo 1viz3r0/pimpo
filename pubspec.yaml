@@ -1,7 +1,7 @@
 name: pimpo
 description: "pimpo — offline-first mesh social app for Android and Linux desktop."
 publish_to: 'none'
-version: 0.9.3+16
+version: 0.9.4+17
 
 environment:
   sdk: '>=3.9.0 <4.0.0'
@@ -27,6 +27,7 @@ dependencies:
   record: ^5.2.1
   audioplayers: ^6.4.0
   flutter_webrtc: ^1.8.0
+  path_provider: ^2.1.6
 
 dependency_overrides:
   # record 5.2.1 allows old record_linux; current platform_interface needs 1.3.x.

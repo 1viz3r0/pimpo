@@ -191,11 +191,11 @@ class V8SectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final Color tone = accent ?? context.pPersimmon;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
+      padding: const EdgeInsets.fromLTRB(2, 14, 2, 6),
       child: Row(
         children: <Widget>[
           if (icon != null) ...<Widget>[
-            Icon(icon, size: 16, color: tone),
+            Icon(icon, size: 14, color: tone),
             const SizedBox(width: 6),
           ],
           Expanded(
@@ -205,14 +205,19 @@ class V8SectionHeader extends StatelessWidget {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    Container(width: 4, height: 15, color: tone),
+                    Container(width: 3, height: 12, color: tone),
                     const SizedBox(width: 6),
                     Flexible(
                       child: Text(
                         title.toUpperCase(),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: context.pStyle(size: 15, weight: FontWeight.w900, color: context.pInk, letterSpacing: 0.6),
+                        style: context.pMono(
+                          size: 11.5,
+                          weight: FontWeight.w900,
+                          color: context.pInk,
+                          letterSpacing: 1.1,
+                        ),
                       ),
                     ),
                   ],

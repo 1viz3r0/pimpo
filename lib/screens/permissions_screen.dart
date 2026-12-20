@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -23,10 +25,20 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
   final Map<Permission, PermissionStatus> _status = <Permission, PermissionStatus>{};
   bool _busy = false;
 
-  static const List<Permission> _permissions = <Permission>[
+  /// Android 13+ (SDK 33) uses READ_MEDIA_* via `photos`; older builds use
+  /// legacy storage access via `storage`.
+  static Permission get _mediaPermission {
+    final RegExpMatch? match =
+        RegExp(r'SDK (\d+)').firstMatch(Platform.operatingSystemVersion);
+    final int sdk = int.tryParse(match?.group(1) ?? '') ?? 33;
+    return sdk >= 33 ? Permission.photos : Permission.storage;
+  }
+
+  static final List<Permission> _permissions = <Permission>[
     Permission.locationWhenInUse,
     Permission.camera,
     Permission.microphone,
+    _mediaPermission,
     Permission.notification,
     Permission.requestInstallPackages,
     Permission.ignoreBatteryOptimizations,
@@ -141,7 +153,7 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
                   ),
                   const SizedBox(height: 5),
                   Text(
-                    'Six quick permissions keep Radar, QR, voice notes, notifications, updates and background sync working. You can change them later.',
+                    'Seven quick permissions keep Radar, QR, voice notes, photos, notifications, updates and background sync working. You can change them later.',
                     textAlign: TextAlign.center,
                     style: context.pStyle(size: 12.5, color: context.pMuted, height: 1.45),
                   ),
@@ -149,7 +161,7 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
                 ],
                 if (!allHandled && !_busy) ...<Widget>[
                   V8PillButton(
-                    label: 'ALLOW ALL SIX',
+                    label: 'ALLOW ALL SEVEN',
                     icon: Icons.fact_check_rounded,
                     color: PimpoColors.cobalt,
                     filled: true,
@@ -182,6 +194,14 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
                   description: 'Record voice notes and play them inline in DMs.',
                   status: _status[Permission.microphone],
                   onAllow: _busy ? null : () => _request(Permission.microphone),
+                ),
+                const SizedBox(height: 9),
+                _PermissionTile(
+                  icon: Icons.photo_library_rounded,
+                  title: 'Photos & Storage',
+                  description: 'Attach gallery photos plus optional, manually enabled auto-save of received media to Pictures/Pimpo.',
+                  status: _status[_mediaPermission],
+                  onAllow: _busy ? null : () => _request(_mediaPermission),
                 ),
                 const SizedBox(height: 9),
                 _PermissionTile(

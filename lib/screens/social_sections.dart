@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
@@ -14,7 +16,7 @@ class StoriesRail extends StatelessWidget {
 
   Future<void> _compose(BuildContext context) async {
     final TextEditingController caption = TextEditingController();
-    String? photo;
+    Uint8List? photoBytes;
     int ttl = 60;
     const List<(String, int)> options = <(String, int)>[
       ('1 min', 1),
@@ -72,31 +74,35 @@ class StoriesRail extends StatelessWidget {
                       Row(
                         children: <Widget>[
                           V8PillButton(
-                            label: photo == null ? 'ADD PHOTO' : 'CHANGE PHOTO',
+                            label: photoBytes == null ? 'ADD PHOTO' : 'CHANGE PHOTO',
                             icon: Icons.add_a_photo_rounded,
                             color: PimpoColors.cobalt,
                             height: 34,
                             fontSize: 10,
                             onTap: () async {
-                              final String? picked = await pickPimpoPhotoBase64(sheetContext);
+                              final Uint8List? picked = await pickPimpoPhotoBytes(sheetContext);
                               if (picked != null && sheetContext.mounted) {
-                                setSheetState(() => photo = picked);
+                                setSheetState(() => photoBytes = picked);
                               }
                             },
                           ),
-                          if (photo != null) ...<Widget>[
+                          if (photoBytes != null) ...<Widget>[
                             const SizedBox(width: 8),
                             ClipRRect(
                               borderRadius: BorderRadius.circular(3),
                               child: SizedBox(
                                 width: 52,
                                 height: 40,
-                                child: buildPimpoPhoto(photoBase64: photo) ?? const SizedBox.shrink(),
+                                child: Image.memory(
+                                  photoBytes!,
+                                  fit: BoxFit.cover,
+                                  gaplessPlayback: true,
+                                ),
                               ),
                             ),
                             const SizedBox(width: 4),
                             InkWell(
-                              onTap: () => setSheetState(() => photo = null),
+                              onTap: () => setSheetState(() => photoBytes = null),
                               child: Icon(Icons.close_rounded, size: 18, color: sheetContext.pMuted),
                             ),
                           ],
@@ -139,8 +145,8 @@ class StoriesRail extends StatelessWidget {
     );
     final String text = caption.text.trim();
     caption.dispose();
-    if (save == true && (text.isNotEmpty || photo != null)) {
-      await controller.createStory(rawCaption: text, ttlMinutes: ttl, photoBase64: photo);
+    if (save == true && (text.isNotEmpty || photoBytes != null)) {
+      await controller.createStory(rawCaption: text, ttlMinutes: ttl, photoBytes: photoBytes);
       if (context.mounted) showPimpoToast(context, 'Story posted.');
     }
   }
@@ -295,9 +301,12 @@ class StoriesRail extends StatelessWidget {
             );
           }
           final PulseStory story = stories[index - 1];
+          final UserProfile? author = controller.profiles[story.authorId];
           final Widget? photo = buildPimpoPhoto(
             photoBase64: story.photoBase64,
             imageUrl: story.imageUrl,
+            mediaUrl: story.mediaUrl,
+            cacheId: story.id,
           );
           return Padding(
             padding: EdgeInsets.only(right: index == stories.length ? 0 : 10),
@@ -332,7 +341,12 @@ class StoriesRail extends StatelessWidget {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: <Widget>[
-                              AvatarCircle(name: story.name, size: 38),
+                              AvatarCircle(
+                                name: story.name,
+                                size: 38,
+                                imageUrl: author?.avatarUrl ?? '',
+                                cacheKey: author?.id ?? story.authorId,
+                              ),
                               const SizedBox(height: 6),
                               Icon(Icons.auto_awesome_rounded, size: 15, color: PimpoColors.highlighter),
                             ],
@@ -358,6 +372,8 @@ class StoryArt extends StatelessWidget {
     final Widget? image = buildPimpoPhoto(
       photoBase64: story.photoBase64,
       imageUrl: story.imageUrl,
+      mediaUrl: story.mediaUrl,
+      cacheId: story.id,
     );
     return Container(
       width: double.infinity,
@@ -430,7 +446,7 @@ class VibeNotesSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         V8SectionHeader(
-          title: 'Vibe Notes',
+          title: 'VIBE NOTES',
           accent: context.pDark ? PimpoColors.highlighter : PimpoColors.inkShadow,
           icon: Icons.music_note_rounded,
           actionLabel: 'Add',
@@ -471,7 +487,12 @@ class VibeNotesSection extends StatelessWidget {
                       children: <Widget>[
                         Row(
                           children: <Widget>[
-                            AvatarCircle(name: note.authorName, size: 18),
+                            AvatarCircle(
+                              name: note.authorName,
+                              size: 18,
+                              imageUrl: author?.avatarUrl ?? '',
+                              cacheKey: author?.id ?? note.authorId,
+                            ),
                             const SizedBox(width: 5),
                             Expanded(
                               child: Text(

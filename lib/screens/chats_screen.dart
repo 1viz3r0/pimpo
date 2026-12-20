@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -11,6 +10,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/app_state.dart';
 import '../core/call_service.dart';
+import '../core/media_storage_service.dart';
 import '../core/photo_picker.dart';
 import '../core/supabase_service.dart';
 import '../core/theme.dart';
@@ -106,13 +106,25 @@ class _ChatsScreenState extends State<ChatsScreen> {
               ],
             ),
             if (_tab == 0) ...<Widget>[
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
+              const V8SectionHeader(
+                title: 'FLASH STORIES',
+                accent: PimpoColors.vermilion,
+                icon: Icons.auto_awesome_rounded,
+              ),
+              const SizedBox(height: 2),
               _FriendsVibeRail(controller: c, onOpenProfile: _openProfile),
-              const SizedBox(height: 16),
+              const SizedBox(height: 10),
               VibeNotesSection(controller: c, onOpenProfile: _openProfile),
-              const SizedBox(height: 16),
+              const SizedBox(height: 8),
             ] else
               const SizedBox(height: 12),
+            V8SectionHeader(
+              title: _tab == 0 ? 'DIRECT MESSAGES' : 'ROOMS',
+              accent: PimpoColors.cobalt,
+              icon: Icons.chat_bubble_rounded,
+            ),
+            const SizedBox(height: 4),
             PimpoSegmented(
               labels: const <String>['Direct', 'Rooms'],
               selectedIndex: _tab,
@@ -169,7 +181,12 @@ class _RequestCard extends StatelessWidget {
       ),
       child: Row(
         children: <Widget>[
-          AvatarCircle(name: name, size: 32),
+          AvatarCircle(
+            name: name,
+            size: 32,
+            imageUrl: profile?.avatarUrl ?? '',
+            cacheKey: profile?.id ?? '',
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Column(
@@ -230,7 +247,12 @@ class _ThreadTile extends StatelessWidget {
               clipBehavior: Clip.none,
               children: <Widget>[
                 if (direct)
-                  AvatarCircle(name: title, size: 42, imageBase64: peer?.avatarBase64 ?? '')
+                  AvatarCircle(
+                    name: title,
+                    size: 42,
+                    imageUrl: peer?.avatarUrl ?? '',
+                    cacheKey: peer?.id ?? '',
+                  )
                 else
                   Container(
                     width: 42,
@@ -481,13 +503,13 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
 
   Future<void> _sendPhoto(BuildContext context) async {
     if (_sending) return;
-    final String? photo = await pickPimpoPhotoBase64(context);
-    if (photo == null || !mounted) return;
+    final Uint8List? bytes = await pickPimpoPhotoBytes(context);
+    if (bytes == null || bytes.isEmpty || !mounted) return;
     setState(() => _sending = true);
     final CircleMessage? message = await widget.controller.sendCircleMessage(
       widget.threadId,
       '',
-      photoBase64: photo,
+      photoBytes: bytes,
       selfDestructSeconds: _disappearSeconds,
     );
     if (!mounted) return;
@@ -602,12 +624,12 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
               ? 0
               : DateTime.now().difference(started).inMilliseconds)
           .clamp(300, 30000);
-      final String encoded = base64Encode(bytes);
       setState(() => _sending = true);
       final CircleMessage? message = await widget.controller.sendCircleMessage(
         widget.threadId,
         '',
-        audioBase64: encoded,
+        audioBytes: bytes,
+        audioExt: 'm4a',
         audioDurationMs: durationMs,
         selfDestructSeconds: _disappearSeconds,
       );
@@ -623,8 +645,9 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
   }
 
   Future<void> _toggleVoice(CircleMessage message) async {
-    final String encoded = (message.audioBase64 ?? '').trim();
-    if (encoded.isEmpty) return;
+    final String url = (message.audioUrl ?? '').trim();
+    final bool hasLocal = MediaStorageService.hasMedia(message.id, ext: 'm4a');
+    if (!hasLocal && url.isEmpty) return;
     try {
       if (_playingMessageId == message.id) {
         if (_player.state == PlayerState.playing) {
@@ -635,14 +658,24 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
         return;
       }
       await _player.stop();
-      final Uint8List bytes = base64Decode(encoded);
+      Uint8List? bytes = MediaStorageService.readMedia(message.id, ext: 'm4a');
+      if (bytes == null && url.isNotEmpty) {
+        await MediaStorageService.cacheRemoteMedia(message.id, url, ext: 'm4a');
+        bytes = MediaStorageService.readMedia(message.id, ext: 'm4a');
+      }
       if (mounted) {
         setState(() {
           _playingMessageId = message.id;
           _playing = true;
         });
       }
-      await _player.play(BytesSource(bytes, mimeType: 'audio/mp4'));
+      if (bytes != null && bytes.isNotEmpty) {
+        await _player.play(BytesSource(bytes, mimeType: 'audio/mp4'));
+      } else if (url.isNotEmpty) {
+        await _player.play(UrlSource(url));
+      } else {
+        throw StateError('missing audio');
+      }
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -692,7 +725,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
       return;
     }
     await Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const CallScreen()),
+      MaterialPageRoute<void>(builder: (_) => CallScreen(controller: c)),
     );
   }
 
@@ -823,7 +856,12 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
               child: Row(
                 children: <Widget>[
                   if (direct)
-                    AvatarCircle(name: title, size: 32, imageBase64: peer?.avatarBase64 ?? '')
+                    AvatarCircle(
+                      name: title,
+                      size: 32,
+                      imageUrl: peer?.avatarUrl ?? '',
+                      cacheKey: peer?.id ?? '',
+                    )
                   else
                     Container(
                       width: 32,
@@ -1063,8 +1101,13 @@ class _MessageBubble extends StatelessWidget {
     final bool mine = message.mine;
     final bool seen = message.seenAt != null;
     final bool queued = message.delivery == DeliveryState.queued;
-    final bool hasPhoto = (message.photoBase64 ?? '').isNotEmpty || (message.imageUrl ?? '').isNotEmpty;
-    final bool hasAudio = (message.audioBase64 ?? '').isNotEmpty;
+    final bool hasPhoto = (message.photoBase64 ?? '').isNotEmpty ||
+        (message.imageUrl ?? '').isNotEmpty ||
+        (message.mediaUrl ?? '').isNotEmpty ||
+        MediaStorageService.hasMedia(message.id, ext: 'jpg');
+    final bool hasAudio = (message.audioBase64 ?? '').isNotEmpty ||
+        (message.audioUrl ?? '').isNotEmpty ||
+        MediaStorageService.hasMedia(message.id, ext: 'm4a');
     final bool hasText = message.text.trim().isNotEmpty &&
         message.text.trim() != 'Photo' &&
         !(hasAudio && message.text.trim().startsWith('Voice note'));
@@ -1110,6 +1153,8 @@ class _MessageBubble extends StatelessWidget {
                         child: buildPimpoPhoto(
                               photoBase64: message.photoBase64,
                               imageUrl: message.imageUrl,
+                              mediaUrl: message.mediaUrl,
+                              cacheId: message.id,
                             ) ??
                             const SizedBox.shrink(),
                       ),
@@ -1253,7 +1298,7 @@ class _RailFriend {
   const _RailFriend({
     required this.id,
     required this.name,
-    required this.avatarBase64,
+    required this.avatarUrl,
     required this.isSelf,
     this.story,
     this.vibe,
@@ -1261,7 +1306,7 @@ class _RailFriend {
 
   final String id;
   final String name;
-  final String avatarBase64;
+  final String avatarUrl;
   final bool isSelf;
   final PulseStory? story;
   final VibeNote? vibe;
@@ -1299,7 +1344,7 @@ class _FriendsVibeRail extends StatelessWidget {
 
   Future<void> _composeStory(BuildContext context) async {
     final TextEditingController caption = TextEditingController();
-    String? photo;
+    Uint8List? photoBytes;
     int ttl = 60;
     const List<(String, int)> options = <(String, int)>[
       ('1 min', 1),
@@ -1358,31 +1403,35 @@ class _FriendsVibeRail extends StatelessWidget {
                         Row(
                           children: <Widget>[
                             V8PillButton(
-                              label: photo == null ? 'ADD PHOTO' : 'CHANGE PHOTO',
+                              label: photoBytes == null ? 'ADD PHOTO' : 'CHANGE PHOTO',
                               icon: Icons.add_a_photo_rounded,
                               color: PimpoColors.cobalt,
                               height: 34,
                               fontSize: 10,
                               onTap: () async {
-                                final String? picked = await pickPimpoPhotoBase64(sheetContext);
+                                final Uint8List? picked = await pickPimpoPhotoBytes(sheetContext);
                                 if (picked != null && sheetContext.mounted) {
-                                  setSheetState(() => photo = picked);
+                                  setSheetState(() => photoBytes = picked);
                                 }
                               },
                             ),
-                            if (photo != null) ...<Widget>[
+                            if (photoBytes != null) ...<Widget>[
                               const SizedBox(width: 8),
                               ClipRRect(
                                 borderRadius: BorderRadius.circular(3),
                                 child: SizedBox(
                                   width: 52,
                                   height: 40,
-                                  child: buildPimpoPhoto(photoBase64: photo) ?? const SizedBox.shrink(),
+                                  child: Image.memory(
+                                    photoBytes!,
+                                    fit: BoxFit.cover,
+                                    gaplessPlayback: true,
+                                  ),
                                 ),
                               ),
                               const SizedBox(width: 4),
                               InkWell(
-                                onTap: () => setSheetState(() => photo = null),
+                                onTap: () => setSheetState(() => photoBytes = null),
                                 child: Icon(Icons.close_rounded, size: 18, color: sheetContext.pMuted),
                               ),
                             ],
@@ -1426,8 +1475,8 @@ class _FriendsVibeRail extends StatelessWidget {
     );
     final String text = caption.text.trim();
     caption.dispose();
-    if (save == true && (text.isNotEmpty || photo != null)) {
-      await controller.createStory(rawCaption: text, ttlMinutes: ttl, photoBase64: photo);
+    if (save == true && (text.isNotEmpty || photoBytes != null)) {
+      await controller.createStory(rawCaption: text, ttlMinutes: ttl, photoBytes: photoBytes);
       if (context.mounted) showPimpoToast(context, 'Story posted.');
     }
   }
@@ -1515,7 +1564,7 @@ class _FriendsVibeRail extends StatelessWidget {
       _RailFriend(
         id: controller.selfId,
         name: own?.displayName ?? controller.displayName,
-        avatarBase64: own?.avatarBase64 ?? '',
+        avatarUrl: own?.avatarUrl ?? '',
         isSelf: true,
         story: _latestStory(stories, controller.selfId),
         vibe: _latestNote(notes, controller.selfId),
@@ -1524,7 +1573,7 @@ class _FriendsVibeRail extends StatelessWidget {
         _RailFriend(
           id: friend.id,
           name: friend.displayName,
-          avatarBase64: friend.avatarBase64,
+          avatarUrl: friend.avatarUrl,
           isSelf: false,
           story: _latestStory(stories, friend.id),
           vibe: _latestNote(notes, friend.id),
@@ -1577,7 +1626,12 @@ class _FriendVibeTile extends StatelessWidget {
     final PulseStory? story = entry.story;
     final Widget? photo = story == null
         ? null
-        : buildPimpoPhoto(photoBase64: story.photoBase64, imageUrl: story.imageUrl);
+        : buildPimpoPhoto(
+            photoBase64: story.photoBase64,
+            imageUrl: story.imageUrl,
+            mediaUrl: story.mediaUrl,
+            cacheId: story.id,
+          );
     if (photo != null) {
       return SizedBox.expand(child: ClipRRect(borderRadius: BorderRadius.circular(2), child: photo));
     }
@@ -1609,7 +1663,12 @@ class _FriendVibeTile extends StatelessWidget {
             color: dark ? const Color(0xFF141418) : const Color(0xFF111111),
             shape: BoxShape.circle,
           ),
-          child: AvatarCircle(name: entry.name, size: 40, imageBase64: entry.avatarBase64),
+          child: AvatarCircle(
+            name: entry.name,
+            size: 40,
+            imageUrl: entry.avatarUrl,
+            cacheKey: entry.id,
+          ),
         ),
       ),
     );

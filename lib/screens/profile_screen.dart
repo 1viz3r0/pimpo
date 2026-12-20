@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/media_storage_service.dart';
 import '../core/photo_picker.dart';
 import '../core/theme.dart';
 import '../core/update_checker.dart';
@@ -13,10 +15,19 @@ import 'contacts_screen.dart';
 import 'permissions_screen.dart';
 import 'qr_screen.dart';
 
-class ProfileScreen extends StatelessWidget {
+class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key, required this.controller});
 
   final PimpoController controller;
+
+  @override
+  State<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  bool _uploadingAvatar = false;
+
+  PimpoController get controller => widget.controller;
 
   Future<void> _edit(BuildContext context) async {
     final UserProfile? own = controller.myProfile;
@@ -35,22 +46,45 @@ class ProfileScreen extends StatelessWidget {
       accentColor: own?.accentColor ?? '',
       interests: own?.interests ?? const <String>[],
       area: own?.area ?? controller.myArea,
-      avatarBase64: own?.avatarBase64 ?? '',
+      avatarUrl: own?.avatarUrl ?? '',
     );
     if (context.mounted) {
       showPimpoToast(context, ok ? 'Profile updated.' : 'Saved locally — cloud sync will retry.', coral: !ok);
     }
   }
 
-  Future<void> _pickAvatar(BuildContext context) async {
-    final String? photo = await pickPimpoPhotoBase64(context);
-    if (photo == null) return;
-    final bool ok = await controller.updateAvatar(photo);
-    if (context.mounted) {
+  Future<void> _pickAvatar() async {
+    if (_uploadingAvatar) return;
+    final Uint8List? bytes = await pickPimpoPhotoBytes(
+      context,
+      avatar: true,
+      avatarSheet: true,
+    );
+    if (bytes == null || bytes.isEmpty || !mounted) return;
+    setState(() => _uploadingAvatar = true);
+    final bool ok = await controller.updateAvatarBytes(bytes);
+    if (!mounted) return;
+    setState(() => _uploadingAvatar = false);
+    showPimpoToast(
+      context,
+      ok ? 'Profile photo updated.' : 'Upload failed — photo saved locally and will retry.',
+      coral: !ok,
+    );
+  }
+
+  Future<void> _toggleAutoSave(bool value) async {
+    await controller.setAutoSaveMedia(value);
+    if (!mounted) return;
+    if (!value) return;
+    final bool granted = await MediaStorageService.hasGalleryPermission();
+    if (!mounted) return;
+    if (granted) {
+      showPimpoToast(context, 'Auto-save enabled for received chat photos.');
+    } else {
       showPimpoToast(
         context,
-        ok ? 'Profile photo updated.' : 'Photo saved locally — cloud sync will retry.',
-        coral: !ok,
+        'Allow Photos & Storage in Permissions to auto-save received chat photos.',
+        coral: true,
       );
     }
   }
@@ -116,15 +150,32 @@ class ProfileScreen extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       GestureDetector(
-                        onTap: () => _pickAvatar(context),
+                        onTap: _uploadingAvatar ? null : _pickAvatar,
                         child: Stack(
                           clipBehavior: Clip.none,
                           children: <Widget>[
-                            AvatarCircle(
-                              name: own?.displayName ?? c.displayName,
-                              size: 64,
-                              imageBase64: own?.avatarBase64 ?? '',
+                            Opacity(
+                              opacity: _uploadingAvatar ? 0.55 : 1,
+                              child: AvatarCircle(
+                                name: own?.displayName ?? c.displayName,
+                                size: 64,
+                                imageUrl: own?.avatarUrl ?? '',
+                                cacheKey: c.selfId,
+                              ),
                             ),
+                            if (_uploadingAvatar)
+                              Positioned.fill(
+                                child: Center(
+                                  child: SizedBox(
+                                    width: 24,
+                                    height: 24,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.4,
+                                      color: PimpoColors.cobalt,
+                                    ),
+                                  ),
+                                ),
+                              ),
                             Positioned(
                               right: -2,
                               bottom: -2,
@@ -240,7 +291,7 @@ class ProfileScreen extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 14),
-            const V8SectionHeader(title: 'Settings', accent: PimpoColors.cobalt, icon: Icons.tune_rounded),
+            const V8SectionHeader(title: 'SYSTEM & SYNC', accent: PimpoColors.cobalt, icon: Icons.tune_rounded),
             const SizedBox(height: 7),
             Container(
               decoration: context.pZineCard(radius: 4),
@@ -250,7 +301,7 @@ class ProfileScreen extends StatelessWidget {
                   _SettingRow(
                     icon: Icons.dark_mode_rounded,
                     title: 'Dark mode',
-                    subtitle: c.isDarkMode ? 'Midnight · #0B0B0E' : 'Newsprint · #F2EFE9',
+                    subtitle: c.isDarkMode ? 'Obsidian · #0B0B0E' : 'Newsprint · #F2EFE9',
                     trailing: PimpoToggle(
                       value: c.isDarkMode,
                       activeColor: PimpoColors.cobalt,
@@ -295,6 +346,18 @@ class ProfileScreen extends StatelessWidget {
                       value: c.showOnRadar,
                       activeColor: PimpoColors.mint,
                       onChanged: (bool value) => c.setShowOnRadar(value),
+                    ),
+                  ),
+                  _SettingRow(
+                    icon: Icons.save_alt_rounded,
+                    title: 'Auto-Save Received Media',
+                    subtitle: c.autoSaveMedia
+                        ? 'ON · received chat photos save to Pictures/Pimpo'
+                        : 'OFF · requires manual Photos & Storage permission',
+                    trailing: PimpoToggle(
+                      value: c.autoSaveMedia,
+                      activeColor: PimpoColors.cobalt,
+                      onChanged: (bool value) => unawaited(_toggleAutoSave(value)),
                     ),
                   ),
                   _SettingRow(
@@ -356,7 +419,7 @@ class ProfileScreen extends StatelessWidget {
             const SizedBox(height: 10),
             Center(
               child: Text(
-                'PIMPO v$appVersion+13',
+                'PIMPO v$appVersion+17',
                 style: context.pMono(size: 8.5, color: context.pMuted),
               ),
             ),
@@ -410,7 +473,7 @@ class _SettingRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color tone = accent ?? context.pMuted;
+    final Color tone = accent ?? PimpoColors.cobalt;
     return InkWell(
       onTap: onTap,
       child: Padding(
@@ -421,7 +484,7 @@ class _SettingRow extends StatelessWidget {
               width: 32,
               height: 32,
               decoration: BoxDecoration(
-                color: tone.withValues(alpha: context.pDark ? 0.13 : 0.08),
+                color: tone.withValues(alpha: context.pDark ? 0.15 : 0.10),
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Icon(icon, size: 16, color: tone),
@@ -432,7 +495,7 @@ class _SettingRow extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(title, style: context.pStyle(size: 11.5, weight: FontWeight.w700)),
-                  Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.pMono(size: 8, color: context.pMuted)),
+                  Text(subtitle, maxLines: 2, overflow: TextOverflow.ellipsis, style: context.pMono(size: 8, color: context.pMuted)),
                 ],
               ),
             ),

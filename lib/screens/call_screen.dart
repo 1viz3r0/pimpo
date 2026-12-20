@@ -3,14 +3,18 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+import '../core/app_state.dart';
 import '../core/call_service.dart';
+import '../core/theme.dart';
+import '../core/widgets.dart';
 
-/// Sleek dark 1-to-1 call screen: remote/local video, audio avatar pulse,
-/// live timer and Mute / Speaker / Flip Camera / End Call controls.
+/// Dark multi-party call screen: responsive video tiles, avatar/audio pulse,
+/// live timer and Mute / Speaker / Flip / Add Person / End controls.
 class CallScreen extends StatefulWidget {
-  const CallScreen({super.key, this.service});
+  const CallScreen({super.key, this.service, this.controller});
 
   final CallService? service;
+  final PimpoController? controller;
 
   @override
   State<CallScreen> createState() => _CallScreenState();
@@ -24,10 +28,10 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
   bool _ending = false;
 
   static const Color _bg = Color(0xFF070709);
-  static const Color _card = Color(0xFF121216);
-  static const Color _line = Color(0xFF24242C);
-  static const Color _vermilion = Color(0xFFF43F5E);
-  static const Color _mint = Color(0xFF22C55E);
+  static const Color _card = PimpoColors.cardDark;
+  static const Color _line = PimpoColors.borderDark;
+  static const Color _vermilion = PimpoColors.vermilion;
+  static const Color _mint = PimpoColors.mint;
 
   @override
   void initState() {
@@ -48,14 +52,19 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
     _timer?.cancel();
     _service.removeListener(_onCall);
     _pulse.dispose();
+    if (!_ending && _service.inCall) {
+      unawaited(_service.endCall());
+    }
     super.dispose();
   }
 
   void _onCall() {
     if (!mounted) return;
-    if (_service.phase == CallPhase.ended && !_popping && !_ending) {
+    if ((_service.phase == CallPhase.ended || _service.phase == CallPhase.idle) &&
+        !_popping &&
+        !_ending) {
       _popping = true;
-      Future<void>.delayed(const Duration(milliseconds: 700), () {
+      Future<void>.delayed(const Duration(milliseconds: 550), () {
         if (mounted) Navigator.of(context).maybePop();
       });
     }
@@ -76,16 +85,23 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
     return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
   }
 
-  String _initials(String name) {
-    final List<String> parts = name
-        .trim()
-        .replaceAll('@', '')
-        .split(RegExp(r'\s+'))
-        .where((String p) => p.isNotEmpty)
-        .toList();
-    if (parts.isEmpty) return 'P';
-    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
-    return (parts.first.substring(0, 1) + parts.last.substring(0, 1)).toUpperCase();
+  String? get _primaryId {
+    final List<String> ids = _service.remotePeerIds;
+    if (ids.isNotEmpty) return ids.first;
+    return _service.peerId;
+  }
+
+  String _avatarUrlFor(String? id) {
+    if (id == null || id.isEmpty) return '';
+    return widget.controller?.profiles[id]?.avatarUrl ?? '';
+  }
+
+  String get _displayName {
+    final List<String> ids = _service.remotePeerIds;
+    if (ids.length > 1) return 'Group call · ${ids.length + 1} people';
+    final String? id = _primaryId;
+    final String raw = id == null ? _service.peerName.trim() : _service.peerNameFor(id).trim();
+    return raw.isEmpty ? 'Pimpo call' : raw;
   }
 
   String get _statusText {
@@ -105,16 +121,210 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
     }
   }
 
-  String get _name {
-    final String raw = _service.peerName.trim();
-    return raw.isEmpty ? 'Pimpo call' : raw;
+  Future<void> _openAddPerson() async {
+    final PimpoController? controller = widget.controller;
+    if (controller == null) {
+      showPimpoToast(context, 'Friends list is unavailable.', coral: true);
+      return;
+    }
+    final String me = controller.selfId;
+    final Set<String> inCall = <String>{..._service.remotePeerIds};
+    final String? primary = _service.peerId;
+    if (primary != null && primary.isNotEmpty) inCall.add(primary);
+    final List<UserProfile> candidates = controller.friends
+        .where((UserProfile p) => p.id.isNotEmpty && p.id != me && !inCall.contains(p.id))
+        .toList();
+    final UserProfile? picked = await showModalBottomSheet<UserProfile>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          top: false,
+          child: Container(
+            margin: const EdgeInsets.all(12),
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.68),
+            clipBehavior: Clip.antiAlias,
+            decoration: BoxDecoration(
+              color: PimpoColors.cardDark,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: PimpoColors.borderDark),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const SizedBox(height: 10),
+                Container(
+                  width: 42,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: PimpoColors.borderDark,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(Icons.group_add_rounded, size: 20, color: PimpoColors.cobalt),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Add to call',
+                          style: Theme.of(sheetContext).textTheme.titleMedium?.copyWith(
+                                color: PimpoColors.textDark,
+                                fontWeight: FontWeight.w800,
+                              ),
+                        ),
+                      ),
+                      Text(
+                        '${candidates.length} AVAILABLE',
+                        style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 9,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.9,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (candidates.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(18, 18, 18, 28),
+                    child: Text(
+                      'No connected friends are available to add right now.',
+                      style: TextStyle(color: Colors.white60, fontSize: 12.5, height: 1.4),
+                    ),
+                  )
+                else
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
+                      itemCount: candidates.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 7),
+                      itemBuilder: (BuildContext context, int index) {
+                        final UserProfile friend = candidates[index];
+                        final String handle =
+                            friend.handle.trim().isEmpty ? '' : '@${friend.handle.trim()}';
+                        return Material(
+                          color: const Color(0xFF1A1A20),
+                          borderRadius: BorderRadius.circular(16),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(16),
+                            onTap: () => Navigator.of(sheetContext).pop(friend),
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
+                              child: Row(
+                                children: <Widget>[
+                                  AvatarCircle(
+                                    name: friend.displayName,
+                                    size: 42,
+                                    imageUrl: friend.avatarUrl,
+                                    cacheKey: friend.id,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Text(
+                                          friend.displayName.trim().isEmpty
+                                              ? 'Pimpo user'
+                                              : friend.displayName.trim(),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 13.5,
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                        if (handle.isNotEmpty)
+                                          Text(
+                                            handle,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Colors.white54,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                                    decoration: BoxDecoration(
+                                      color: PimpoColors.cobalt.withValues(alpha: 0.18),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: PimpoColors.cobalt.withValues(alpha: 0.55),
+                                      ),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        Icon(Icons.person_add_rounded, size: 14, color: PimpoColors.cobalt),
+                                        SizedBox(width: 4),
+                                        Text(
+                                          'ADD',
+                                          style: TextStyle(
+                                            color: PimpoColors.cobalt,
+                                            fontSize: 9.5,
+                                            fontWeight: FontWeight.w900,
+                                            letterSpacing: 0.7,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (picked == null || !mounted) return;
+    final String label = picked.displayName.trim().isEmpty ? 'Pimpo user' : picked.displayName.trim();
+    final bool ok = await _service.addParticipant(peerId: picked.id, peerName: label);
+    if (!mounted) return;
+    showPimpoToast(
+      context,
+      ok ? 'Adding $label to the call…' : (_service.lastError ?? 'Could not add $label.'),
+      coral: !ok,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final bool showRemoteVideo =
-        _service.isVideo && _service.hasRemoteVideo && _service.phase == CallPhase.active;
-    final bool showLocalPreview = _service.isVideo && _service.hasLocalVideo;
+    final List<String> ids = _service.remotePeerIds;
+    final bool showGrid = _service.isVideo && ids.length >= 2;
+    final String? primaryId = _primaryId;
+    final RTCVideoRenderer? primaryRenderer =
+        primaryId == null ? null : _service.remoteRendererFor(primaryId);
+    final bool showRemoteVideo = !showGrid &&
+        _service.isVideo &&
+        primaryId != null &&
+        _service.hasRemoteVideoFor(primaryId) &&
+        _service.phase == CallPhase.active &&
+        primaryRenderer != null;
+    final RTCVideoRenderer? localRenderer = _service.localRenderer;
+    final bool showLocalPreview =
+        !showGrid && _service.isVideo && _service.hasLocalVideo && localRenderer != null;
+    final bool canAdd = widget.controller != null &&
+        (_service.phase == CallPhase.active || _service.phase == CallPhase.connecting);
+    final int callCount = ids.isEmpty ? 1 : ids.length + 1;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (bool didPop, Object? result) {
@@ -127,29 +337,31 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
           children: <Widget>[
             if (showRemoteVideo)
               RTCVideoView(
-                _service.remoteRenderer,
+                primaryRenderer,
                 objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
               )
-            else
+            else if (!showGrid)
               _AudioBackdrop(
-                initials: _initials(_name),
+                name: _displayName,
+                imageUrl: _avatarUrlFor(primaryId),
+                cacheKey: primaryId ?? '',
                 pulse: _pulse,
-                video: _service.isVideo,
               ),
-            DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: <Color>[
-                    Colors.black.withValues(alpha: 0.72),
-                    Colors.black.withValues(alpha: showRemoteVideo ? 0.05 : 0.25),
-                    Colors.black.withValues(alpha: 0.86),
-                  ],
-                  stops: const <double>[0.0, 0.46, 1.0],
+            if (!showGrid)
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: <Color>[
+                      Colors.black.withValues(alpha: 0.72),
+                      Colors.black.withValues(alpha: showRemoteVideo ? 0.05 : 0.25),
+                      Colors.black.withValues(alpha: 0.86),
+                    ],
+                    stops: const <double>[0.0, 0.46, 1.0],
+                  ),
                 ),
               ),
-            ),
             SafeArea(
               child: Column(
                 children: <Widget>[
@@ -177,7 +389,9 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
                               ),
                               const SizedBox(width: 6),
                               Text(
-                                _service.isVideo ? 'PIMPO VIDEO' : 'PIMPO AUDIO',
+                                _service.isVideo
+                                    ? (callCount > 2 ? 'PIMPO GROUP · $callCount' : 'PIMPO VIDEO')
+                                    : 'PIMPO AUDIO',
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 9.5,
@@ -217,148 +431,150 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
                     ),
                   ),
                   Expanded(
-                    child: Stack(
-                      children: <Widget>[
-                        if (!showRemoteVideo)
-                          Align(
-                            alignment: Alignment.center,
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 28),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: <Widget>[
-                                  Text(
-                                    _name,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 24,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: -0.4,
+                    child: showGrid
+                        ? _buildGrid(context, ids, localRenderer)
+                        : Stack(
+                            children: <Widget>[
+                              if (!showRemoteVideo)
+                                Align(
+                                  alignment: Alignment.center,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 28),
+                                    child: Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        Text(
+                                          _displayName,
+                                          textAlign: TextAlign.center,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 24,
+                                            fontWeight: FontWeight.w800,
+                                            letterSpacing: -0.4,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: <Widget>[
+                                            Icon(
+                                              _service.isVideo
+                                                  ? Icons.videocam_rounded
+                                                  : Icons.call_rounded,
+                                              size: 15,
+                                              color: Colors.white70,
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Text(
+                                              _statusText,
+                                              style: TextStyle(
+                                                color: _service.phase == CallPhase.active
+                                                    ? Colors.white
+                                                    : Colors.white70,
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w700,
+                                                letterSpacing: 0.4,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        if (_service.lastError != null) ...<Widget>[
+                                          const SizedBox(height: 10),
+                                          Text(
+                                            _service.lastError!,
+                                            textAlign: TextAlign.center,
+                                            style: const TextStyle(
+                                              color: _vermilion,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
                                     ),
                                   ),
-                                  const SizedBox(height: 8),
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
+                                )
+                              else
+                                Positioned(
+                                  left: 16,
+                                  right: 16,
+                                  top: 10,
+                                  child: Column(
                                     children: <Widget>[
-                                      Icon(
-                                        _service.isVideo
-                                            ? Icons.videocam_rounded
-                                            : Icons.call_rounded,
-                                        size: 15,
-                                        color: Colors.white70,
+                                      Text(
+                                        _displayName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.w800,
+                                        ),
                                       ),
-                                      const SizedBox(width: 6),
+                                      const SizedBox(height: 4),
                                       Text(
                                         _statusText,
-                                        style: TextStyle(
-                                          color: _service.phase == CallPhase.active
-                                              ? Colors.white
-                                              : Colors.white70,
-                                          fontSize: 13,
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 12,
                                           fontWeight: FontWeight.w700,
-                                          letterSpacing: 0.4,
                                         ),
                                       ),
                                     ],
                                   ),
-                                  if (_service.lastError != null) ...<Widget>[
-                                    const SizedBox(height: 10),
-                                    Text(
-                                      _service.lastError!,
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        color: _vermilion,
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w700,
+                                ),
+                              if (showLocalPreview)
+                                Positioned(
+                                  right: 14,
+                                  top: showRemoteVideo ? 64 : 12,
+                                  child: Container(
+                                    width: 108,
+                                    height: 150,
+                                    clipBehavior: Clip.antiAlias,
+                                    decoration: BoxDecoration(
+                                      color: _card,
+                                      borderRadius: BorderRadius.circular(18),
+                                      border: Border.all(color: Colors.white24, width: 1.2),
+                                      boxShadow: <BoxShadow>[
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: 0.45),
+                                          blurRadius: 18,
+                                          offset: const Offset(0, 8),
+                                        ),
+                                      ],
+                                    ),
+                                    child: RTCVideoView(
+                                      localRenderer,
+                                      mirror: _service.usingFrontCamera,
+                                      objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                                    ),
+                                  ),
+                                ),
+                              if (_service.phase == CallPhase.outgoing ||
+                                  _service.phase == CallPhase.connecting)
+                                const Align(
+                                  alignment: Alignment.bottomCenter,
+                                  child: Padding(
+                                    padding: EdgeInsets.only(bottom: 18),
+                                    child: SizedBox(
+                                      width: 26,
+                                      height: 26,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.2,
+                                        color: Colors.white70,
                                       ),
                                     ),
-                                  ],
-                                ],
-                              ),
-                            ),
-                          )
-                        else
-                          Positioned(
-                            left: 16,
-                            right: 16,
-                            top: 10,
-                            child: Column(
-                              children: <Widget>[
-                                Text(
-                                  _name,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 18,
-                                    fontWeight: FontWeight.w800,
                                   ),
                                 ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  _statusText,
-                                  style: const TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                              ],
-                            ),
+                            ],
                           ),
-                        if (showLocalPreview)
-                          Positioned(
-                            right: 14,
-                            top: showRemoteVideo ? 64 : 12,
-                            child: Container(
-                              width: 108,
-                              height: 150,
-                              clipBehavior: Clip.antiAlias,
-                              decoration: BoxDecoration(
-                                color: _card,
-                                borderRadius: BorderRadius.circular(18),
-                                border: Border.all(color: Colors.white24, width: 1.2),
-                                boxShadow: <BoxShadow>[
-                                  BoxShadow(
-                                    color: Colors.black.withValues(alpha: 0.45),
-                                    blurRadius: 18,
-                                    offset: const Offset(0, 8),
-                                  ),
-                                ],
-                              ),
-                              child: RTCVideoView(
-                                _service.localRenderer,
-                                mirror: _service.usingFrontCamera,
-                                objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                              ),
-                            ),
-                          ),
-                        if (_service.phase == CallPhase.outgoing ||
-                            _service.phase == CallPhase.connecting)
-                          const Align(
-                            alignment: Alignment.bottomCenter,
-                            child: Padding(
-                              padding: EdgeInsets.only(bottom: 18),
-                              child: SizedBox(
-                                width: 26,
-                                height: 26,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.2,
-                                  color: Colors.white70,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 22),
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
                     child: Container(
-                      padding: const EdgeInsets.fromLTRB(10, 14, 10, 12),
+                      padding: const EdgeInsets.fromLTRB(6, 13, 6, 11),
                       decoration: BoxDecoration(
-                        color: _card.withValues(alpha: 0.88),
+                        color: _card.withValues(alpha: 0.90),
                         borderRadius: BorderRadius.circular(28),
                         border: Border.all(color: _line),
                       ),
@@ -386,6 +602,13 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
                               active: false,
                               onTap: () => unawaited(_service.flipCamera()),
                             ),
+                          if (canAdd)
+                            _CallControl(
+                              icon: Icons.person_add_rounded,
+                              label: 'Add',
+                              active: false,
+                              onTap: () => unawaited(_openAddPerson()),
+                            ),
                           _CallControl(
                             icon: Icons.call_end_rounded,
                             label: 'End',
@@ -404,18 +627,192 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
       ),
     );
   }
+
+  Widget _buildGrid(
+    BuildContext context,
+    List<String> ids,
+    RTCVideoRenderer? localRenderer,
+  ) {
+    final bool includeLocal = _service.isVideo && _service.hasLocalVideo && localRenderer != null;
+    final int count = ids.length + (includeLocal ? 1 : 0);
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final int rows = (count / 2).ceil().clamp(1, 4);
+        final double tileWidth = (constraints.maxWidth - 24 - 10) / 2;
+        final double tileHeight = (constraints.maxHeight - 16 - (rows - 1) * 10) / rows;
+        final double ratio = tileHeight <= 0 ? 0.8 : tileWidth / tileHeight;
+        return GridView.builder(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: count,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 2,
+            crossAxisSpacing: 10,
+            mainAxisSpacing: 10,
+            childAspectRatio: ratio.clamp(0.45, 1.7),
+          ),
+          itemBuilder: (BuildContext context, int index) {
+            if (includeLocal && index == count - 1) {
+              return _GridTile(
+                name: 'You',
+                muted: _service.muted,
+                isLocal: true,
+                child: RTCVideoView(
+                  localRenderer,
+                  mirror: _service.usingFrontCamera,
+                  objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                ),
+              );
+            }
+            final String id = ids[index];
+            final RTCVideoRenderer? renderer = _service.remoteRendererFor(id);
+            final bool hasVideo = _service.hasRemoteVideoFor(id) &&
+                _service.phase == CallPhase.active &&
+                renderer != null;
+            final bool connecting = _service.isPeerConnecting(id);
+            return _GridTile(
+              name: _service.peerNameFor(id),
+              muted: _service.isPeerMuted(id),
+              subtitle: connecting && !hasVideo ? 'Connecting…' : '',
+              child: hasVideo
+                  ? RTCVideoView(
+                      renderer,
+                      objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                    )
+                  : Center(
+                      child: AvatarCircle(
+                        name: _service.peerNameFor(id),
+                        size: 64,
+                        imageUrl: _avatarUrlFor(id),
+                        cacheKey: id,
+                      ),
+                    ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _GridTile extends StatelessWidget {
+  const _GridTile({
+    required this.name,
+    required this.muted,
+    required this.child,
+    this.subtitle = '',
+    this.isLocal = false,
+  });
+
+  final String name;
+  final bool muted;
+  final Widget child;
+  final String subtitle;
+  final bool isLocal;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: PimpoColors.cardDark,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: PimpoColors.borderDark),
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          DecoratedBox(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: <Color>[Color(0xFF18181F), Color(0xFF0D0D11)],
+              ),
+            ),
+            child: child,
+          ),
+          Positioned(
+            left: 8,
+            right: 8,
+            bottom: 8,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.58),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: Colors.white12),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        if (subtitle.isNotEmpty)
+                          Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white60,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Icon(
+                    muted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                    size: 13,
+                    color: muted ? PimpoColors.vermilion : PimpoColors.mint,
+                  ),
+                  if (muted && !isLocal) ...<Widget>[
+                    const SizedBox(width: 3),
+                    const Text(
+                      'Muted',
+                      style: TextStyle(
+                        color: PimpoColors.vermilion,
+                        fontSize: 8.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _AudioBackdrop extends StatelessWidget {
   const _AudioBackdrop({
-    required this.initials,
+    required this.name,
+    required this.imageUrl,
+    required this.cacheKey,
     required this.pulse,
-    required this.video,
   });
 
-  final String initials;
+  final String name;
+  final String imageUrl;
+  final String cacheKey;
   final Animation<double> pulse;
-  final bool video;
 
   @override
   Widget build(BuildContext context) {
@@ -475,17 +872,12 @@ class _AudioBackdrop extends StatelessWidget {
                         ),
                       ],
                     ),
-                    child: video
-                        ? const Icon(Icons.videocam_rounded, size: 48, color: Colors.white70)
-                        : Text(
-                            initials,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 42,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -1,
-                            ),
-                          ),
+                    child: AvatarCircle(
+                      name: name,
+                      size: 118,
+                      imageUrl: imageUrl,
+                      cacheKey: cacheKey,
+                    ),
                   ),
                 ],
               ),
@@ -524,13 +916,13 @@ class _CallControl extends StatelessWidget {
       borderRadius: BorderRadius.circular(999),
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             Container(
-              width: danger ? 58 : 50,
-              height: danger ? 58 : 50,
+              width: danger ? 54 : 48,
+              height: danger ? 54 : 48,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: bg,
@@ -548,14 +940,14 @@ class _CallControl extends StatelessWidget {
                       ]
                     : null,
               ),
-              child: Icon(icon, size: danger ? 28 : 23, color: fg),
+              child: Icon(icon, size: danger ? 26 : 22, color: fg),
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: 5),
             Text(
               label,
               style: TextStyle(
                 color: danger ? const Color(0xFFFFD5DC) : Colors.white70,
-                fontSize: 9.5,
+                fontSize: 9,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.3,
               ),

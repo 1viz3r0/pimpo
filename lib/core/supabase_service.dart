@@ -66,7 +66,7 @@ class SupabaseService {
 
   static const String url = 'https://hitgjxfmqatrqwvtgpmb.supabase.co';
   static const String anonKey = 'sb_publishable_eDYu4CFCKo8DxSVvVGAtuQ_d6mYK3fv';
-  static const String mediaBucket = 'pulse-media';
+  static const String mediaBucket = 'pimpo-media';
 
   static const List<String> tables = <String>[
     'profiles',
@@ -507,28 +507,40 @@ class SupabaseService {
       _lastProfileError = 'Service unavailable. Check your internet and restart.';
       return false;
     }
-    try {
-      final List<dynamic> rows = await _client!
-          .from('profiles')
-          .update(fields)
-          .eq('id', id)
-          .select()
-          .timeout(const Duration(seconds: 6));
-      _setOnline(true);
-      // RLS can silently filter an UPDATE to 0 rows; only report success when
-      // the row was actually updated and returned.
-      if (rows.isEmpty) {
-        _lastProfileError =
-            'Profile update changed 0 rows — Supabase RLS blocked it or the profile row does not exist yet.';
+    final Map<String, dynamic> row = Map<String, dynamic>.from(fields);
+    for (int attempt = 0; attempt < 12; attempt++) {
+      try {
+        final List<dynamic> rows = await _client!
+            .from('profiles')
+            .update(row)
+            .eq('id', id)
+            .select()
+            .timeout(const Duration(seconds: 6));
+        _setOnline(true);
+        // RLS can silently filter an UPDATE to 0 rows; only report success when
+        // the row was actually updated and returned.
+        if (rows.isEmpty) {
+          _lastProfileError =
+              'Profile update changed 0 rows — Supabase RLS blocked it or the profile row does not exist yet.';
+          return false;
+        }
+        _lastProfileError = null;
+        return true;
+      } catch (error) {
+        final RegExpMatch? missing =
+            RegExp(r"Could not find the '([^']+)' column").firstMatch(error.toString());
+        final String? column = missing?.group(1);
+        if (column != null && column != 'id' && row.length > 1 && row.containsKey(column)) {
+          row.remove(column);
+          continue;
+        }
+        _setOnline(false);
+        _lastProfileError = _friendlyProfileError(error);
         return false;
       }
-      _lastProfileError = null;
-      return true;
-    } catch (error) {
-      _setOnline(false);
-      _lastProfileError = _friendlyProfileError(error);
-      return false;
     }
+    _lastProfileError = 'Profile update failed.';
+    return false;
   }
 
   static Future<bool> updateProfileStatus(String id, String status) async {
@@ -862,6 +874,7 @@ class SupabaseService {
     required String calleeId,
     required String type,
     required Map<String, dynamic> payload,
+    List<String>? participants,
   }) async {
     if (!_ready || id.isEmpty || callId.isEmpty || callerId.isEmpty || calleeId.isEmpty) {
       return false;
@@ -874,6 +887,7 @@ class SupabaseService {
       'type': type,
       'signal_type': type,
       'payload': payload,
+      if (participants != null && participants.isNotEmpty) 'participants': participants,
       'created_at': DateTime.now().toUtc().toIso8601String(),
     };
     for (int attempt = 0; attempt < 5; attempt++) {
@@ -1023,6 +1037,27 @@ class SupabaseService {
     }
   }
 
+  /// Upserts a row, dropping columns that older schemas do not have yet.
+  static Future<void> _upsertWithFallback(String table, Map<String, dynamic> row) async {
+    final Map<String, dynamic> current = Map<String, dynamic>.from(row);
+    for (int attempt = 0; attempt < 16; attempt++) {
+      try {
+        await _client!.from(table).upsert(current).timeout(const Duration(seconds: 6));
+        return;
+      } catch (error) {
+        final RegExpMatch? missing =
+            RegExp(r"Could not find the '([^']+)' column").firstMatch(error.toString());
+        final String? column = missing?.group(1);
+        if (column != null && column != 'id' && current.length > 1 && current.containsKey(column)) {
+          current.remove(column);
+          continue;
+        }
+        rethrow;
+      }
+    }
+    throw StateError('Could not write $table row.');
+  }
+
   /// Inserts the user's profile only if it does not already exist.
   ///
   /// Uses `ignoreDuplicates` so a retrying client can never overwrite an
@@ -1045,6 +1080,7 @@ class SupabaseService {
     String? deviceOs,
     String? appVersionValue,
     bool? showOnRadar,
+    String? avatarUrl,
   }) async {
     if (!_ready) {
       return const ProfileSyncResult.failed(
@@ -1068,6 +1104,7 @@ class SupabaseService {
         if (appVersionValue != null && appVersionValue.isNotEmpty) 'app_version': appVersionValue,
         if (showOnRadar != null) 'show_on_radar': showOnRadar,
         if (showOnRadar != null) 'radar_visible': showOnRadar,
+        if (avatarUrl != null && avatarUrl.trim().isNotEmpty) 'avatar_url': avatarUrl.trim(),
       };
       if (lat != null && lng != null) {
         row['lat'] = lat;
@@ -1077,16 +1114,31 @@ class SupabaseService {
       } else if (area.isNotEmpty) {
         row['area'] = area;
       }
-      final List<dynamic> inserted = await _client!
-          .from('profiles')
-          .upsert(row, ignoreDuplicates: true)
-          .select()
-          .timeout(const Duration(seconds: 8));
-      _setOnline(true);
-      _lastProfileError = null;
-      return inserted.isEmpty
-          ? const ProfileSyncResult.existing()
-          : const ProfileSyncResult.inserted();
+      final Map<String, dynamic> current = Map<String, dynamic>.from(row);
+      for (int attempt = 0; attempt < 12; attempt++) {
+        try {
+          final List<dynamic> inserted = await _client!
+              .from('profiles')
+              .upsert(current, ignoreDuplicates: true)
+              .select()
+              .timeout(const Duration(seconds: 8));
+          _setOnline(true);
+          _lastProfileError = null;
+          return inserted.isEmpty
+              ? const ProfileSyncResult.existing()
+              : const ProfileSyncResult.inserted();
+        } catch (error) {
+          final RegExpMatch? missing =
+              RegExp(r"Could not find the '([^']+)' column").firstMatch(error.toString());
+          final String? column = missing?.group(1);
+          if (column != null && column != 'id' && current.length > 1 && current.containsKey(column)) {
+            current.remove(column);
+            continue;
+          }
+          rethrow;
+        }
+      }
+      return const ProfileSyncResult.failed('Could not sync profile.');
     } catch (error) {
       _setOnline(false);
       _lastProfileError = _friendlyProfileError(error);
@@ -1107,7 +1159,7 @@ class SupabaseService {
     String? statusText,
     String? accentColor,
     String? interests,
-    String? avatarBase64,
+    String? avatarUrl,
     String? deviceName,
     String? deviceOs,
     String? appVersionValue,
@@ -1131,6 +1183,7 @@ class SupabaseService {
         if (appVersionValue != null && appVersionValue.isNotEmpty) 'app_version': appVersionValue,
         if (showOnRadar != null) 'show_on_radar': showOnRadar,
         if (showOnRadar != null) 'radar_visible': showOnRadar,
+        if (avatarUrl != null && avatarUrl.trim().isNotEmpty) 'avatar_url': avatarUrl.trim(),
       };
       if (lat != null && lng != null) {
         row['lat'] = lat;
@@ -1140,7 +1193,7 @@ class SupabaseService {
       } else if (area.isNotEmpty) {
         row['area'] = area;
       }
-      await _client!.from('profiles').upsert(row).timeout(const Duration(seconds: 6));
+      await _upsertWithFallback('profiles', row);
       _setOnline(true);
       return true;
     } catch (_) {
@@ -1173,7 +1226,7 @@ class SupabaseService {
     required String authorHandle,
     required String content,
     String? imageUrl,
-    String? photoBase64,
+    String? mediaUrl,
     String location = 'Nearby',
     int likesCount = 0,
     int relaysCount = 0,
@@ -1183,14 +1236,14 @@ class SupabaseService {
   }) async {
     if (!_ready) return false;
     try {
+      final String? cleanMedia = (mediaUrl ?? '').trim().isEmpty ? null : mediaUrl!.trim();
       final Map<String, dynamic> row = <String, dynamic>{
         'id': id,
         'author_id': authorId,
         'author_name': authorName,
         'author_handle': authorHandle,
         'content': content,
-        'image_url': imageUrl,
-        if (photoBase64 != null && photoBase64.isNotEmpty) 'photo_base64': photoBase64,
+        if (cleanMedia != null) 'media_url': cleanMedia,
         'location': location,
         'likes_count': likesCount,
         'relays_count': relaysCount,
@@ -1198,17 +1251,7 @@ class SupabaseService {
         if (poll != null) 'poll': poll,
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
       };
-      try {
-        await _client!.from('pulse_posts').upsert(row).timeout(const Duration(seconds: 5));
-      } catch (_) {
-        if (reactions == null && poll == null && photoBase64 == null) rethrow;
-        // Older schemas may not expose reactions/poll/photo columns.
-        final Map<String, dynamic> slim = Map<String, dynamic>.from(row)
-          ..remove('reactions')
-          ..remove('poll')
-          ..remove('photo_base64');
-        await _client!.from('pulse_posts').upsert(slim).timeout(const Duration(seconds: 5));
-      }
+      await _upsertWithFallback('pulse_posts', row);
       _setOnline(true);
       return true;
     } catch (_) {
@@ -1287,8 +1330,7 @@ class SupabaseService {
     required String authorHandle,
     String caption = '',
     String mood = '',
-    String? imageUrl,
-    String? photoBase64,
+    String? mediaUrl,
     int viewsCount = 0,
     DateTime? createdAt,
     DateTime? expiresAt,
@@ -1296,19 +1338,19 @@ class SupabaseService {
     if (!_ready) return false;
     try {
       final DateTime created = createdAt ?? DateTime.now();
-      await _client!.from('stories').upsert(<String, dynamic>{
+      final String? cleanMedia = (mediaUrl ?? '').trim().isEmpty ? null : mediaUrl!.trim();
+      await _upsertWithFallback('stories', <String, dynamic>{
         'id': id,
         'author_id': authorId,
         'author_name': authorName,
         'author_handle': authorHandle,
         'caption': caption,
         'mood': mood,
-        'image_url': imageUrl,
-        if (photoBase64 != null && photoBase64.isNotEmpty) 'photo_base64': photoBase64,
+        if (cleanMedia != null) 'media_url': cleanMedia,
         'views_count': viewsCount,
         'created_at': created.toUtc().toIso8601String(),
         'expires_at': (expiresAt ?? created.add(const Duration(hours: 24))).toUtc().toIso8601String(),
-      }).timeout(const Duration(seconds: 5));
+      });
       _setOnline(true);
       return true;
     } catch (_) {
@@ -1397,14 +1439,16 @@ class SupabaseService {
     String? recipientId,
     required String content,
     DateTime? createdAt,
-    String? photoBase64,
-    String? audioBase64,
+    String? mediaUrl,
+    String? audioUrl,
     int? audioDurationMs,
     DateTime? expiresAt,
     Map<String, dynamic>? reactions,
   }) async {
     if (!_ready) return false;
     try {
+      final String? cleanMedia = (mediaUrl ?? '').trim().isEmpty ? null : mediaUrl!.trim();
+      final String? cleanAudio = (audioUrl ?? '').trim().isEmpty ? null : audioUrl!.trim();
       final Map<String, dynamic> row = <String, dynamic>{
         'id': id,
         'room_id': roomId,
@@ -1414,23 +1458,13 @@ class SupabaseService {
         'recipient_id': recipientId,
         'content': content,
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
-        if (photoBase64 != null && photoBase64.isNotEmpty) 'photo_base64': photoBase64,
-        if (audioBase64 != null && audioBase64.isNotEmpty) 'audio_base64': audioBase64,
+        if (cleanMedia != null) 'media_url': cleanMedia,
+        if (cleanAudio != null) 'audio_url': cleanAudio,
         if (audioDurationMs != null) 'audio_duration_ms': audioDurationMs,
         if (expiresAt != null) 'expires_at': expiresAt.toUtc().toIso8601String(),
         if (reactions != null) 'reactions': reactions,
       };
-      try {
-        await _client!.from('circle_messages').upsert(row).timeout(const Duration(seconds: 5));
-      } catch (_) {
-        final Map<String, dynamic> slim = Map<String, dynamic>.from(row)
-          ..remove('photo_base64')
-          ..remove('audio_base64')
-          ..remove('audio_duration_ms')
-          ..remove('expires_at')
-          ..remove('reactions');
-        await _client!.from('circle_messages').upsert(slim).timeout(const Duration(seconds: 5));
-      }
+      await _upsertWithFallback('circle_messages', row);
       _setOnline(true);
       return true;
     } catch (_) {

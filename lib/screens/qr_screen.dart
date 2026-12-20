@@ -236,7 +236,12 @@ class _QrScreenState extends State<QrScreen> {
                 children: <Widget>[
                   Row(
                     children: <Widget>[
-                      AvatarCircle(name: c.displayName, size: 40, imageBase64: c.myProfile?.avatarBase64 ?? ''),
+                      AvatarCircle(
+                        name: c.displayName,
+                        size: 40,
+                        imageUrl: c.myProfile?.avatarUrl ?? '',
+                        cacheKey: c.selfId,
+                      ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Column(

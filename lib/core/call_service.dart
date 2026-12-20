@@ -21,6 +21,7 @@ class IncomingCall {
     required this.video,
     required this.offerSdp,
     required this.signalId,
+    this.participants = const <String>[],
   });
 
   final String callId;
@@ -30,6 +31,7 @@ class IncomingCall {
   final bool video;
   final String offerSdp;
   final String signalId;
+  final List<String> participants;
 
   String get displayName {
     if (callerName.trim().isNotEmpty) return callerName.trim();
@@ -38,8 +40,10 @@ class IncomingCall {
   }
 }
 
-/// $0-budget 1-to-1 voice/video calling: WebRTC media + Google STUN +
-/// Supabase Realtime signaling through the `call_signals` table.
+/// $0-budget multi-party voice/video calling: WebRTC media + Google STUN +
+/// Supabase Realtime signaling through the `call_signals` table. A single
+/// `call_id` powers multiple peer connections (star topology from the adder)
+/// and the UI switches to a responsive 2x2 grid with 2+ remote peers.
 class CallService extends ChangeNotifier {
   CallService._();
 
@@ -50,22 +54,26 @@ class CallService extends ChangeNotifier {
     <String, dynamic>{'urls': 'stun:stun1.l.google.com:19302'},
   ];
 
-  final RTCVideoRenderer localRenderer = RTCVideoRenderer();
-  final RTCVideoRenderer remoteRenderer = RTCVideoRenderer();
+  RTCVideoRenderer? _localRenderer;
   bool _renderersInitialized = false;
+  final Map<String, RTCVideoRenderer> _remoteRenderers = <String, RTCVideoRenderer>{};
 
   String? _userId;
   String? _selfName;
   String? _selfHandle;
   bool _listening = false;
 
-  RTCPeerConnection? _pc;
   MediaStream? _localStream;
-  MediaStream? _remoteStream;
-  final List<RTCIceCandidate> _pendingIce = <RTCIceCandidate>[];
+  final Map<String, RTCPeerConnection> _peers = <String, RTCPeerConnection>{};
+  final Map<String, MediaStream> _remoteStreams = <String, MediaStream>{};
+  final Map<String, List<RTCIceCandidate>> _pendingIce = <String, List<RTCIceCandidate>>{};
+  final Map<String, bool> _remoteDescSet = <String, bool>{};
+  final Map<String, String> _peerNames = <String, String>{};
+  final Map<String, bool> _peerMuted = <String, bool>{};
+  final List<String> _peerOrder = <String>[];
   final Set<String> _seenSignalIds = <String>{};
   final Set<String> _handledOfferIds = <String>{};
-  bool _remoteDescriptionSet = false;
+  Timer? _callTimer;
 
   CallPhase phase = CallPhase.idle;
   String? callId;
@@ -83,6 +91,8 @@ class CallService extends ChangeNotifier {
   void Function(IncomingCall call)? onIncomingCall;
   void Function(String callId)? onIncomingCancelled;
 
+  RTCVideoRenderer? get localRenderer => _localRenderer;
+
   bool get inCall =>
       phase == CallPhase.outgoing ||
       phase == CallPhase.incoming ||
@@ -90,7 +100,25 @@ class CallService extends ChangeNotifier {
       phase == CallPhase.active;
 
   bool get hasLocalVideo => _localStream?.getVideoTracks().isNotEmpty ?? false;
-  bool get hasRemoteVideo => _remoteStream?.getVideoTracks().isNotEmpty ?? false;
+
+  bool get hasRemoteVideo =>
+      _remoteStreams.values.any((MediaStream s) => s.getVideoTracks().isNotEmpty);
+
+  bool hasRemoteVideoFor(String id) =>
+      _remoteStreams[id]?.getVideoTracks().isNotEmpty ?? false;
+
+  RTCVideoRenderer? remoteRendererFor(String id) => _remoteRenderers[id];
+
+  List<String> get remotePeerIds => List<String>.unmodifiable(_peerOrder);
+
+  int get remotePeerCount => _peerOrder.length;
+
+  String peerNameFor(String id) =>
+      _peerNames[id] ?? (id == peerId ? peerName : 'Pimpo user');
+
+  bool isPeerMuted(String id) => _peerMuted[id] ?? false;
+
+  bool isPeerConnecting(String id) => _remoteDescSet[id] != true;
 
   Duration get elapsed {
     final DateTime? start = connectedAt;
@@ -136,6 +164,56 @@ class CallService extends ChangeNotifier {
     return <String, dynamic>{};
   }
 
+  List<String> _participantIds({String? extra}) {
+    final String me = _userId ?? '';
+    final List<String> ids = <String>[
+      if (me.isNotEmpty) me,
+      ..._peerOrder,
+    ];
+    if (extra != null && extra.isNotEmpty && !ids.contains(extra)) ids.add(extra);
+    return ids;
+  }
+
+  Future<bool> _insertSignal({
+    required String targetCallId,
+    required String targetPeerId,
+    required String type,
+    required Map<String, dynamic> payload,
+  }) async {
+    final String me = _userId ?? '';
+    if (me.isEmpty || targetCallId.isEmpty || targetPeerId.isEmpty) return false;
+    final List<String> participants = _participantIds(extra: targetPeerId);
+    final Map<String, dynamic> body = <String, dynamic>{
+      ...payload,
+      'from': (payload['from'] ?? me).toString(),
+      'participants': participants,
+    };
+    return SupabaseService.insertCallSignal(
+      id: newMeshId('sig'),
+      callId: targetCallId,
+      callerId: me,
+      calleeId: targetPeerId,
+      type: type,
+      payload: body,
+      participants: participants,
+    );
+  }
+
+  Future<bool> _sendSignal({
+    required String targetPeerId,
+    required String type,
+    required Map<String, dynamic> payload,
+  }) {
+    final String? id = callId;
+    if (id == null) return Future<bool>.value(false);
+    return _insertSignal(
+      targetCallId: id,
+      targetPeerId: targetPeerId,
+      type: type,
+      payload: payload,
+    );
+  }
+
   void _onSignalRow(Map<String, dynamic> row) {
     final String signalId = (row['id'] ?? '').toString().trim();
     if (signalId.isNotEmpty && !_seenSignalIds.add(signalId)) return;
@@ -148,20 +226,26 @@ class CallService extends ChangeNotifier {
     final Map<String, dynamic> payload = _decodePayload(row['payload'] ?? row['data']);
     final String me = _userId ?? '';
     if (me.isEmpty) return;
-    final String from = (payload['from'] ?? row['from_user_id'] ?? '').toString().trim();
-    if (from.isNotEmpty && from == me) return;
     if (callerId != me && calleeId != me) return;
+    String from = (payload['from'] ?? row['from_user_id'] ?? '').toString().trim();
+    if (from.isEmpty) from = callerId != me ? callerId : calleeId;
+    if (from.isEmpty || from == me) return;
     switch (type) {
       case 'offer':
-        _handleOffer(signalId, rowCallId, callerId, calleeId, payload);
+        _handleOffer(signalId, rowCallId, callerId, calleeId, from, payload);
       case 'answer':
-        _handleAnswer(rowCallId, payload);
+        _handleAnswer(rowCallId, from, payload);
       case 'ice':
-        _handleIce(rowCallId, payload);
+        _handleIce(rowCallId, from, payload);
       case 'hangup':
-        _handleRemoteEnd(rowCallId, declined: false);
+        _handleRemoteEnd(rowCallId, from, declined: false);
       case 'decline':
-        _handleRemoteEnd(rowCallId, declined: true);
+        _handleRemoteEnd(rowCallId, from, declined: true);
+      case 'mute':
+        if (_peerOrder.contains(from)) {
+          _peerMuted[from] = payload['muted'] == true;
+          notifyListeners();
+        }
     }
   }
 
@@ -170,21 +254,17 @@ class CallService extends ChangeNotifier {
     String rowCallId,
     String callerId,
     String calleeId,
+    String from,
     Map<String, dynamic> payload,
   ) {
     final String me = _userId ?? '';
-    if (me.isEmpty) return;
-    final String from = (payload['from'] ?? callerId).toString().trim();
-    final String effectiveCaller = callerId.isNotEmpty ? callerId : from;
-    if (effectiveCaller.isEmpty || effectiveCaller == me) return;
+    if (me.isEmpty || from.isEmpty || from == me) return;
     if (inCall) {
-      unawaited(SupabaseService.insertCallSignal(
-        id: newMeshId('sig'),
-        callId: rowCallId,
-        callerId: effectiveCaller,
-        calleeId: calleeId.isNotEmpty ? calleeId : me,
+      unawaited(_insertSignal(
+        targetCallId: rowCallId,
+        targetPeerId: from,
         type: 'decline',
-        payload: <String, dynamic>{'from': me},
+        payload: <String, dynamic>{'from': me, 'busy': true},
       ));
       return;
     }
@@ -206,18 +286,28 @@ class CallService extends ChangeNotifier {
             '')
         .toString()
         .trim();
+    final List<String> participants = <String>[];
+    final Object? rawParticipants = payload['participants'];
+    if (rawParticipants is List) {
+      for (final Object? p in rawParticipants) {
+        final String id = (p ?? '').toString().trim();
+        if (id.isNotEmpty && !participants.contains(id)) participants.add(id);
+      }
+    }
+    if (!participants.contains(from)) participants.insert(0, from);
     final IncomingCall call = IncomingCall(
       callId: rowCallId,
-      callerId: effectiveCaller,
+      callerId: from,
       callerName: callerName,
       callerHandle: callerHandle,
       video: video,
       offerSdp: sdp,
       signalId: signalId,
+      participants: participants,
     );
     pendingIncoming = call;
     callId = rowCallId;
-    peerId = effectiveCaller;
+    peerId = from;
     peerName = call.displayName;
     isVideo = video;
     isCaller = false;
@@ -231,30 +321,31 @@ class CallService extends ChangeNotifier {
     onIncomingCall?.call(call);
   }
 
-  void _handleAnswer(String rowCallId, Map<String, dynamic> payload) {
-    if (phase != CallPhase.outgoing || callId != rowCallId || _pc == null) return;
+  void _handleAnswer(String rowCallId, String from, Map<String, dynamic> payload) {
+    if (callId != rowCallId) return;
+    final RTCPeerConnection? pc = _peers[from];
+    if (pc == null) return;
     Object? rawSdp = payload['sdp'] ?? payload['answer'] ?? payload['description'];
     if (rawSdp is Map) rawSdp = rawSdp['sdp'];
     final String sdp = (rawSdp ?? '').toString();
     if (sdp.isEmpty) return;
     unawaited(() async {
       try {
-        await _pc!.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
-        _remoteDescriptionSet = true;
-        await _flushPendingIce();
-        if (phase == CallPhase.outgoing) {
+        await pc.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
+        _remoteDescSet[from] = true;
+        await _flushPendingIce(from);
+        if (phase == CallPhase.outgoing || phase == CallPhase.connecting) {
           phase = CallPhase.connecting;
           notifyListeners();
         }
       } catch (_) {
         lastError = 'Call connection failed.';
-        await _cleanup(ended: true);
-        notifyListeners();
+        await _removePeer(from, reason: 'Call connection failed.');
       }
     }());
   }
 
-  void _handleIce(String rowCallId, Map<String, dynamic> payload) {
+  void _handleIce(String rowCallId, String from, Map<String, dynamic> payload) {
     if (callId != rowCallId) return;
     Object? rawCandidate = payload['candidate'];
     String? sdpMid = payload['sdpMid']?.toString() ?? payload['sdp_mid']?.toString();
@@ -270,58 +361,47 @@ class CallService extends ChangeNotifier {
     if (candidate.isEmpty) return;
     final int? index = rawIndex is num ? rawIndex.toInt() : int.tryParse(rawIndex?.toString() ?? '');
     final RTCIceCandidate ice = RTCIceCandidate(candidate, sdpMid, index);
-    if (_pc == null || !_remoteDescriptionSet) {
-      _pendingIce.add(ice);
+    final RTCPeerConnection? pc = _peers[from];
+    if (pc == null || _remoteDescSet[from] != true) {
+      (_pendingIce[from] ??= <RTCIceCandidate>[]).add(ice);
       return;
     }
     unawaited(() async {
       try {
-        await _pc!.addCandidate(ice);
+        await pc.addCandidate(ice);
       } catch (_) {}
     }());
   }
 
-  void _handleRemoteEnd(String rowCallId, {required bool declined}) {
+  void _handleRemoteEnd(String rowCallId, String from, {required bool declined}) {
     if (callId != rowCallId) return;
     if (phase == CallPhase.incoming) {
       pendingIncoming = null;
       onIncomingCancelled?.call(rowCallId);
-      unawaited(_cleanup(resetPhase: true));
+      unawaited(_cleanup(resetPhase: true, ended: true));
       notifyListeners();
       return;
     }
-    if (inCall) {
-      lastError = declined ? 'Call declined.' : null;
-      unawaited(_cleanup(ended: true));
-      notifyListeners();
+    if (!_peerOrder.contains(from) && !_peers.containsKey(from)) {
+      if (phase == CallPhase.outgoing || phase == CallPhase.connecting) {
+        lastError = declined ? 'Call declined.' : 'Call ended.';
+        unawaited(_cleanup(ended: true));
+        notifyListeners();
+      }
+      return;
     }
-  }
-
-  Future<bool> _sendSignal({
-    required String type,
-    required Map<String, dynamic> payload,
-  }) async {
-    final String? id = callId;
-    final String? me = _userId;
-    final String? peer = peerId;
-    if (id == null || me == null || peer == null) return false;
-    final String callerId = isCaller ? me : peer;
-    final String calleeId = isCaller ? peer : me;
-    return SupabaseService.insertCallSignal(
-      id: newMeshId('sig'),
-      callId: id,
-      callerId: callerId,
-      calleeId: calleeId,
-      type: type,
-      payload: payload,
-    );
+    unawaited(_removePeer(
+      from,
+      reason: declined ? 'Call declined.' : 'Call ended.',
+    ));
   }
 
   Future<bool> _ensureRenderers() async {
-    if (_renderersInitialized) return true;
+    if (_localRenderer != null && _renderersInitialized) return true;
     try {
-      await localRenderer.initialize();
-      await remoteRenderer.initialize();
+      final RTCVideoRenderer renderer = RTCVideoRenderer();
+      await renderer.initialize();
+      _localRenderer = renderer;
       _renderersInitialized = true;
       return true;
     } catch (_) {
@@ -361,7 +441,9 @@ class CallService extends ChangeNotifier {
         lastError = 'Could not access camera or microphone.';
         return false;
       }
-      if (video && _renderersInitialized) localRenderer.srcObject = _localStream;
+      if (video && _renderersInitialized && _localRenderer != null) {
+        _localRenderer!.srcObject = _localStream;
+      }
       return true;
     } catch (_) {
       lastError = video ? 'Could not access camera or microphone.' : 'Could not access microphone.';
@@ -369,22 +451,47 @@ class CallService extends ChangeNotifier {
     }
   }
 
-  Future<void> _addLocalTracks() async {
+  Future<void> _addLocalTracks(RTCPeerConnection pc) async {
     final MediaStream? stream = _localStream;
-    final RTCPeerConnection? pc = _pc;
-    if (stream == null || pc == null) return;
+    if (stream == null) return;
     for (final MediaStreamTrack track in stream.getTracks()) {
       await pc.addTrack(track, stream);
     }
   }
 
-  void _wirePeerConnection() {
-    final RTCPeerConnection? pc = _pc;
-    if (pc == null) return;
+  Future<void> _attachRemoteVideo(String peerId, MediaStream stream) async {
+    RTCVideoRenderer? renderer = _remoteRenderers[peerId];
+    if (renderer == null) {
+      final RTCVideoRenderer next = RTCVideoRenderer();
+      try {
+        await next.initialize();
+      } catch (_) {
+        try {
+          await next.dispose();
+        } catch (_) {}
+        return;
+      }
+      if (!_peers.containsKey(peerId)) {
+        try {
+          await next.dispose();
+        } catch (_) {}
+        return;
+      }
+      _remoteRenderers[peerId] = next;
+      renderer = next;
+    }
+    try {
+      renderer.srcObject = stream;
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  void _wirePeerConnection(String remotePeerId, RTCPeerConnection pc) {
     pc.onIceCandidate = (RTCIceCandidate candidate) {
       final String? value = candidate.candidate;
       if (value == null || value.isEmpty) return;
       unawaited(_sendSignal(
+        targetPeerId: remotePeerId,
         type: 'ice',
         payload: <String, dynamic>{
           'candidate': value,
@@ -396,46 +503,81 @@ class CallService extends ChangeNotifier {
     };
     pc.onTrack = (RTCTrackEvent event) {
       if (event.streams.isNotEmpty) {
-        _remoteStream = event.streams.first;
+        _remoteStreams[remotePeerId] = event.streams.first;
       }
-      if (_renderersInitialized && _remoteStream != null) {
-        remoteRenderer.srcObject = _remoteStream;
+      final MediaStream? stream = event.streams.isNotEmpty ? event.streams.first : null;
+      final bool hasVideoTrack =
+          event.track.kind == 'video' || (stream?.getVideoTracks().isNotEmpty ?? false);
+      if (hasVideoTrack && stream != null) {
+        unawaited(_attachRemoteVideo(remotePeerId, stream));
       }
+      _remoteDescSet[remotePeerId] = true;
       if (phase != CallPhase.active) {
         phase = CallPhase.active;
         connectedAt ??= DateTime.now();
+        _callTimer?.cancel();
+        _callTimer = null;
       }
       unawaited(Helper.setSpeakerphoneOn(speakerOn));
       notifyListeners();
     };
     pc.onConnectionState = (RTCPeerConnectionState state) {
+      if (!_peers.containsKey(remotePeerId)) return;
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         if (phase != CallPhase.active) {
           phase = CallPhase.active;
           connectedAt ??= DateTime.now();
+          _callTimer?.cancel();
+          _callTimer = null;
         }
         notifyListeners();
-      } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
+      } else if (state == RTCPeerConnectionState.RTCPeerConnectionStateDisconnected ||
+          state == RTCPeerConnectionState.RTCPeerConnectionStateFailed ||
           state == RTCPeerConnectionState.RTCPeerConnectionStateClosed) {
-        if (inCall) {
-          lastError = 'Call disconnected.';
-          unawaited(_cleanup(ended: true));
-          notifyListeners();
-        }
+        unawaited(_removePeer(remotePeerId, reason: 'Call disconnected.'));
       }
     };
   }
 
-  Future<void> _flushPendingIce() async {
-    final RTCPeerConnection? pc = _pc;
-    if (pc == null || !_remoteDescriptionSet || _pendingIce.isEmpty) return;
-    final List<RTCIceCandidate> pending = List<RTCIceCandidate>.from(_pendingIce);
-    _pendingIce.clear();
-    for (final RTCIceCandidate candidate in pending) {
+  Future<void> _flushPendingIce(String remotePeerId) async {
+    final RTCPeerConnection? pc = _peers[remotePeerId];
+    final List<RTCIceCandidate>? pending = _pendingIce[remotePeerId];
+    if (pc == null || _remoteDescSet[remotePeerId] != true || pending == null || pending.isEmpty) {
+      return;
+    }
+    final List<RTCIceCandidate> queued = List<RTCIceCandidate>.from(pending);
+    pending.clear();
+    for (final RTCIceCandidate candidate in queued) {
       try {
         await pc.addCandidate(candidate);
       } catch (_) {}
     }
+  }
+
+  void _startCallTimer() {
+    _callTimer?.cancel();
+    _callTimer = Timer(const Duration(seconds: 45), () {
+      if (_disposed) return;
+      if (inCall && phase != CallPhase.active) {
+        lastError = 'Call timed out.';
+        unawaited(_cleanup(ended: true));
+        notifyListeners();
+      }
+    });
+  }
+
+  bool get _disposed => false;
+
+  Future<RTCPeerConnection> _createPeer(String remotePeerId) async {
+    final RTCPeerConnection pc = await createPeerConnection(<String, dynamic>{
+      'iceServers': iceServers,
+      'sdpSemantics': 'unified-plan',
+    });
+    _peers[remotePeerId] = pc;
+    _pendingIce[remotePeerId] = <RTCIceCandidate>[];
+    _remoteDescSet[remotePeerId] = false;
+    _wirePeerConnection(remotePeerId, pc);
+    return pc;
   }
 
   Future<bool> startCall({
@@ -456,6 +598,7 @@ class CallService extends ChangeNotifier {
     }
     if (selfName != null && selfName.trim().isNotEmpty) _selfName = selfName.trim();
     if (selfHandle != null) _selfHandle = selfHandle;
+    await _cleanup(resetPhase: true);
     final String id = newMeshId('call');
     callId = id;
     this.peerId = peerId;
@@ -468,7 +611,13 @@ class CallService extends ChangeNotifier {
     connectedAt = null;
     pendingIncoming = null;
     lastError = null;
+    _peerOrder
+      ..clear()
+      ..add(peerId);
+    _peerNames[peerId] = peerName;
+    _peerMuted[peerId] = false;
     phase = CallPhase.outgoing;
+    _startCallTimer();
     notifyListeners();
     try {
       if (video && !await _ensureRenderers()) {
@@ -481,15 +630,12 @@ class CallService extends ChangeNotifier {
         notifyListeners();
         return false;
       }
-      _pc = await createPeerConnection(<String, dynamic>{
-        'iceServers': iceServers,
-        'sdpSemantics': 'unified-plan',
-      });
-      _wirePeerConnection();
-      await _addLocalTracks();
-      final RTCSessionDescription offer = await _pc!.createOffer();
-      await _pc!.setLocalDescription(offer);
+      final RTCPeerConnection pc = await _createPeer(peerId);
+      await _addLocalTracks(pc);
+      final RTCSessionDescription offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
       final bool ok = await _sendSignal(
+        targetPeerId: peerId,
         type: 'offer',
         payload: <String, dynamic>{
           'sdp': offer.sdp,
@@ -497,6 +643,7 @@ class CallService extends ChangeNotifier {
           'video': video,
           'caller_name': _selfName ?? '',
           'caller_handle': _selfHandle ?? '',
+          'participants': _participantIds(),
           'from': me,
         },
       );
@@ -532,6 +679,12 @@ class CallService extends ChangeNotifier {
     connectedAt = null;
     lastError = null;
     phase = CallPhase.connecting;
+    _peerOrder
+      ..clear()
+      ..add(call.callerId);
+    _peerNames[call.callerId] = call.displayName;
+    _peerMuted[call.callerId] = false;
+    _startCallTimer();
     notifyListeners();
     try {
       if (call.video && !await _ensureRenderers()) {
@@ -544,22 +697,20 @@ class CallService extends ChangeNotifier {
         notifyListeners();
         return false;
       }
-      _pc = await createPeerConnection(<String, dynamic>{
-        'iceServers': iceServers,
-        'sdpSemantics': 'unified-plan',
-      });
-      _wirePeerConnection();
-      await _addLocalTracks();
-      await _pc!.setRemoteDescription(RTCSessionDescription(call.offerSdp, 'offer'));
-      _remoteDescriptionSet = true;
-      await _flushPendingIce();
-      final RTCSessionDescription answer = await _pc!.createAnswer();
-      await _pc!.setLocalDescription(answer);
+      final RTCPeerConnection pc = await _createPeer(call.callerId);
+      await _addLocalTracks(pc);
+      await pc.setRemoteDescription(RTCSessionDescription(call.offerSdp, 'offer'));
+      _remoteDescSet[call.callerId] = true;
+      await _flushPendingIce(call.callerId);
+      final RTCSessionDescription answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
       await _sendSignal(
+        targetPeerId: call.callerId,
         type: 'answer',
         payload: <String, dynamic>{
           'sdp': answer.sdp,
           'type': answer.type,
+          'participants': _participantIds(),
           'from': me,
         },
       );
@@ -574,29 +725,98 @@ class CallService extends ChangeNotifier {
     }
   }
 
+  /// Adds another remote participant to the active call using the same
+  /// `call_id`. Inserts a fresh offer with the updated `participants` list.
+  Future<bool> addParticipant({required String peerId, required String peerName}) async {
+    final String me = _userId ?? '';
+    final String? activeCallId = callId;
+    if (me.isEmpty || activeCallId == null || !inCall) return false;
+    final String target = peerId.trim();
+    if (target.isEmpty || target == me || _peerOrder.contains(target)) return false;
+    if (_localStream == null) {
+      lastError = 'Call media is not ready.';
+      return false;
+    }
+    _peerNames[target] = peerName.trim().isEmpty ? 'Pimpo user' : peerName.trim();
+    _peerMuted[target] = false;
+    _peerOrder.add(target);
+    try {
+      final RTCPeerConnection pc = await _createPeer(target);
+      await _addLocalTracks(pc);
+      final RTCSessionDescription offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      final bool ok = await _insertSignal(
+        targetCallId: activeCallId,
+        targetPeerId: target,
+        type: 'offer',
+        payload: <String, dynamic>{
+          'sdp': offer.sdp,
+          'type': offer.type,
+          'video': isVideo,
+          'caller_name': _selfName ?? '',
+          'caller_handle': _selfHandle ?? '',
+          'participants': _participantIds(),
+          'group_call': true,
+          'from': me,
+        },
+      );
+      if (!ok) {
+        lastError = 'Could not add $peerName to the call.';
+        await _removePeer(target, notifyOnEmpty: false);
+        return false;
+      }
+      notifyListeners();
+      return true;
+    } catch (_) {
+      lastError = 'Could not add $peerName to the call.';
+      await _removePeer(target, notifyOnEmpty: false);
+      return false;
+    }
+  }
+
   Future<void> declineCall(IncomingCall call) async {
     final String me = _userId ?? '';
     if (me.isNotEmpty) {
-      unawaited(SupabaseService.insertCallSignal(
-        id: newMeshId('sig'),
-        callId: call.callId,
-        callerId: call.callerId,
-        calleeId: me,
+      unawaited(_insertSignal(
+        targetCallId: call.callId,
+        targetPeerId: call.callerId,
         type: 'decline',
         payload: <String, dynamic>{'from': me},
       ));
     }
     if (pendingIncoming?.callId == call.callId) pendingIncoming = null;
     if (callId == call.callId && phase == CallPhase.incoming) {
-      await _cleanup(resetPhase: true);
+      await _cleanup(resetPhase: true, ended: true);
     }
     onIncomingCancelled?.call(call.callId);
     notifyListeners();
   }
 
   Future<void> endCall() async {
-    if (callId != null && peerId != null && inCall) {
-      unawaited(_sendSignal(type: 'hangup', payload: <String, dynamic>{'from': _userId}));
+    final String? activeCallId = callId;
+    final String me = _userId ?? '';
+    if (activeCallId != null && activeCallId.isNotEmpty && me.isNotEmpty) {
+      final List<String> targets = <String>[
+        ..._peerOrder,
+        if (peerId != null && peerId!.isNotEmpty && !_peerOrder.contains(peerId)) peerId!,
+      ];
+      final List<String> participants = _participantIds();
+      for (final String target in targets) {
+        if (target.isEmpty || target == me) continue;
+        unawaited(_insertSignal(
+          targetCallId: activeCallId,
+          targetPeerId: target,
+          type: 'hangup',
+          payload: <String, dynamic>{
+            'from': me,
+            'participants': participants,
+          },
+        ));
+      }
+    }
+    if (pendingIncoming != null) {
+      pendingIncoming = null;
+      onIncomingCancelled?.call(activeCallId ?? '');
     }
     await _cleanup(ended: true);
     notifyListeners();
@@ -608,6 +828,15 @@ class CallService extends ChangeNotifier {
     if (stream != null) {
       for (final MediaStreamTrack track in stream.getAudioTracks()) {
         track.enabled = !muted;
+      }
+    }
+    if (callId != null && _peerOrder.isNotEmpty) {
+      for (final String target in List<String>.from(_peerOrder)) {
+        unawaited(_sendSignal(
+          targetPeerId: target,
+          type: 'mute',
+          payload: <String, dynamic>{'from': _userId, 'muted': muted},
+        ));
       }
     }
     notifyListeners();
@@ -633,54 +862,107 @@ class CallService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _disposeRenderer(RTCVideoRenderer? renderer) async {
+    if (renderer == null) return;
+    try {
+      renderer.srcObject = null;
+    } catch (_) {}
+    try {
+      await renderer.dispose();
+    } catch (_) {}
+  }
+
+  Future<void> _disposeStream(MediaStream? stream) async {
+    if (stream == null) return;
+    for (final MediaStreamTrack track in stream.getTracks()) {
+      try {
+        await track.stop();
+      } catch (_) {}
+    }
+    try {
+      await stream.dispose();
+    } catch (_) {}
+  }
+
+  Future<void> _closePeer(RTCPeerConnection pc) async {
+    pc.onIceCandidate = null;
+    pc.onTrack = null;
+    pc.onConnectionState = null;
+    try {
+      await pc.close();
+    } catch (_) {}
+    try {
+      await pc.dispose();
+    } catch (_) {}
+  }
+
+  Future<void> _removePeer(
+    String remotePeerId, {
+    String? reason,
+    bool notifyOnEmpty = true,
+  }) async {
+    final RTCPeerConnection? pc = _peers.remove(remotePeerId);
+    _pendingIce.remove(remotePeerId);
+    _remoteDescSet.remove(remotePeerId);
+    final MediaStream? remote = _remoteStreams.remove(remotePeerId);
+    final RTCVideoRenderer? renderer = _remoteRenderers.remove(remotePeerId);
+    _peerNames.remove(remotePeerId);
+    _peerMuted.remove(remotePeerId);
+    _peerOrder.remove(remotePeerId);
+    if (pc != null) await _closePeer(pc);
+    await _disposeStream(remote);
+    await _disposeRenderer(renderer);
+    if (_peerOrder.isEmpty) {
+      if (reason != null && reason.isNotEmpty) lastError = reason;
+      await _cleanup(ended: true);
+      if (notifyOnEmpty) notifyListeners();
+      return;
+    }
+    _syncPrimaryPeer();
+    notifyListeners();
+  }
+
+  void _syncPrimaryPeer() {
+    if (_peerOrder.isNotEmpty) {
+      peerId = _peerOrder.first;
+      peerName = _peerNames[peerId] ?? '';
+    } else {
+      peerId = null;
+      peerName = '';
+    }
+  }
+
   Future<void> _cleanup({bool resetPhase = true, bool ended = false}) async {
-    final RTCPeerConnection? pc = _pc;
-    _pc = null;
-    if (pc != null) {
-      pc.onIceCandidate = null;
-      pc.onTrack = null;
-      pc.onConnectionState = null;
-      try {
-        await pc.close();
-      } catch (_) {}
-      try {
-        await pc.dispose();
-      } catch (_) {}
+    _callTimer?.cancel();
+    _callTimer = null;
+    final Map<String, RTCPeerConnection> peers = Map<String, RTCPeerConnection>.from(_peers);
+    _peers.clear();
+    for (final RTCPeerConnection pc in peers.values) {
+      await _closePeer(pc);
+    }
+    final List<RTCVideoRenderer> remoteRenderers =
+        List<RTCVideoRenderer>.from(_remoteRenderers.values);
+    _remoteRenderers.clear();
+    for (final RTCVideoRenderer renderer in remoteRenderers) {
+      await _disposeRenderer(renderer);
+    }
+    final List<MediaStream> remoteStreams = List<MediaStream>.from(_remoteStreams.values);
+    _remoteStreams.clear();
+    for (final MediaStream stream in remoteStreams) {
+      await _disposeStream(stream);
     }
     final MediaStream? local = _localStream;
     _localStream = null;
-    if (local != null) {
-      for (final MediaStreamTrack track in local.getTracks()) {
-        try {
-          await track.stop();
-        } catch (_) {}
-      }
-      try {
-        await local.dispose();
-      } catch (_) {}
-    }
-    final MediaStream? remote = _remoteStream;
-    _remoteStream = null;
-    if (remote != null) {
-      for (final MediaStreamTrack track in remote.getTracks()) {
-        try {
-          await track.stop();
-        } catch (_) {}
-      }
-      try {
-        await remote.dispose();
-      } catch (_) {}
-    }
-    if (_renderersInitialized) {
-      try {
-        localRenderer.srcObject = null;
-      } catch (_) {}
-      try {
-        remoteRenderer.srcObject = null;
-      } catch (_) {}
-    }
+    await _disposeStream(local);
+    final RTCVideoRenderer? localRenderer = _localRenderer;
+    _localRenderer = null;
+    _renderersInitialized = false;
+    await _disposeRenderer(localRenderer);
     _pendingIce.clear();
-    _remoteDescriptionSet = false;
+    _remoteDescSet.clear();
+    _peerNames.clear();
+    _peerMuted.clear();
+    _peerOrder.clear();
     muted = false;
     connectedAt = null;
     pendingIncoming = null;
@@ -689,6 +971,10 @@ class CallService extends ChangeNotifier {
       callId = null;
       peerId = null;
       if (!ended) peerName = '';
+    }
+    await SupabaseService.unsubscribeCallSignals();
+    if (_listening && (_userId ?? '').isNotEmpty) {
+      SupabaseService.subscribeCallSignals(userId: _userId!, onSignal: _onSignalRow);
     }
   }
 }

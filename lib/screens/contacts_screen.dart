@@ -304,7 +304,12 @@ class _SearchResultTile extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       child: Row(
         children: <Widget>[
-          AvatarCircle(name: profile.displayName, size: 44, imageBase64: profile.avatarBase64),
+          AvatarCircle(
+            name: profile.displayName,
+            size: 44,
+            imageUrl: profile.avatarUrl,
+            cacheKey: profile.id,
+          ),
           const SizedBox(width: 11),
           Expanded(
             child: Column(
@@ -393,7 +398,12 @@ class _ContactTile extends StatelessWidget {
         children: <Widget>[
           Row(
             children: <Widget>[
-              AvatarCircle(name: profile.displayName, size: 46, imageBase64: profile.avatarBase64),
+              AvatarCircle(
+                name: profile.displayName,
+                size: 46,
+                imageUrl: profile.avatarUrl,
+                cacheKey: profile.id,
+              ),
               const SizedBox(width: 11),
               Expanded(
                 child: Column(

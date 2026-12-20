@@ -396,7 +396,12 @@ class _UserTile extends StatelessWidget {
             Stack(
               clipBehavior: Clip.none,
               children: <Widget>[
-                AvatarCircle(name: user.displayName, size: 38, imageBase64: user.avatarBase64),
+                AvatarCircle(
+                  name: user.displayName,
+                  size: 38,
+                  imageUrl: user.avatarUrl,
+                  cacheKey: user.id,
+                ),
                 Positioned(
                   right: -1,
                   bottom: -1,
@@ -487,7 +492,12 @@ class _ApprovalRow extends StatelessWidget {
         children: <Widget>[
           Row(
             children: <Widget>[
-              AvatarCircle(name: profile.displayName, size: 36, imageBase64: profile.avatarBase64),
+              AvatarCircle(
+                name: profile.displayName,
+                size: 36,
+                imageUrl: profile.avatarUrl,
+                cacheKey: profile.id,
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Column(

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -12,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'backup_service.dart';
 import 'crypto_bridge.dart';
 import 'mesh_engine.dart';
+import 'media_storage_service.dart';
 import 'mesh_models.dart';
 import 'notification_service.dart';
 import 'supabase_service.dart';
@@ -62,6 +64,24 @@ String pimpoRoomCodeFromInput(String raw) {
   return value;
 }
 
+Uint8List? _pimpoDecodeBase64(String? raw) {
+  final String value = (raw ?? '').trim();
+  if (value.isEmpty) return null;
+  try {
+    final List<int> bytes = base64Decode(value);
+    return bytes.isEmpty ? null : Uint8List.fromList(bytes);
+  } catch (_) {
+    return null;
+  }
+}
+
+String _pimpoCleanMediaUrl(Object? raw) {
+  final String value = (raw ?? '').toString().trim();
+  if (value.isEmpty) return '';
+  if (value.startsWith('http://') || value.startsWith('https://')) return value;
+  return '';
+}
+
 class UserProfile {
   UserProfile({
     required this.id,
@@ -79,6 +99,7 @@ class UserProfile {
     this.accentColor = '',
     this.interests = const <String>[],
     this.avatarBase64 = '',
+    this.avatarUrl = '',
     this.deviceName = '',
     this.deviceOs = '',
     this.appVersion = '',
@@ -105,6 +126,7 @@ class UserProfile {
   String accentColor;
   List<String> interests;
   String avatarBase64;
+  String avatarUrl;
   String deviceName;
   String deviceOs;
   String appVersion;
@@ -419,6 +441,7 @@ class PulseStory {
     this.authorId = '',
     this.authorHandle = '',
     this.imageUrl,
+    this.mediaUrl,
     this.photoBase64,
     this.views = 0,
     this.expiresAt,
@@ -436,6 +459,7 @@ class PulseStory {
   final String authorId;
   final String authorHandle;
   final String? imageUrl;
+  final String? mediaUrl;
   final String? photoBase64;
   final int views;
   final DateTime? expiresAt;
@@ -577,6 +601,7 @@ class PulsePost {
     this.hops = 1,
     this.photoBase64,
     this.imageUrl,
+    this.mediaUrl,
     this.authorHandle = '',
     Map<String, int>? reactions,
     Set<String>? myReactions,
@@ -599,6 +624,7 @@ class PulsePost {
   final bool humanPosted;
   String? photoBase64;
   String? imageUrl;
+  String? mediaUrl;
   final String authorHandle;
   int likes;
   bool likedByMe;
@@ -644,7 +670,9 @@ class CircleMessage {
     this.seenAt,
     this.photoBase64,
     this.imageUrl,
+    this.mediaUrl,
     this.audioBase64,
+    this.audioUrl,
     this.audioDurationMs,
     Map<String, int>? reactions,
     Set<String>? myReactions,
@@ -668,7 +696,9 @@ class CircleMessage {
   DateTime? seenAt;
   String? photoBase64;
   String? imageUrl;
+  String? mediaUrl;
   String? audioBase64;
+  String? audioUrl;
   int? audioDurationMs;
   final Map<String, int> reactions;
   final Set<String> myReactions;
@@ -900,6 +930,7 @@ class PimpoController extends ChangeNotifier {
   static const String _kHangoutDrops = 'pimpo_hangout_drops_v1';
   static const String _kAdminMode = 'pimpo_admin_mode_v1';
   static const String _kPermissionsComplete = 'pimpo_permissions_complete_v1';
+  static const String _kAutoSaveMedia = 'pimpo_auto_save_media_v1';
 
   final SharedPreferences prefs;
   late MeshIdentity identity;
@@ -1000,6 +1031,7 @@ class PimpoController extends ChangeNotifier {
   // v0.7.0 presence, notifications, activity, background scan & approvals.
   String _presenceMode = 'online';
   bool backgroundScanEnabled = false;
+  bool autoSaveMedia = false;
   DateTime? lastBackgroundScanAt;
   final List<ActivityItem> activityFeed = <ActivityItem>[];
   final List<ActivityLogEntry> activityLogs = <ActivityLogEntry>[];
@@ -1400,6 +1432,7 @@ class PimpoController extends ChangeNotifier {
   }
 
   Future<void> init() async {
+    await MediaStorageService.init(prefs);
     themeMode = prefs.getString('pimpo_theme_mode') == 'dark' ? ThemeMode.dark : ThemeMode.light;
     fontScale = (prefs.getDouble(_kFontScale) ?? 1.0).clamp(0.85, 1.25).toDouble();
     _adminMode = prefs.getBool(_kAdminMode) ?? false;
@@ -1413,6 +1446,7 @@ class PimpoController extends ChangeNotifier {
     _presenceMode = pimpoNormalizePresenceMode(prefs.getString(_kPresenceMode));
     NotificationService.setDnd(notificationsMuted);
     backgroundScanEnabled = prefs.getBool(_kBackgroundScan) ?? false;
+    autoSaveMedia = prefs.getBool(_kAutoSaveMedia) ?? false;
     _loadActivity();
     _loadWaveCooldowns();
     await BackupService.ensureFirstRun(prefs);
@@ -1474,7 +1508,8 @@ class PimpoController extends ChangeNotifier {
       statusText: loadedOwn?.statusText ?? '',
       accentColor: loadedOwn?.accentColor ?? '',
       interests: loadedOwn?.interests ?? const <String>[],
-      avatarBase64: loadedOwn?.avatarBase64 ?? '',
+      avatarBase64: '',
+      avatarUrl: loadedOwn?.avatarUrl ?? '',
       deviceName: deviceName,
       deviceOs: deviceOs,
       appVersion: appVersion,
@@ -1660,6 +1695,31 @@ class PimpoController extends ChangeNotifier {
     _notify();
   }
 
+  Future<void> _maybeAutoSaveIncomingPhoto(
+    String messageId, {
+    String? mediaUrl,
+    Uint8List? bytes,
+  }) async {
+    if (!autoSaveMedia || messageId.trim().isEmpty) return;
+    if (!await MediaStorageService.hasGalleryPermission()) return;
+    Uint8List? data = bytes;
+    if (data == null || data.isEmpty) {
+      data = MediaStorageService.readMedia(messageId, ext: 'jpg');
+    }
+    final String url = (mediaUrl ?? '').trim();
+    if ((data == null || data.isEmpty) && url.isNotEmpty) {
+      await MediaStorageService.cacheRemoteMedia(messageId, url, ext: 'jpg');
+      data = MediaStorageService.readMedia(messageId, ext: 'jpg');
+    }
+    if (data == null || data.isEmpty) return;
+    if (!MediaStorageService.claimAutoSaveId(messageId)) return;
+    await MediaStorageService.saveToGallery(
+      data,
+      fileName: 'pimpo_$messageId.jpg',
+      mimeType: 'image/jpeg',
+    );
+  }
+
   void _handleCloudRow(String table, Map<String, dynamic> row) {
     if (_disposed) return;
     bool changed = false;
@@ -1762,6 +1822,11 @@ class PimpoController extends ChangeNotifier {
         ? (_bool(row['real_online']) || _str(row['real_online']).toLowerCase() == 'true')
         : (own ? true : false);
     final DateTime? realLastSeen = row['real_last_seen'] == null ? null : _cloudDate(row['real_last_seen']);
+    final String legacyAvatar = _str(row['avatar_base64']).trim();
+    if (legacyAvatar.isNotEmpty) {
+      final Uint8List? avatarBytes = _pimpoDecodeBase64(legacyAvatar);
+      if (avatarBytes != null) MediaStorageService.saveAvatarBytes(id, avatarBytes);
+    }
     final UserProfile profile = UserProfile(
       id: id,
       handle: _sanitizeHandle(_str(row['handle'])),
@@ -1777,7 +1842,8 @@ class PimpoController extends ChangeNotifier {
       statusText: _str(row['status_text']),
       accentColor: _str(row['accent_color']).trim(),
       interests: _parseInterestsList(row['interests']),
-      avatarBase64: _str(row['avatar_base64']),
+      avatarBase64: '',
+      avatarUrl: _pimpoCleanMediaUrl(row['avatar_url']),
       deviceName: _str(row['device_name']).trim(),
       deviceOs: _str(row['device_os']).trim(),
       appVersion: _str(row['app_version']).trim(),
@@ -1874,8 +1940,14 @@ class PimpoController extends ChangeNotifier {
     }
     final int likes = _intOrNull(row['likes_count']) ?? 0;
     final int relays = _intOrNull(row['relays_count']) ?? 0;
-    final String imageUrl = _str(row['image_url']).trim();
-    final String photoBase64 = _str(row['photo_base64']).trim();
+    final String storedMedia = _pimpoCleanMediaUrl(row['media_url']).isNotEmpty
+        ? _pimpoCleanMediaUrl(row['media_url'])
+        : _pimpoCleanMediaUrl(row['image_url']);
+    final String legacyPhoto = _str(row['photo_base64']).trim();
+    if (legacyPhoto.isNotEmpty) {
+      final Uint8List? photoBytes = _pimpoDecodeBase64(legacyPhoto);
+      if (photoBytes != null) MediaStorageService.saveMediaBytes(id, photoBytes, ext: 'jpg');
+    }
     final String rowContent = _str(row['content']);
     final DateTime? rowEditedAt = row['edited_at'] == null ? null : _cloudDate(row['edited_at']);
     final Map<String, int> reactions = _parseReactions(row['reactions']);
@@ -1900,12 +1972,8 @@ class PimpoController extends ChangeNotifier {
         existing.relays = relays;
         changed = true;
       }
-      if (imageUrl.isNotEmpty && existing.imageUrl != imageUrl) {
-        existing.imageUrl = imageUrl;
-        changed = true;
-      }
-      if (photoBase64.isNotEmpty && existing.photoBase64 != photoBase64) {
-        existing.photoBase64 = photoBase64;
+      if (storedMedia.isNotEmpty && existing.mediaUrl != storedMedia) {
+        existing.mediaUrl = storedMedia;
         changed = true;
       }
       if (reactions.isNotEmpty) {
@@ -1975,8 +2043,7 @@ class PimpoController extends ChangeNotifier {
         humanPosted: true,
         delivery: DeliveryState.relayed,
         hops: 1,
-        imageUrl: imageUrl.isEmpty ? null : imageUrl,
-        photoBase64: photoBase64.isEmpty ? null : photoBase64,
+        mediaUrl: storedMedia.isEmpty ? null : storedMedia,
         reactions: reactions,
         poll: poll,
         editedAt: rowEditedAt,
@@ -2002,8 +2069,14 @@ class PimpoController extends ChangeNotifier {
     }
     final String caption = _str(row['caption']).trim();
     final String mood = _str(row['mood']).trim();
-    final String imageUrl = _str(row['image_url']).trim();
-    final String photoBase64 = _str(row['photo_base64']).trim();
+    final String storedMedia = _pimpoCleanMediaUrl(row['media_url']).isNotEmpty
+        ? _pimpoCleanMediaUrl(row['media_url'])
+        : _pimpoCleanMediaUrl(row['image_url']);
+    final String legacyPhoto = _str(row['photo_base64']).trim();
+    if (legacyPhoto.isNotEmpty) {
+      final Uint8List? photoBytes = _pimpoDecodeBase64(legacyPhoto);
+      if (photoBytes != null) MediaStorageService.saveMediaBytes(id, photoBytes, ext: 'jpg');
+    }
     final int views = _intOrNull(row['views_count']) ?? 0;
     final String authorName = _str(row['author_name'], 'Neighbour');
     final String authorHandle = _sanitizeHandle(_str(row['author_handle']));
@@ -2015,14 +2088,12 @@ class PimpoController extends ChangeNotifier {
       final String nextTitle = nextText.isEmpty
           ? old.title
           : (nextText.length > 42 ? '${nextText.substring(0, 42)}…' : nextText);
-      final String? nextImage = imageUrl.isEmpty ? old.imageUrl : imageUrl;
-      final String? nextPhoto = photoBase64.isEmpty ? old.photoBase64 : photoBase64;
+      final String? nextMedia = storedMedia.isEmpty ? old.mediaUrl : storedMedia;
       final String nextTag = mood.isEmpty ? old.tag : mood;
       if (old.views != views ||
           old.text != nextText ||
           old.title != nextTitle ||
-          old.imageUrl != nextImage ||
-          old.photoBase64 != nextPhoto ||
+          old.mediaUrl != nextMedia ||
           (expiresAt != null && old.expiresAt != expiresAt) ||
           old.tag != nextTag) {
         stories[index] = PulseStory(
@@ -2035,8 +2106,7 @@ class PimpoController extends ChangeNotifier {
           accent: old.accent,
           authorId: old.authorId,
           authorHandle: old.authorHandle,
-          imageUrl: nextImage,
-          photoBase64: nextPhoto,
+          mediaUrl: nextMedia,
           views: views,
           expiresAt: expiresAt ?? old.expiresAt,
           mood: mood.isEmpty ? old.mood : mood,
@@ -2046,7 +2116,7 @@ class PimpoController extends ChangeNotifier {
       return false;
     }
     final String title = caption.isEmpty
-        ? (imageUrl.isNotEmpty || photoBase64.isNotEmpty ? 'Photo story' : 'Story')
+        ? ((storedMedia.isNotEmpty || MediaStorageService.hasMedia(id)) ? 'Photo story' : 'Story')
         : (caption.length > 42 ? '${caption.substring(0, 42)}…' : caption);
     stories.insert(
       0,
@@ -2060,8 +2130,7 @@ class PimpoController extends ChangeNotifier {
         accent: id.hashCode.abs() % 5,
         authorId: _str(row['author_id']),
         authorHandle: authorHandle,
-        imageUrl: imageUrl.isEmpty ? null : imageUrl,
-        photoBase64: photoBase64.isEmpty ? null : photoBase64,
+        mediaUrl: storedMedia.isEmpty ? null : storedMedia,
         views: views,
         expiresAt: expiresAt ?? createdAt.add(const Duration(hours: 24)),
         mood: mood,
@@ -2302,9 +2371,16 @@ class PimpoController extends ChangeNotifier {
     final String existingContent = _str(row['content']);
     final DateTime? rowEditedAt = row['edited_at'] == null ? null : _cloudDate(row['edited_at']);
     final DateTime? rowSeenAt = row['seen_at'] == null ? null : _cloudDate(row['seen_at']);
+    final String rowMedia = _pimpoCleanMediaUrl(row['media_url']).isNotEmpty
+        ? _pimpoCleanMediaUrl(row['media_url'])
+        : _pimpoCleanMediaUrl(row['image_url']);
+    final String rowAudioUrl = _pimpoCleanMediaUrl(row['audio_url']);
     final String rowPhoto = _str(row['photo_base64']).trim();
-    final String rowImage = _str(row['image_url']).trim();
     final String rowAudio = _str(row['audio_base64']).trim();
+    final Uint8List? rowPhotoBytes = _pimpoDecodeBase64(rowPhoto);
+    if (rowPhotoBytes != null) MediaStorageService.saveMediaBytes(id, rowPhotoBytes, ext: 'jpg');
+    final Uint8List? rowAudioBytes = _pimpoDecodeBase64(rowAudio);
+    if (rowAudioBytes != null) MediaStorageService.saveMediaBytes(id, rowAudioBytes, ext: 'm4a');
     final int? rowAudioMs = _intOrNull(row['audio_duration_ms']);
     final DateTime? rowExpiresAt = row['expires_at'] == null ? null : _cloudDate(row['expires_at']);
     final Map<String, int> rowReactions = _parseReactions(row['reactions']);
@@ -2321,16 +2397,12 @@ class PimpoController extends ChangeNotifier {
         existing.text = existingContent;
         changed = true;
       }
-      if (rowImage.isNotEmpty && existing.imageUrl != rowImage) {
-        existing.imageUrl = rowImage;
+      if (rowMedia.isNotEmpty && existing.mediaUrl != rowMedia) {
+        existing.mediaUrl = rowMedia;
         changed = true;
       }
-      if (rowPhoto.isNotEmpty && existing.photoBase64 != rowPhoto) {
-        existing.photoBase64 = rowPhoto;
-        changed = true;
-      }
-      if (rowAudio.isNotEmpty && existing.audioBase64 != rowAudio) {
-        existing.audioBase64 = rowAudio;
+      if (rowAudioUrl.isNotEmpty && existing.audioUrl != rowAudioUrl) {
+        existing.audioUrl = rowAudioUrl;
         changed = true;
       }
       if (rowAudioMs != null && existing.audioDurationMs != rowAudioMs) {
@@ -2359,11 +2431,27 @@ class PimpoController extends ChangeNotifier {
         existing.seenAt = rowSeenAt;
         changed = true;
       }
+      if (live && !existing.mine && existing.senderId != selfId &&
+          (rowMedia.isNotEmpty || rowPhotoBytes != null)) {
+        unawaited(_maybeAutoSaveIncomingPhoto(
+          id,
+          mediaUrl: rowMedia.isNotEmpty ? rowMedia : existing.mediaUrl,
+          bytes: rowPhotoBytes,
+        ));
+      }
       return changed;
     }
     final String contentRaw = _str(row['content']);
-    if (contentRaw.isEmpty && rowPhoto.isEmpty && rowAudio.isEmpty) return false;
-    final String content = contentRaw.isNotEmpty ? contentRaw : (rowAudio.isNotEmpty ? 'Voice note' : 'Photo');
+    if (contentRaw.isEmpty &&
+        rowMedia.isEmpty &&
+        rowAudioUrl.isEmpty &&
+        rowPhotoBytes == null &&
+        rowAudioBytes == null) {
+      return false;
+    }
+    final String content = contentRaw.isNotEmpty
+        ? contentRaw
+        : ((rowAudioUrl.isNotEmpty || rowAudioBytes != null) ? 'Voice note' : 'Photo');
     final String kind = _str(row['kind'], 'room');
     final String senderId = _str(row['sender_id']);
     final String senderName = _str(row['sender_name'], 'Neighbour');
@@ -2427,13 +2515,19 @@ class PimpoController extends ChangeNotifier {
         editedAt: rowEditedAt,
         seenAt: rowSeenAt,
         expiresAt: rowExpiresAt,
-        photoBase64: rowPhoto.isEmpty ? null : rowPhoto,
-        imageUrl: rowImage.isEmpty ? null : rowImage,
-        audioBase64: rowAudio.isEmpty ? null : rowAudio,
+        mediaUrl: rowMedia.isEmpty ? null : rowMedia,
+        audioUrl: rowAudioUrl.isEmpty ? null : rowAudioUrl,
         audioDurationMs: rowAudioMs,
         reactions: rowReactions,
       ),
     );
+    if (live && !mine && (rowMedia.isNotEmpty || rowPhotoBytes != null)) {
+      unawaited(_maybeAutoSaveIncomingPhoto(
+        id,
+        mediaUrl: rowMedia.isEmpty ? null : rowMedia,
+        bytes: rowPhotoBytes,
+      ));
+    }
     final CircleThread? active = activeThreadForTab(circleTab);
     if (!mine && (active == null || active.id != thread.id)) thread.unread += 1;
     if (live && !mine && senderId != selfId && senderId.isNotEmpty) {
@@ -2637,7 +2731,7 @@ class PimpoController extends ChangeNotifier {
       'status_text': own?.statusText ?? '',
       'accent_color': own?.accentColor ?? '',
       'interests': _interestsToDb(own?.interests ?? const <String>[]),
-      'avatar_base64': own?.avatarBase64 ?? '',
+      if ((own?.avatarUrl ?? '').trim().isNotEmpty) 'avatar_url': own!.avatarUrl.trim(),
       'device_name': deviceName,
       'device_os': deviceOs,
       'app_version': appVersion,
@@ -3057,6 +3151,7 @@ class PimpoController extends ChangeNotifier {
     String statusText = '';
     String accentColor = '';
     String avatarBase64 = '';
+    String avatarUrl = '';
     String area = '';
     List<String> interests = const <String>[];
     String storedStatus = 'approved';
@@ -3078,6 +3173,11 @@ class PimpoController extends ChangeNotifier {
             statusText = _str(map['statusText']);
             accentColor = _str(map['accentColor']);
             avatarBase64 = _str(map['avatarBase64']);
+            avatarUrl = _pimpoCleanMediaUrl(map['avatarUrl']);
+            if (avatarBase64.trim().isNotEmpty) {
+              final Uint8List? avatarBytes = _pimpoDecodeBase64(avatarBase64);
+              if (avatarBytes != null) MediaStorageService.saveAvatarBytes(selfId, avatarBytes);
+            }
             area = _str(map['area']).trim();
             interests = _parseInterestsList(map['interests']);
             final String rawStatus = _str(map['status']).trim().toLowerCase();
@@ -3110,7 +3210,8 @@ class PimpoController extends ChangeNotifier {
       statusText: statusText,
       accentColor: accentColor,
       interests: interests,
-      avatarBase64: avatarBase64,
+      avatarBase64: '',
+      avatarUrl: avatarUrl,
       deviceName: deviceName,
       deviceOs: deviceOs,
       appVersion: appVersion,
@@ -3147,7 +3248,7 @@ class PimpoController extends ChangeNotifier {
           'statusText': own.statusText,
           'accentColor': own.accentColor,
           'interests': own.interests,
-          'avatarBase64': own.avatarBase64,
+          'avatarUrl': own.avatarUrl,
           'area': own.area,
           'showOnRadar': own.showOnRadar,
           'deviceName': own.deviceName,
@@ -3238,6 +3339,17 @@ class PimpoController extends ChangeNotifier {
     unawaited(setBackgroundScanEnabled(!backgroundScanEnabled));
   }
 
+  void toggleAutoSaveMedia() {
+    unawaited(setAutoSaveMedia(!autoSaveMedia));
+  }
+
+  Future<void> setAutoSaveMedia(bool value) async {
+    if (autoSaveMedia == value) return;
+    autoSaveMedia = value;
+    await prefs.setBool(_kAutoSaveMedia, value);
+    _notify();
+  }
+
   Future<void> setBackgroundScanEnabled(bool value) async {
     if (backgroundScanEnabled == value) return;
     backgroundScanEnabled = value;
@@ -3278,11 +3390,7 @@ class PimpoController extends ChangeNotifier {
   void _loadActivity() {
     activityFeed.clear();
     try {
-      final String? raw = prefs.getString(_kActivity);
-      if (raw == null || raw.isEmpty) return;
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is! List) return;
-      for (final Object? entry in decoded) {
+      for (final Map<String, dynamic> entry in MediaStorageService.sectionList('activity')) {
         final ActivityItem? item = ActivityItem.fromJson(entry);
         if (item != null) activityFeed.add(item);
       }
@@ -3292,12 +3400,10 @@ class PimpoController extends ChangeNotifier {
   }
 
   Future<void> _persistActivity() async {
-    try {
-      await prefs.setString(
-        _kActivity,
-        jsonEncode(activityFeed.map((ActivityItem item) => item.toJson()).toList()),
-      );
-    } catch (_) {}
+    MediaStorageService.setFeedSection(
+      'activity',
+      activityFeed.map((ActivityItem item) => item.toJson()).toList(),
+    );
   }
 
   ActivityItem _pushActivity({
@@ -3891,7 +3997,8 @@ class PimpoController extends ChangeNotifier {
         statusText: statusText,
         accentColor: accent,
         interests: interests,
-        avatarBase64: local?.avatarBase64 ?? '',
+        avatarBase64: '',
+        avatarUrl: local?.avatarUrl ?? '',
         deviceName: deviceName,
         deviceOs: deviceOs,
         appVersion: appVersion,
@@ -4133,7 +4240,7 @@ class PimpoController extends ChangeNotifier {
     _approvalNotifiedIds.clear();
     _radarPingSeen.clear();
     activityFeed.clear();
-    unawaited(prefs.remove(_kActivity));
+    MediaStorageService.removeFeedSection('activity');
     activityLogs.clear();
     activityLogsError = null;
     unawaited(prefs.remove(_kSignupLogPending));
@@ -4174,6 +4281,7 @@ class PimpoController extends ChangeNotifier {
     List<String> interests = const <String>[],
     String area = '',
     String avatarBase64 = '',
+    String avatarUrl = '',
   }) async {
     final String cleanName = displayName.trim();
     final String finalName = cleanName.isEmpty ? identity.name : cleanName;
@@ -4209,7 +4317,10 @@ class PimpoController extends ChangeNotifier {
       statusText: statusText.trim(),
       accentColor: accentColor.trim(),
       interests: cleanInterests,
-      avatarBase64: avatarBase64,
+      avatarBase64: '',
+      avatarUrl: avatarUrl.trim().isEmpty
+          ? (old?.avatarUrl ?? '')
+          : avatarUrl.trim(),
       deviceName: deviceName,
       deviceOs: deviceOs,
       appVersion: appVersion,
@@ -4247,19 +4358,46 @@ class PimpoController extends ChangeNotifier {
     await updateFullProfile(displayName: name, handle: handle);
   }
 
-  Future<bool> updateAvatar(String avatarBase64) async {
+  /// Saves the avatar locally for instant rendering, uploads it to
+  /// `pimpo-media/avatars/<userId>.jpg`, then updates local state + Supabase.
+  Future<bool> updateAvatarBytes(Uint8List bytes) async {
+    if (bytes.isEmpty || selfId.isEmpty) return false;
+    MediaStorageService.saveAvatarBytes(selfId, bytes);
     final UserProfile? own = profiles[selfId];
-    if (own == null) return false;
-    return updateFullProfile(
-      displayName: own.displayName,
-      handle: own.handle,
-      bio: own.bio,
-      statusText: own.statusText,
-      accentColor: own.accentColor,
-      interests: own.interests,
-      area: own.area,
-      avatarBase64: avatarBase64,
+    if (own != null) own.avatarBase64 = '';
+    _persistOwnProfile();
+    _notify();
+    final String? uploaded = await MediaStorageService.uploadImage(
+      path: 'avatars/$selfId.jpg',
+      bytes: bytes,
+      contentType: 'image/jpeg',
     );
+    if (uploaded == null || uploaded.trim().isEmpty) return false;
+    final String versioned = '$uploaded?v=${DateTime.now().millisecondsSinceEpoch}';
+    final UserProfile? current = profiles[selfId];
+    if (current != null) {
+      current.avatarUrl = versioned;
+      current.avatarBase64 = '';
+    }
+    _persistOwnProfile();
+    _notify();
+    final bool ok = await SupabaseService.updateProfileFields(
+      selfId,
+      <String, dynamic>{'avatar_url': versioned},
+    );
+    if (!ok && isLoggedIn) {
+      _enqueueOutbox('profile_update', <String, dynamic>{
+        'id': selfId,
+        'fields': <String, dynamic>{'avatar_url': versioned},
+      });
+    }
+    return true;
+  }
+
+  Future<bool> updateAvatar(String avatarBase64) async {
+    final Uint8List? bytes = _pimpoDecodeBase64(avatarBase64);
+    if (bytes == null) return false;
+    return updateAvatarBytes(bytes);
   }
 
   void setShowDemo(bool value) {
@@ -4611,8 +4749,7 @@ class PimpoController extends ChangeNotifier {
         'boostedByMe': p.boostedByMe,
         'delivery': p.delivery.name,
         'hops': p.hops,
-        'photoBase64': p.photoBase64,
-        'imageUrl': p.imageUrl,
+        'mediaUrl': p.mediaUrl,
         'authorHandle': p.authorHandle,
         'reactions': p.reactions,
         'myReactions': p.myReactions.toList(),
@@ -4654,6 +4791,9 @@ class PimpoController extends ChangeNotifier {
             'packetId': m.packetId,
             'viaAgent': m.viaAgent,
             'editedAt': m.editedAt?.millisecondsSinceEpoch,
+            'mediaUrl': m.mediaUrl,
+            'audioUrl': m.audioUrl,
+            'audioDurationMs': m.audioDurationMs,
           };
         }).toList(),
       };
@@ -4682,8 +4822,7 @@ class PimpoController extends ChangeNotifier {
                 'accent': s.accent,
                 'authorId': s.authorId,
                 'authorHandle': s.authorHandle,
-                'imageUrl': s.imageUrl,
-                'photoBase64': s.photoBase64,
+                'mediaUrl': s.mediaUrl,
                 'views': s.views,
                 'expiresAt': s.expiresAt?.millisecondsSinceEpoch,
                 'mood': s.mood,
@@ -4762,7 +4901,14 @@ class PimpoController extends ChangeNotifier {
             );
           }
         }
-        final String photoRaw = _str(map['photoBase64']);
+        final String photoRaw = _str(map['photoBase64']).trim();
+        if (photoRaw.isNotEmpty) {
+          final Uint8List? photoBytes = _pimpoDecodeBase64(photoRaw);
+          if (photoBytes != null) MediaStorageService.saveMediaBytes(id, photoBytes, ext: 'jpg');
+        }
+        final String storedMedia = _pimpoCleanMediaUrl(map['mediaUrl']).isNotEmpty
+            ? _pimpoCleanMediaUrl(map['mediaUrl'])
+            : _pimpoCleanMediaUrl(map['imageUrl']);
         final Set<String> myReactions = <String>{};
         final Object? rawMyReactions = map['myReactions'];
         if (rawMyReactions is List) {
@@ -4790,8 +4936,7 @@ class PimpoController extends ChangeNotifier {
             comments: comments,
             delivery: _str(map['delivery']) == 'queued' ? DeliveryState.queued : DeliveryState.relayed,
             hops: _intOrNull(map['hops']) ?? 1,
-            photoBase64: photoRaw.isEmpty ? null : photoRaw,
-            imageUrl: _str(map['imageUrl']).isEmpty ? null : _str(map['imageUrl']),
+            mediaUrl: storedMedia.isEmpty ? null : storedMedia,
             authorHandle: _str(map['authorHandle']),
             reactions: _parseReactions(map['reactions']),
             myReactions: myReactions,
@@ -4847,8 +4992,11 @@ class PimpoController extends ChangeNotifier {
                 viaAgent: _bool(mm['viaAgent'], false),
                 editedAt: editedMs == null ? null : DateTime.fromMillisecondsSinceEpoch(editedMs),
                 seenAt: seenMs == null ? null : DateTime.fromMillisecondsSinceEpoch(seenMs),
-                photoBase64: _str(mm['photoBase64']).isEmpty ? null : _str(mm['photoBase64']),
-                imageUrl: _str(mm['imageUrl']).isEmpty ? null : _str(mm['imageUrl']),
+                mediaUrl: _pimpoCleanMediaUrl(mm['mediaUrl']).isEmpty
+                    ? (_pimpoCleanMediaUrl(mm['imageUrl']).isEmpty ? null : _pimpoCleanMediaUrl(mm['imageUrl']))
+                    : _pimpoCleanMediaUrl(mm['mediaUrl']),
+                audioUrl: _pimpoCleanMediaUrl(mm['audioUrl']).isEmpty ? null : _pimpoCleanMediaUrl(mm['audioUrl']),
+                audioDurationMs: _intOrNull(mm['audioDurationMs']),
               ),
             );
           }
@@ -4892,8 +5040,11 @@ class PimpoController extends ChangeNotifier {
                 viaAgent: _bool(mm['viaAgent'], false),
                 editedAt: editedMs == null ? null : DateTime.fromMillisecondsSinceEpoch(editedMs),
                 seenAt: seenMs == null ? null : DateTime.fromMillisecondsSinceEpoch(seenMs),
-                photoBase64: _str(mm['photoBase64']).isEmpty ? null : _str(mm['photoBase64']),
-                imageUrl: _str(mm['imageUrl']).isEmpty ? null : _str(mm['imageUrl']),
+                mediaUrl: _pimpoCleanMediaUrl(mm['mediaUrl']).isEmpty
+                    ? (_pimpoCleanMediaUrl(mm['imageUrl']).isEmpty ? null : _pimpoCleanMediaUrl(mm['imageUrl']))
+                    : _pimpoCleanMediaUrl(mm['mediaUrl']),
+                audioUrl: _pimpoCleanMediaUrl(mm['audioUrl']).isEmpty ? null : _pimpoCleanMediaUrl(mm['audioUrl']),
+                audioDurationMs: _intOrNull(mm['audioDurationMs']),
               ),
             );
             restored++;
@@ -5021,24 +5172,16 @@ class PimpoController extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   void _loadOutbox() {
-    _outbox.clear();
-    try {
-      final String? raw = prefs.getString(_kOutbox);
-      if (raw == null) return;
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is! List) return;
-      for (final Object? entry in decoded) {
-        if (entry is Map) _outbox.add(Map<String, dynamic>.from(entry));
-      }
-    } catch (_) {
-      // Ignore corrupt outbox.
-    }
+    _outbox
+      ..clear()
+      ..addAll(MediaStorageService.sectionList('outbox', chats: true));
   }
 
   Future<void> _persistOutbox() async {
-    try {
-      await prefs.setString(_kOutbox, jsonEncode(_outbox));
-    } catch (_) {}
+    MediaStorageService.setChatSection(
+      'outbox',
+      _outbox.map((Map<String, dynamic> e) => Map<String, dynamic>.from(e)).toList(),
+    );
   }
 
   void _enqueueOutbox(String op, Map<String, dynamic> payload) {
@@ -5167,6 +5310,7 @@ class PimpoController extends ChangeNotifier {
           deviceOs: payload['device_os']?.toString(),
           appVersionValue: payload['app_version']?.toString(),
           showOnRadar: payload['show_on_radar'] is bool ? payload['show_on_radar'] as bool : null,
+          avatarUrl: payload['avatar_url']?.toString(),
         );
         if (ensured.ok) {
           if (profileSyncError != null) {
@@ -5185,8 +5329,7 @@ class PimpoController extends ChangeNotifier {
           authorName: _str(payload['author_name']),
           authorHandle: _str(payload['author_handle']),
           content: _str(payload['content']),
-          imageUrl: payload['image_url'] == null ? null : _str(payload['image_url']),
-          photoBase64: payload['photo_base64'] == null ? null : _str(payload['photo_base64']),
+          mediaUrl: _str(payload['media_url']).isEmpty ? null : _str(payload['media_url']),
           location: _str(payload['location'], 'Nearby'),
           likesCount: _intOrNull(payload['likes_count']) ?? 0,
           relaysCount: _intOrNull(payload['relays_count']) ?? 0,
@@ -5211,8 +5354,7 @@ class PimpoController extends ChangeNotifier {
           authorHandle: _str(payload['author_handle']),
           caption: _str(payload['caption']),
           mood: _str(payload['mood']),
-          imageUrl: payload['image_url'] == null ? null : _str(payload['image_url']),
-          photoBase64: payload['photo_base64'] == null ? null : _str(payload['photo_base64']),
+          mediaUrl: _str(payload['media_url']).isEmpty ? null : _str(payload['media_url']),
           viewsCount: _intOrNull(payload['views_count']) ?? 0,
           createdAt: DateTime.tryParse(_str(payload['created_at'])),
           expiresAt: DateTime.tryParse(_str(payload['expires_at'])),
@@ -5237,8 +5379,8 @@ class PimpoController extends ChangeNotifier {
           recipientId: payload['recipient_id'] == null ? null : _str(payload['recipient_id']),
           content: _str(payload['content']),
           createdAt: DateTime.tryParse(_str(payload['created_at'])),
-          photoBase64: payload['photo_base64'] == null ? null : _str(payload['photo_base64']),
-          audioBase64: payload['audio_base64'] == null ? null : _str(payload['audio_base64']),
+          mediaUrl: _str(payload['media_url']).isEmpty ? null : _str(payload['media_url']),
+          audioUrl: _str(payload['audio_url']).isEmpty ? null : _str(payload['audio_url']),
           audioDurationMs: _intOrNull(payload['audio_duration_ms']),
           expiresAt: DateTime.tryParse(_str(payload['expires_at'])),
           reactions: payload['reactions'] is Map ? Map<String, dynamic>.from(payload['reactions'] as Map) : null,
@@ -5382,8 +5524,7 @@ class PimpoController extends ChangeNotifier {
           'boostedByMe': p.boostedByMe,
           'delivery': p.delivery.name,
           'hops': p.hops,
-          'photoBase64': p.photoBase64,
-          'imageUrl': p.imageUrl,
+          'mediaUrl': p.mediaUrl,
           'authorHandle': p.authorHandle,
           'reactions': p.reactions,
           'myReactions': p.myReactions.toList(),
@@ -5400,22 +5541,18 @@ class PimpoController extends ChangeNotifier {
               .toList(),
         };
       }).toList();
-      unawaited(prefs.setString(_kPulse, jsonEncode(data)));
+      MediaStorageService.setFeedSection('pulse', data);
     } catch (_) {
       // Best-effort persistence.
     }
   }
 
   bool _restorePulse() {
-    final String? raw = prefs.getString(_kPulse);
-    if (raw == null) return false;
     try {
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is! List) return false;
+      final List<Map<String, dynamic>> entries = MediaStorageService.sectionList('pulse');
+      if (entries.isEmpty) return false;
       pulsePosts.clear();
-      for (final Object? entry in decoded) {
-        if (entry is! Map) continue;
-        final Map<String, dynamic> map = Map<String, dynamic>.from(entry);
+      for (final Map<String, dynamic> map in entries) {
         final List<PulseComment> comments = <PulseComment>[];
         final Object? rawComments = map['comments'];
         if (rawComments is List) {
@@ -5432,7 +5569,15 @@ class PimpoController extends ChangeNotifier {
             );
           }
         }
-        final String? photo = _str(map['photoBase64']).isEmpty ? null : _str(map['photoBase64']);
+        final String postId = _str(map['id'], newMeshId('pulse'));
+        final String legacyPhoto = _str(map['photoBase64']).trim();
+        if (legacyPhoto.isNotEmpty) {
+          final Uint8List? photoBytes = _pimpoDecodeBase64(legacyPhoto);
+          if (photoBytes != null) MediaStorageService.saveMediaBytes(postId, photoBytes, ext: 'jpg');
+        }
+        final String storedMedia = _str(map['mediaUrl']).isEmpty
+            ? _pimpoCleanMediaUrl(map['imageUrl'])
+            : _str(map['mediaUrl']).trim();
         final Map<String, int> reactions = _parseReactions(map['reactions']);
         final Set<String> myReactions = <String>{};
         final Object? rawMyReactions = map['myReactions'];
@@ -5444,7 +5589,7 @@ class PimpoController extends ChangeNotifier {
         final int? editedMs = _intOrNull(map['editedAt']);
         pulsePosts.add(
           PulsePost(
-            id: _str(map['id'], newMeshId('pulse')),
+            id: postId,
             authorName: _str(map['authorName'], 'Neighbour'),
             authorId: _str(map['authorId'], 'unknown'),
             text: _str(map['text']),
@@ -5461,8 +5606,7 @@ class PimpoController extends ChangeNotifier {
             comments: comments,
             delivery: _str(map['delivery']) == 'queued' ? DeliveryState.queued : DeliveryState.relayed,
             hops: _intOrNull(map['hops']) ?? 1,
-            photoBase64: photo,
-            imageUrl: _str(map['imageUrl']).isEmpty ? null : _str(map['imageUrl']),
+            mediaUrl: storedMedia.isEmpty ? null : storedMedia,
             authorHandle: _str(map['authorHandle']),
             reactions: reactions,
             myReactions: myReactions,
@@ -5492,33 +5636,36 @@ class PimpoController extends ChangeNotifier {
                 'accent': s.accent,
                 'authorId': s.authorId,
                 'authorHandle': s.authorHandle,
-                'imageUrl': s.imageUrl,
-                'photoBase64': s.photoBase64,
+                'mediaUrl': s.mediaUrl,
                 'views': s.views,
                 'expiresAt': s.expiresAt?.millisecondsSinceEpoch,
                 'mood': s.mood,
               })
           .toList();
-      unawaited(prefs.setString(_kStories, jsonEncode(data)));
+      MediaStorageService.setFeedSection('stories', data);
     } catch (_) {
       // Best-effort persistence.
     }
   }
 
   bool _restoreStories() {
-    final String? raw = prefs.getString(_kStories);
-    if (raw == null) return false;
     try {
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is! List) return false;
+      final List<Map<String, dynamic>> entries = MediaStorageService.sectionList('stories');
+      if (entries.isEmpty) return false;
       final DateTime now = DateTime.now();
-      for (final Object? entry in decoded) {
-        if (entry is! Map) continue;
-        final Map<String, dynamic> map = Map<String, dynamic>.from(entry);
+      for (final Map<String, dynamic> map in entries) {
         final int? expiresMs = _intOrNull(map['expiresAt']);
         if (expiresMs != null && !DateTime.fromMillisecondsSinceEpoch(expiresMs).isAfter(now)) continue;
         final String id = _str(map['id']);
         if (id.isEmpty || stories.any((PulseStory s) => s.id == id)) continue;
+        final String legacyPhoto = _str(map['photoBase64']).trim();
+        if (legacyPhoto.isNotEmpty) {
+          final Uint8List? photoBytes = _pimpoDecodeBase64(legacyPhoto);
+          if (photoBytes != null) MediaStorageService.saveMediaBytes(id, photoBytes, ext: 'jpg');
+        }
+        final String storedMedia = _str(map['mediaUrl']).isEmpty
+            ? _pimpoCleanMediaUrl(map['imageUrl'])
+            : _str(map['mediaUrl']).trim();
         stories.add(
           PulseStory(
             id: id,
@@ -5530,8 +5677,7 @@ class PimpoController extends ChangeNotifier {
             accent: _intOrNull(map['accent']) ?? 0,
             authorId: _str(map['authorId']),
             authorHandle: _str(map['authorHandle']),
-            imageUrl: _str(map['imageUrl']).isEmpty ? null : _str(map['imageUrl']),
-            photoBase64: _str(map['photoBase64']).isEmpty ? null : _str(map['photoBase64']),
+            mediaUrl: storedMedia.isEmpty ? null : storedMedia,
             views: _intOrNull(map['views']) ?? 0,
             expiresAt: expiresMs == null ? null : DateTime.fromMillisecondsSinceEpoch(expiresMs),
             mood: _str(map['mood']),
@@ -5557,23 +5703,17 @@ class PimpoController extends ChangeNotifier {
                 'expires_at': n.expiresAt.toUtc().toIso8601String(),
               })
           .toList();
-      unawaited(prefs.setString(_kVibeNotes, jsonEncode(data)));
+      MediaStorageService.setFeedSection('vibeNotes', data);
     } catch (_) {}
   }
 
   bool _restoreVibeNotes() {
-    final String? raw = prefs.getString(_kVibeNotes);
-    if (raw == null || raw.isEmpty) return false;
-    try {
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is! List) return false;
-      for (final Object? entry in decoded) {
-        if (entry is Map) _upsertCloudVibeNote(Map<String, dynamic>.from(entry));
-      }
-      return true;
-    } catch (_) {
-      return false;
+    final List<Map<String, dynamic>> entries = MediaStorageService.sectionList('vibeNotes');
+    if (entries.isEmpty) return false;
+    for (final Map<String, dynamic> entry in entries) {
+      _upsertCloudVibeNote(entry);
     }
+    return true;
   }
 
   void _persistHangoutDrops() {
@@ -5592,23 +5732,17 @@ class PimpoController extends ChangeNotifier {
                 'expires_at': d.expiresAt.toUtc().toIso8601String(),
               })
           .toList();
-      unawaited(prefs.setString(_kHangoutDrops, jsonEncode(data)));
+      MediaStorageService.setFeedSection('hangoutDrops', data);
     } catch (_) {}
   }
 
   bool _restoreHangoutDrops() {
-    final String? raw = prefs.getString(_kHangoutDrops);
-    if (raw == null || raw.isEmpty) return false;
-    try {
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is! List) return false;
-      for (final Object? entry in decoded) {
-        if (entry is Map) _upsertCloudHangoutDrop(Map<String, dynamic>.from(entry));
-      }
-      return true;
-    } catch (_) {
-      return false;
+    final List<Map<String, dynamic>> entries = MediaStorageService.sectionList('hangoutDrops');
+    if (entries.isEmpty) return false;
+    for (final Map<String, dynamic> entry in entries) {
+      _upsertCloudHangoutDrop(entry);
     }
+    return true;
   }
 
   void _persistCircles() {
@@ -5639,9 +5773,8 @@ class PimpoController extends ChangeNotifier {
                     'viaAgent': m.viaAgent,
                     'editedAt': m.editedAt?.millisecondsSinceEpoch,
                     'seenAt': m.seenAt?.millisecondsSinceEpoch,
-                    'photoBase64': m.photoBase64,
-                    'imageUrl': m.imageUrl,
-                    'audioBase64': m.audioBase64,
+                    'mediaUrl': m.mediaUrl,
+                    'audioUrl': m.audioUrl,
                     'audioDurationMs': m.audioDurationMs,
                     'reactions': m.reactions,
                     'myReactions': m.myReactions.toList(),
@@ -5649,23 +5782,19 @@ class PimpoController extends ChangeNotifier {
               .toList(),
         };
       }).toList();
-      unawaited(prefs.setString(_kCircles, jsonEncode(data)));
+      MediaStorageService.setChatSection('threads', data);
     } catch (_) {
       // Best-effort persistence.
     }
   }
 
   bool _restoreCircles() {
-    final String? raw = prefs.getString(_kCircles);
-    if (raw == null) return false;
     try {
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is! List) return false;
+      final List<Map<String, dynamic>> entries = MediaStorageService.sectionList('threads', chats: true);
+      if (entries.isEmpty) return false;
       final DateTime now = DateTime.now();
       threads.clear();
-      for (final Object? entry in decoded) {
-        if (entry is! Map) continue;
-        final Map<String, dynamic> map = Map<String, dynamic>.from(entry);
+      for (final Map<String, dynamic> map in entries) {
         final List<CircleMessage> messages = <CircleMessage>[];
         final Object? rawMessages = map['messages'];
         if (rawMessages is List) {
@@ -5678,6 +5807,21 @@ class PimpoController extends ChangeNotifier {
             }
             final int? editedMs = _intOrNull(mm['editedAt']);
             final int? seenMs = _intOrNull(mm['seenAt']);
+            final String msgId = _str(mm['id'], newMeshId('msg'));
+            final String legacyPhoto = _str(mm['photoBase64']).trim();
+            if (legacyPhoto.isNotEmpty) {
+              final Uint8List? photoBytes = _pimpoDecodeBase64(legacyPhoto);
+              if (photoBytes != null) MediaStorageService.saveMediaBytes(msgId, photoBytes, ext: 'jpg');
+            }
+            final String legacyAudio = _str(mm['audioBase64']).trim();
+            if (legacyAudio.isNotEmpty) {
+              final Uint8List? audioBytes = _pimpoDecodeBase64(legacyAudio);
+              if (audioBytes != null) MediaStorageService.saveMediaBytes(msgId, audioBytes, ext: 'm4a');
+            }
+            final String storedMedia = _str(mm['mediaUrl']).isEmpty
+                ? _pimpoCleanMediaUrl(mm['imageUrl'])
+                : _str(mm['mediaUrl']).trim();
+            final String storedAudio = _pimpoCleanMediaUrl(mm['audioUrl']);
             final Set<String> myReactions = <String>{};
             final Object? rawMyReactions = mm['myReactions'];
             if (rawMyReactions is List) {
@@ -5687,7 +5831,7 @@ class PimpoController extends ChangeNotifier {
             }
             messages.add(
               CircleMessage(
-                id: _str(mm['id'], newMeshId('msg')),
+                id: msgId,
                 senderId: _str(mm['senderId'], 'unknown'),
                 senderName: _str(mm['senderName'], 'Neighbour'),
                 text: _str(mm['text']),
@@ -5705,9 +5849,8 @@ class PimpoController extends ChangeNotifier {
                 viaAgent: _bool(mm['viaAgent'], false),
                 editedAt: editedMs == null ? null : DateTime.fromMillisecondsSinceEpoch(editedMs),
                 seenAt: seenMs == null ? null : DateTime.fromMillisecondsSinceEpoch(seenMs),
-                photoBase64: _str(mm['photoBase64']).isEmpty ? null : _str(mm['photoBase64']),
-                imageUrl: _str(mm['imageUrl']).isEmpty ? null : _str(mm['imageUrl']),
-                audioBase64: _str(mm['audioBase64']).isEmpty ? null : _str(mm['audioBase64']),
+                mediaUrl: storedMedia.isEmpty ? null : storedMedia,
+                audioUrl: storedAudio.isEmpty ? null : storedAudio,
                 audioDurationMs: _intOrNull(mm['audioDurationMs']),
                 reactions: _parseReactions(mm['reactions']),
                 myReactions: myReactions,
@@ -5771,19 +5914,16 @@ class PimpoController extends ChangeNotifier {
             .toList(),
         'incoming': incomingSwapRequests,
       };
-      unawaited(prefs.setString(_kSwaps, jsonEncode(data)));
+      MediaStorageService.setFeedSection('swaps', data);
     } catch (_) {
       // Best-effort persistence.
     }
   }
 
   bool _restoreSwaps() {
-    final String? raw = prefs.getString(_kSwaps);
-    if (raw == null) return false;
     try {
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is! Map) return false;
-      final Map<String, dynamic> map = Map<String, dynamic>.from(decoded);
+      final Map<String, dynamic>? map = MediaStorageService.sectionMap('swaps');
+      if (map == null) return false;
       swapListings.clear();
       incomingSwapRequests.clear();
       final Object? rawListings = map['listings'];
@@ -5849,19 +5989,16 @@ class PimpoController extends ChangeNotifier {
                 })
             .toList(),
       };
-      unawaited(prefs.setString(_kSos, jsonEncode(data)));
+      MediaStorageService.setFeedSection('sos', data);
     } catch (_) {
       // Best-effort persistence.
     }
   }
 
   bool _restoreSos() {
-    final String? raw = prefs.getString(_kSos);
-    if (raw == null) return false;
     try {
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is! Map) return false;
-      final Map<String, dynamic> map = Map<String, dynamic>.from(decoded);
+      final Map<String, dynamic>? map = MediaStorageService.sectionMap('sos');
+      if (map == null) return false;
       final String categoryName = _str(map['activeCategory']);
       activeSosCategory = null;
       for (final SosCategory category in SosCategory.values) {
@@ -6591,54 +6728,80 @@ class PimpoController extends ChangeNotifier {
     int? voiceSeconds,
     String location = 'Riverside',
     int ttl = 5,
+    Uint8List? photoBytes,
     String? photoBase64,
     String? imageUrl,
+    String? mediaUrl,
     List<String>? pollOptions,
   }) async {
     final String text = rawText.trim();
-    final String? photo = (photoBase64 == null || photoBase64.trim().isEmpty) ? null : photoBase64.trim();
-    final String? remoteImage = (imageUrl == null || imageUrl.trim().isEmpty) ? null : imageUrl.trim();
+    final Uint8List? bytes = (photoBytes != null && photoBytes.isNotEmpty)
+        ? photoBytes
+        : _pimpoDecodeBase64(photoBase64);
+    String remoteMedia = _pimpoCleanMediaUrl(mediaUrl);
+    if (remoteMedia.isEmpty) remoteMedia = _pimpoCleanMediaUrl(imageUrl);
+    final bool hasPhoto = (bytes != null && bytes.isNotEmpty) || remoteMedia.isNotEmpty;
     final List<String> cleanPoll = (pollOptions ?? const <String>[])
         .map((String o) => o.trim())
         .where((String o) => o.isNotEmpty)
         .toList();
     final bool hasPoll = cleanPoll.length >= 2;
-    if (text.isEmpty && voiceSeconds == null && photo == null && remoteImage == null && !hasPoll) return;
+    if (text.isEmpty && voiceSeconds == null && !hasPhoto && !hasPoll) return;
     final String body = text.isEmpty
         ? (hasPoll
             ? 'Poll • ${cleanPoll.first}'
-            : ((photo != null || remoteImage != null)
-                ? 'Photo update from ${identity.name}'
-                : 'Voice update from ${identity.name}'))
+            : (hasPhoto ? 'Photo update from ${identity.name}' : 'Voice update from ${identity.name}'))
         : text;
     final DateTime now = DateTime.now();
     final String loc = location.split('•').first.trim().isEmpty ? 'Nearby' : location.split('•').first.trim();
-    final MeshPacket packet = MeshPacket.create(
+    final String packetId = newMeshId('pkt');
+    final String postId = 'pulse-$packetId';
+    if (bytes != null && bytes.isNotEmpty) {
+      MediaStorageService.saveMediaBytes(postId, bytes, ext: 'jpg');
+      if (remoteMedia.isEmpty) {
+        final String? uploaded = await MediaStorageService.uploadImage(
+          path: 'posts/$postId.jpg',
+          bytes: bytes,
+          contentType: 'image/jpeg',
+        );
+        if (uploaded != null && uploaded.trim().isNotEmpty) remoteMedia = uploaded.trim();
+      }
+    }
+    final int ts = now.millisecondsSinceEpoch;
+    final Map<String, dynamic> packetPayload = <String, dynamic>{
+      'kind': 'post',
+      'text': body,
+      'authorName': identity.name,
+      'authorHandle': handle,
+      'voiceSeconds': voiceSeconds,
+      'location': loc,
+      'humanPosted': true,
+      if (remoteMedia.isNotEmpty) 'mediaUrl': remoteMedia,
+      if (hasPoll) 'poll': <String, dynamic>{
+        'options': cleanPoll,
+        'votes': List<int>.filled(cleanPoll.length, 0),
+      },
+    };
+    final MeshPacket packet = MeshPacket(
+      id: packetId,
       type: PacketType.pulse,
       senderName: identity.name,
       senderId: identity.id,
-      ttl: ttl,
-      payload: <String, dynamic>{
-        'kind': 'post',
-        'text': body,
-        'authorName': identity.name,
-        'authorHandle': handle,
-        'voiceSeconds': voiceSeconds,
-        'location': loc,
-        'humanPosted': true,
-        if (photo != null) 'photoBase64': photo,
-        if (remoteImage != null) 'imageUrl': remoteImage,
-        if (hasPoll) 'poll': <String, dynamic>{
-          'options': cleanPoll,
-          'votes': List<int>.filled(cleanPoll.length, 0),
-        },
-      },
+      payload: Map<String, dynamic>.unmodifiable(packetPayload),
+      ttl: ttl.clamp(1, 7),
+      timestamp: ts,
+      signature: signMeshPacket(
+        id: packetId,
+        senderId: identity.id,
+        timestamp: ts,
+        payload: packetPayload,
+      ),
     );
     final PulsePoll? poll = hasPoll
         ? PulsePoll(options: cleanPoll, votes: List<int>.filled(cleanPoll.length, 0))
         : null;
     final PulsePost post = PulsePost(
-      id: 'pulse-${packet.id}',
+      id: postId,
       authorName: identity.name,
       authorId: selfId,
       text: body,
@@ -6650,8 +6813,7 @@ class PimpoController extends ChangeNotifier {
       humanPosted: true,
       delivery: DeliveryState.queued,
       hops: 0,
-      photoBase64: photo,
-      imageUrl: remoteImage,
+      mediaUrl: remoteMedia.isEmpty ? null : remoteMedia,
       authorHandle: handle,
       poll: poll,
     );
@@ -6669,8 +6831,7 @@ class PimpoController extends ChangeNotifier {
       'author_name': identity.name,
       'author_handle': handle,
       'content': body,
-      'image_url': remoteImage,
-      if (photo != null) 'photo_base64': photo,
+      if (remoteMedia.isNotEmpty) 'media_url': remoteMedia,
       'location': loc,
       'likes_count': post.likes,
       'relays_count': post.relays,
@@ -6687,8 +6848,7 @@ class PimpoController extends ChangeNotifier {
         authorName: identity.name,
         authorHandle: handle,
         content: body,
-        imageUrl: remoteImage,
-        photoBase64: photo,
+        mediaUrl: remoteMedia.isEmpty ? null : remoteMedia,
         location: loc,
         likesCount: post.likes,
         relaysCount: post.relays,
@@ -6909,16 +7069,33 @@ class PimpoController extends ChangeNotifier {
     required String rawCaption,
     String mood = '',
     int ttlMinutes = 1440,
-    String? imageUrl,
+    Uint8List? photoBytes,
     String? photoBase64,
+    String? imageUrl,
+    String? mediaUrl,
   }) async {
     final String caption = rawCaption.trim();
-    final String? remote = (imageUrl == null || imageUrl.trim().isEmpty) ? null : imageUrl.trim();
-    final String? inline = (photoBase64 == null || photoBase64.trim().isEmpty) ? null : photoBase64.trim();
-    if (caption.isEmpty && remote == null && inline == null) return;
+    final Uint8List? bytes = (photoBytes != null && photoBytes.isNotEmpty)
+        ? photoBytes
+        : _pimpoDecodeBase64(photoBase64);
+    String remote = _pimpoCleanMediaUrl(mediaUrl);
+    if (remote.isEmpty) remote = _pimpoCleanMediaUrl(imageUrl);
+    final String id = newMeshId('story');
+    if (bytes != null && bytes.isNotEmpty) {
+      MediaStorageService.saveMediaBytes(id, bytes, ext: 'jpg');
+      if (remote.isEmpty) {
+        final String? uploaded = await MediaStorageService.uploadImage(
+          path: 'stories/$id.jpg',
+          bytes: bytes,
+          contentType: 'image/jpeg',
+        );
+        if (uploaded != null && uploaded.trim().isNotEmpty) remote = uploaded.trim();
+      }
+    }
+    final bool hasPhoto = (bytes != null && bytes.isNotEmpty) || remote.isNotEmpty;
+    if (caption.isEmpty && !hasPhoto) return;
     final DateTime now = DateTime.now();
     final int cleanTtl = ttlMinutes.clamp(1, 1440);
-    final String id = newMeshId('story');
     final String cleanMood = mood.trim();
     final String title = caption.isEmpty
         ? 'Photo story'
@@ -6933,8 +7110,7 @@ class PimpoController extends ChangeNotifier {
       accent: id.hashCode.abs() % 5,
       authorId: selfId,
       authorHandle: handle,
-      imageUrl: remote,
-      photoBase64: inline,
+      mediaUrl: remote.isEmpty ? null : remote,
       views: 0,
       expiresAt: now.add(Duration(minutes: cleanTtl)),
       mood: cleanMood,
@@ -6951,8 +7127,7 @@ class PimpoController extends ChangeNotifier {
       'author_handle': handle,
       'caption': caption,
       'mood': cleanMood,
-      if (remote != null) 'image_url': remote,
-      if (inline != null && inline.isNotEmpty) 'photo_base64': inline,
+      if (remote.isNotEmpty) 'media_url': remote,
       'views_count': 0,
       'created_at': now.toUtc().toIso8601String(),
       'expires_at': story.expiresAt?.toUtc().toIso8601String(),
@@ -6967,8 +7142,7 @@ class PimpoController extends ChangeNotifier {
         authorHandle: handle,
         caption: caption,
         mood: cleanMood,
-        imageUrl: remote,
-        photoBase64: inline,
+        mediaUrl: remote.isEmpty ? null : remote,
         viewsCount: 0,
         createdAt: now,
         expiresAt: story.expiresAt,
@@ -6982,7 +7156,7 @@ class PimpoController extends ChangeNotifier {
     final PulseStory old = stories[index];
     if (old.authorId != selfId && !isAdmin) return false;
     final String caption = rawCaption.trim();
-    if (caption.isEmpty && old.photoBase64 == null && old.imageUrl == null) return false;
+    if (caption.isEmpty && old.mediaUrl == null && old.imageUrl == null && !MediaStorageService.hasMedia(old.id)) return false;
     final String title = caption.isEmpty
         ? 'Photo story'
         : (caption.length > 42 ? '${caption.substring(0, 42)}…' : caption);
@@ -6996,8 +7170,7 @@ class PimpoController extends ChangeNotifier {
       accent: old.accent,
       authorId: old.authorId,
       authorHandle: old.authorHandle,
-      imageUrl: old.imageUrl,
-      photoBase64: old.photoBase64,
+      mediaUrl: old.mediaUrl,
       views: old.views,
       expiresAt: old.expiresAt,
       mood: old.mood,
@@ -7425,8 +7598,7 @@ class PimpoController extends ChangeNotifier {
       accent: old.accent,
       authorId: old.authorId,
       authorHandle: old.authorHandle,
-      imageUrl: old.imageUrl,
-      photoBase64: old.photoBase64,
+      mediaUrl: old.mediaUrl,
       views: old.views + 1,
       expiresAt: old.expiresAt,
       mood: old.mood,
@@ -7826,47 +7998,101 @@ class PimpoController extends ChangeNotifier {
     int? voiceSeconds,
     int? selfDestructSeconds,
     bool viaAgent = false,
+    Uint8List? photoBytes,
+    Uint8List? audioBytes,
     String? photoBase64,
     String? audioBase64,
+    String? mediaUrl,
+    String? audioUrl,
+    String? audioExt,
     int? audioDurationMs,
   }) async {
     final CircleThread? thread = threadById(threadId);
     if (thread == null) return null;
     if (!canMessageThread(thread)) return null;
     final String trimmed = rawText.trim();
-    final String? photo = (photoBase64 == null || photoBase64.trim().isEmpty) ? null : photoBase64.trim();
-    final String? audio = (audioBase64 == null || audioBase64.trim().isEmpty) ? null : audioBase64.trim();
-    if (trimmed.isEmpty && voiceSeconds == null && photo == null && audio == null) return null;
+    final Uint8List? resolvedPhoto = (photoBytes != null && photoBytes.isNotEmpty)
+        ? photoBytes
+        : _pimpoDecodeBase64(photoBase64);
+    final Uint8List? resolvedAudio = (audioBytes != null && audioBytes.isNotEmpty)
+        ? audioBytes
+        : _pimpoDecodeBase64(audioBase64);
+    final bool hasPhoto = resolvedPhoto != null && resolvedPhoto.isNotEmpty;
+    final bool hasAudio = resolvedAudio != null && resolvedAudio.isNotEmpty;
+    if (trimmed.isEmpty && voiceSeconds == null && !hasPhoto && !hasAudio) return null;
     final String text = trimmed.isNotEmpty
         ? trimmed
-        : (audio != null
+        : (hasAudio
             ? 'Voice note • ${((audioDurationMs ?? 1000) / 1000).round()}s'
             : (voiceSeconds != null ? 'Voice note • ${voiceSeconds}s' : 'Photo'));
     if (text.isEmpty) return null;
     final DateTime now = DateTime.now();
     final DateTime? expiresAt = selfDestructSeconds == null ? null : now.add(Duration(seconds: selfDestructSeconds));
-    final MeshPacket packet = MeshPacket.create(
+    final String packetId = newMeshId('pkt');
+    final String messageId = 'msg-$packetId';
+    final String roomId = thread.kind == CircleKind.direct
+        ? _directRoomId(selfId, thread.peerId ?? '')
+        : thread.id;
+    String? remotePhoto = _pimpoCleanMediaUrl(mediaUrl);
+    String? remoteAudio = _pimpoCleanMediaUrl(audioUrl);
+    final String cleanAudioExt = (audioExt ?? 'm4a').replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toLowerCase();
+    final String audioFileExt = cleanAudioExt.isEmpty ? 'm4a' : cleanAudioExt;
+    if (hasPhoto) {
+      MediaStorageService.saveMediaBytes(messageId, resolvedPhoto, ext: 'jpg');
+      if (remotePhoto == null || remotePhoto.isEmpty) {
+        final String? uploaded = await MediaStorageService.uploadImage(
+          path: 'chats/$roomId/$messageId.jpg',
+          bytes: resolvedPhoto,
+          contentType: 'image/jpeg',
+        );
+        if (uploaded != null && uploaded.trim().isNotEmpty) remotePhoto = uploaded.trim();
+      }
+    }
+    if (hasAudio) {
+      MediaStorageService.saveMediaBytes(messageId, resolvedAudio, ext: audioFileExt);
+      if (remoteAudio == null || remoteAudio.isEmpty) {
+        final String? uploaded = await MediaStorageService.uploadImage(
+          path: 'chats/$roomId/$messageId.$audioFileExt',
+          bytes: resolvedAudio,
+          contentType: 'audio/mp4',
+        );
+        if (uploaded != null && uploaded.trim().isNotEmpty) remoteAudio = uploaded.trim();
+      }
+    }
+    final int ts = now.millisecondsSinceEpoch;
+    final Map<String, dynamic> packetPayload = <String, dynamic>{
+      'kind': 'message',
+      'threadId': thread.id,
+      'threadTitle': thread.title,
+      'text': text,
+      if (remotePhoto != null && remotePhoto.isNotEmpty) 'mediaUrl': remotePhoto,
+      if (remoteAudio != null && remoteAudio.isNotEmpty) 'audioUrl': remoteAudio,
+      if (remoteAudio != null && remoteAudio.isNotEmpty) 'audioExt': audioFileExt,
+      if (audioDurationMs != null) 'audioDurationMs': audioDurationMs,
+      'voiceSeconds': voiceSeconds,
+      'selfDestructSeconds': selfDestructSeconds,
+      'expiresAt': expiresAt?.millisecondsSinceEpoch,
+      'direct': thread.kind == CircleKind.direct,
+      'broadcast': thread.kind == CircleKind.broadcast,
+      'viaAgent': viaAgent,
+    };
+    final MeshPacket packet = MeshPacket(
+      id: packetId,
       type: PacketType.circle,
       senderName: identity.name,
       senderId: identity.id,
-      payload: <String, dynamic>{
-        'kind': 'message',
-        'threadId': thread.id,
-        'threadTitle': thread.title,
-        'text': text,
-        if (photo != null) 'photoBase64': photo,
-        if (audio != null) 'audioBase64': audio,
-        if (audioDurationMs != null) 'audioDurationMs': audioDurationMs,
-        'voiceSeconds': voiceSeconds,
-        'selfDestructSeconds': selfDestructSeconds,
-        'expiresAt': expiresAt?.millisecondsSinceEpoch,
-        'direct': thread.kind == CircleKind.direct,
-        'broadcast': thread.kind == CircleKind.broadcast,
-        'viaAgent': viaAgent,
-      },
+      payload: Map<String, dynamic>.unmodifiable(packetPayload),
+      ttl: 5,
+      timestamp: ts,
+      signature: signMeshPacket(
+        id: packetId,
+        senderId: identity.id,
+        timestamp: ts,
+        payload: packetPayload,
+      ),
     );
     final CircleMessage message = CircleMessage(
-      id: 'msg-${packet.id}',
+      id: messageId,
       senderId: selfId,
       senderName: identity.name,
       text: text,
@@ -7879,8 +8105,8 @@ class PimpoController extends ChangeNotifier {
       expiresAt: expiresAt,
       packetId: packet.id,
       viaAgent: viaAgent,
-      photoBase64: photo,
-      audioBase64: audio,
+      mediaUrl: remotePhoto,
+      audioUrl: remoteAudio,
       audioDurationMs: audioDurationMs,
       reactions: <String, int>{},
     );
@@ -7895,9 +8121,6 @@ class PimpoController extends ChangeNotifier {
           ? 'Sent a direct message to ${thread.title}'
           : 'Sent a message in ${thread.title}: $logPreview',
     );
-    final String roomId = thread.kind == CircleKind.direct
-        ? _directRoomId(selfId, thread.peerId ?? '')
-        : thread.id;
     final Map<String, dynamic> messagePayload = <String, dynamic>{
       'id': message.id,
       'room_id': roomId,
@@ -7906,8 +8129,8 @@ class PimpoController extends ChangeNotifier {
       'sender_name': identity.name,
       'recipient_id': thread.kind == CircleKind.direct ? thread.peerId : null,
       'content': text,
-      if (photo != null) 'photo_base64': photo,
-      if (audio != null) 'audio_base64': audio,
+      if (remotePhoto != null && remotePhoto.isNotEmpty) 'media_url': remotePhoto,
+      if (remoteAudio != null && remoteAudio.isNotEmpty) 'audio_url': remoteAudio,
       if (audioDurationMs != null) 'audio_duration_ms': audioDurationMs,
       if (expiresAt != null) 'expires_at': expiresAt.toUtc().toIso8601String(),
       if (message.reactions.isNotEmpty) 'reactions': Map<String, dynamic>.from(message.reactions),
@@ -7924,8 +8147,8 @@ class PimpoController extends ChangeNotifier {
           recipientId: thread.kind == CircleKind.direct ? thread.peerId : null,
           content: text,
           createdAt: now,
-          photoBase64: photo,
-          audioBase64: audio,
+          mediaUrl: remotePhoto,
+          audioUrl: remoteAudio,
           audioDurationMs: audioDurationMs,
           expiresAt: expiresAt,
           reactions: message.reactions.isEmpty ? null : Map<String, dynamic>.from(message.reactions),
@@ -8064,8 +8287,13 @@ class PimpoController extends ChangeNotifier {
       if (postById(id) != null) return;
       final int? voiceSeconds = _intOrNull(payload['voiceSeconds']);
       final String rawPhoto = _str(payload['photoBase64']).trim();
-      final String? photo = rawPhoto.isEmpty || rawPhoto.length > 180000 ? null : rawPhoto;
-      final String remoteImage = _str(payload['imageUrl']).trim();
+      if (rawPhoto.isNotEmpty) {
+        final Uint8List? photoBytes = _pimpoDecodeBase64(rawPhoto);
+        if (photoBytes != null) MediaStorageService.saveMediaBytes(id, photoBytes, ext: 'jpg');
+      }
+      final String remoteImage = _pimpoCleanMediaUrl(payload['mediaUrl']).isNotEmpty
+          ? _pimpoCleanMediaUrl(payload['mediaUrl'])
+          : _pimpoCleanMediaUrl(payload['imageUrl']);
       final PulsePost post = PulsePost(
         id: id,
         authorName: _str(payload['authorName'], packet.senderName),
@@ -8080,8 +8308,7 @@ class PimpoController extends ChangeNotifier {
         humanPosted: _bool(payload['humanPosted'], true),
         delivery: DeliveryState.relayed,
         hops: packet.hops,
-        photoBase64: photo,
-        imageUrl: remoteImage.isEmpty ? null : remoteImage,
+        mediaUrl: remoteImage.isEmpty ? null : remoteImage,
       );
       pulsePosts.insert(0, post);
     } else if (kind == 'like') {
@@ -8133,7 +8360,15 @@ class PimpoController extends ChangeNotifier {
     final Map<String, dynamic> payload = packet.payload;
     if (_str(payload['kind'], 'message') != 'message') return;
     final String text = _str(payload['text']).trim();
-    if (text.isEmpty) return;
+    final String mediaUrl = _pimpoCleanMediaUrl(payload['mediaUrl']).isNotEmpty
+        ? _pimpoCleanMediaUrl(payload['mediaUrl'])
+        : _pimpoCleanMediaUrl(payload['imageUrl']);
+    final String audioUrl = _pimpoCleanMediaUrl(payload['audioUrl']);
+    final String legacyPhoto = _str(payload['photoBase64']).trim();
+    final String legacyAudio = _str(payload['audioBase64']).trim();
+    if (text.isEmpty && mediaUrl.isEmpty && audioUrl.isEmpty && legacyPhoto.isEmpty && legacyAudio.isEmpty) {
+      return;
+    }
     final bool direct = _bool(payload['direct'], false);
     final bool broadcast = _bool(payload['broadcast'], false);
     CircleThread? thread;
@@ -8157,6 +8392,12 @@ class PimpoController extends ChangeNotifier {
     if (thread == null) return;
     final String id = 'msg-${packet.id}';
     if (thread.messages.any((CircleMessage m) => m.id == id)) return;
+    final Uint8List? photoBytes = _pimpoDecodeBase64(legacyPhoto);
+    if (photoBytes != null) MediaStorageService.saveMediaBytes(id, photoBytes, ext: 'jpg');
+    final String cleanAudioExt = _str(payload['audioExt'], 'm4a').replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toLowerCase();
+    final String audioExt = cleanAudioExt.isEmpty ? 'm4a' : cleanAudioExt;
+    final Uint8List? audioBytes = _pimpoDecodeBase64(legacyAudio);
+    if (audioBytes != null) MediaStorageService.saveMediaBytes(id, audioBytes, ext: audioExt);
     final int? selfDestruct = _intOrNull(payload['selfDestructSeconds']);
     final DateTime receivedAt = DateTime.fromMillisecondsSinceEpoch(packet.timestamp);
     thread.messages.add(
@@ -8164,7 +8405,7 @@ class PimpoController extends ChangeNotifier {
         id: id,
         senderId: packet.senderId,
         senderName: packet.senderName,
-        text: text,
+        text: text.isEmpty ? (audioUrl.isNotEmpty || audioBytes != null ? 'Voice note' : 'Photo') : text,
         createdAt: receivedAt,
         mine: false,
         voiceSeconds: _intOrNull(payload['voiceSeconds']),
@@ -8172,9 +8413,19 @@ class PimpoController extends ChangeNotifier {
         hops: packet.hops + 1,
         selfDestructSeconds: selfDestruct,
         expiresAt: selfDestruct == null ? null : DateTime.now().add(Duration(seconds: selfDestruct)),
-        photoBase64: _str(payload['photoBase64']).trim().isEmpty ? null : _str(payload['photoBase64']).trim(),
+        mediaUrl: mediaUrl.isEmpty ? null : mediaUrl,
+        audioUrl: audioUrl.isEmpty ? null : audioUrl,
+        audioDurationMs: _intOrNull(payload['audioDurationMs']),
       ),
     );
+    if (packet.senderId != selfId && packet.senderId != identity.id &&
+        (mediaUrl.isNotEmpty || photoBytes != null)) {
+      unawaited(_maybeAutoSaveIncomingPhoto(
+        id,
+        mediaUrl: mediaUrl.isEmpty ? null : mediaUrl,
+        bytes: photoBytes,
+      ));
+    }
     final CircleThread? active = activeThreadForTab(circleTab);
     if (active == null || active.id != thread.id) thread.unread += 1;
     if (packet.senderId != selfId && packet.senderId != identity.id) {

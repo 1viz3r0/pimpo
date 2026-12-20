@@ -206,7 +206,12 @@ class _FriendRequestTile extends StatelessWidget {
       decoration: context.pZineCard(radius: 4),
       child: Row(
         children: <Widget>[
-          AvatarCircle(name: name, size: 34, imageBase64: profile?.avatarBase64 ?? ''),
+          AvatarCircle(
+            name: name,
+            size: 34,
+            imageUrl: profile?.avatarUrl ?? '',
+            cacheKey: profile?.id ?? request.fromUserId,
+          ),
           const SizedBox(width: 9),
           Expanded(
             child: Column(
@@ -259,7 +264,12 @@ class _ApprovalTile extends StatelessWidget {
       ),
       child: Row(
         children: <Widget>[
-          AvatarCircle(name: profile.displayName, size: 34, imageBase64: profile.avatarBase64),
+          AvatarCircle(
+            name: profile.displayName,
+            size: 34,
+            imageUrl: profile.avatarUrl,
+            cacheKey: profile.id,
+          ),
           const SizedBox(width: 9),
           Expanded(
             child: Column(

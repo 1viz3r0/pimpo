@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import 'media_storage_service.dart';
 import 'theme.dart';
 
 // -----------------------------------------------------------------------------
@@ -621,12 +622,16 @@ class AvatarCircle extends StatelessWidget {
     this.size = 40,
     this.palette,
     this.imageBase64 = '',
+    this.imageUrl = '',
+    this.cacheKey = '',
   });
 
   final String name;
   final double size;
   final List<Color>? palette;
   final String imageBase64;
+  final String imageUrl;
+  final String cacheKey;
 
   Uint8List? _decodeAvatar() {
     final String raw = imageBase64.trim();
@@ -639,25 +644,89 @@ class AvatarCircle extends StatelessWidget {
     }
   }
 
+  Widget _imageBytes(Uint8List bytes) {
+    return ClipOval(
+      child: Image.memory(
+        bytes,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        gaplessPlayback: true,
+        errorBuilder: (_, __, ___) => _initialsAvatarForPlaceholder(),
+      ),
+    );
+  }
+
+  Widget _initialsAvatarForPlaceholder() => _AvatarInitials(name: name, size: size, palette: palette);
+
   @override
   Widget build(BuildContext context) {
-    final Uint8List? bytes = _decodeAvatar();
-    if (bytes != null) {
+    final String key = cacheKey.trim().isNotEmpty
+        ? cacheKey.trim()
+        : MediaStorageService.avatarUserIdFromUrl(imageUrl);
+    if (key.isNotEmpty) {
+      final Uint8List? cached = MediaStorageService.readAvatarBytes(key);
+      if (cached != null) return _imageBytes(cached);
+    }
+    final String url = imageUrl.trim();
+    if (url.isNotEmpty) {
       return ClipOval(
-        child: Image.memory(
-          bytes,
+        child: Image.network(
+          url,
           width: size,
           height: size,
           fit: BoxFit.cover,
           gaplessPlayback: true,
-          errorBuilder: (_, __, ___) => _initialsAvatar(context),
+          errorBuilder: (_, __, ___) {
+            final Uint8List? legacy = _decodeAvatar();
+            if (legacy != null) return _imageBytes(legacy);
+            return _initialsAvatar(context);
+          },
         ),
       );
     }
+    final Uint8List? bytes = _decodeAvatar();
+    if (bytes != null) return _imageBytes(bytes);
     return _initialsAvatar(context);
   }
 
   Widget _initialsAvatar(BuildContext context) {
+    final List<Color> colors = palette ?? pimpoAvatarPalette(name);
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        gradient: LinearGradient(
+          colors: colors,
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+      ),
+      child: Text(
+        pimpoInitials(name),
+        style: context.pStyle(
+          size: size * 0.36,
+          weight: FontWeight.w800,
+          color: Colors.white,
+          height: 1.0,
+          letterSpacing: 0.2,
+        ),
+      ),
+    );
+  }
+}
+
+class _AvatarInitials extends StatelessWidget {
+  const _AvatarInitials({required this.name, required this.size, this.palette});
+
+  final String name;
+  final double size;
+  final List<Color>? palette;
+
+  @override
+  Widget build(BuildContext context) {
     final List<Color> colors = palette ?? pimpoAvatarPalette(name);
     return Container(
       width: size,

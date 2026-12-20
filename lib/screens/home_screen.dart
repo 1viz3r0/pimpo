@@ -1,6 +1,9 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/media_storage_service.dart';
 import '../core/photo_picker.dart';
 import '../core/theme.dart';
 import '../core/user_profile_sheet.dart';
@@ -61,7 +64,7 @@ class HomeScreen extends StatelessWidget {
                           _HangoutDropsSection(controller: controller, onOpenProfile: _openProfile),
                           const SizedBox(height: 16),
                           const V8SectionHeader(
-                            title: 'Live feed',
+                            title: 'NEARBY PEOPLE',
                             accent: PimpoColors.cobalt,
                             icon: Icons.dynamic_feed_rounded,
                           ),
@@ -266,7 +269,7 @@ Future<void> _composePhotoPost(BuildContext context, PimpoController controller)
 
 Future<void> _composeStory(BuildContext context, PimpoController controller) async {
   final TextEditingController caption = TextEditingController();
-  String? photo;
+  Uint8List? photoBytes;
   int ttl = 60;
   const List<(String, int)> options = <(String, int)>[
     ('1 min', 1),
@@ -325,31 +328,35 @@ Future<void> _composeStory(BuildContext context, PimpoController controller) asy
                       Row(
                         children: <Widget>[
                           V8PillButton(
-                            label: photo == null ? 'ADD PHOTO' : 'CHANGE PHOTO',
+                            label: photoBytes == null ? 'ADD PHOTO' : 'CHANGE PHOTO',
                             icon: Icons.add_a_photo_rounded,
                             color: PimpoColors.cobalt,
                             height: 34,
                             fontSize: 10,
                             onTap: () async {
-                              final String? picked = await pickPimpoPhotoBase64(sheetContext);
+                              final Uint8List? picked = await pickPimpoPhotoBytes(sheetContext);
                               if (picked != null && sheetContext.mounted) {
-                                setSheetState(() => photo = picked);
+                                setSheetState(() => photoBytes = picked);
                               }
                             },
                           ),
-                          if (photo != null) ...<Widget>[
+                          if (photoBytes != null) ...<Widget>[
                             const SizedBox(width: 8),
                             ClipRRect(
                               borderRadius: BorderRadius.circular(3),
                               child: SizedBox(
                                 width: 52,
                                 height: 40,
-                                child: buildPimpoPhoto(photoBase64: photo) ?? const SizedBox.shrink(),
+                                child: Image.memory(
+                                  photoBytes!,
+                                  fit: BoxFit.cover,
+                                  gaplessPlayback: true,
+                                ),
                               ),
                             ),
                             const SizedBox(width: 4),
                             InkWell(
-                              onTap: () => setSheetState(() => photo = null),
+                              onTap: () => setSheetState(() => photoBytes = null),
                               child: Icon(Icons.close_rounded, size: 18, color: sheetContext.pMuted),
                             ),
                           ],
@@ -393,8 +400,8 @@ Future<void> _composeStory(BuildContext context, PimpoController controller) asy
   );
   final String text = caption.text.trim();
   caption.dispose();
-  if (save == true && (text.isNotEmpty || photo != null)) {
-    await controller.createStory(rawCaption: text, ttlMinutes: ttl, photoBase64: photo);
+  if (save == true && (text.isNotEmpty || photoBytes != null)) {
+    await controller.createStory(rawCaption: text, ttlMinutes: ttl, photoBytes: photoBytes);
     if (context.mounted) showPimpoToast(context, 'Story posted.');
   }
 }
@@ -1013,7 +1020,7 @@ class _Composer extends StatefulWidget {
 
 class _ComposerState extends State<_Composer> {
   final TextEditingController _text = TextEditingController();
-  String? _photo;
+  Uint8List? _photoBytes;
   bool _posting = false;
 
   @override
@@ -1025,7 +1032,7 @@ class _ComposerState extends State<_Composer> {
   Future<void> _post() async {
     final String text = _text.text.trim();
     if (_posting) return;
-    if (text.isEmpty && _photo == null) {
+    if (text.isEmpty && _photoBytes == null) {
       showPimpoToast(context, 'Add a caption or photo.', coral: true);
       return;
     }
@@ -1033,7 +1040,7 @@ class _ComposerState extends State<_Composer> {
     await widget.controller.createPulse(
       text,
       location: widget.controller.myArea.trim().isEmpty ? 'Nearby' : widget.controller.myArea.trim(),
-      photoBase64: _photo,
+      photoBytes: _photoBytes,
     );
     if (!mounted) return;
     Navigator.of(context).pop(true);
@@ -1081,42 +1088,50 @@ class _ComposerState extends State<_Composer> {
                 Row(
                   children: <Widget>[
                     V8PillButton(
-                      label: _photo == null ? 'ADD PHOTO' : 'CHANGE PHOTO',
+                      label: _photoBytes == null ? 'ADD PHOTO' : 'CHANGE PHOTO',
                       icon: Icons.add_a_photo_rounded,
                       color: PimpoColors.cobalt,
                       height: 34,
                       fontSize: 10,
                       onTap: () async {
-                        final String? picked = await pickPimpoPhotoBase64(context);
-                        if (picked != null && mounted) setState(() => _photo = picked);
+                        final Uint8List? picked = await pickPimpoPhotoBytes(context);
+                        if (picked != null && mounted) setState(() => _photoBytes = picked);
                       },
                     ),
-                    if (_photo != null) ...<Widget>[
+                    if (_photoBytes != null) ...<Widget>[
                       const SizedBox(width: 8),
                       ClipRRect(
                         borderRadius: BorderRadius.circular(3),
                         child: SizedBox(
                           width: 52,
                           height: 40,
-                          child: buildPimpoPhoto(photoBase64: _photo) ?? const SizedBox.shrink(),
+                          child: Image.memory(
+                            _photoBytes!,
+                            fit: BoxFit.cover,
+                            gaplessPlayback: true,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 4),
                       InkWell(
-                        onTap: () => setState(() => _photo = null),
+                        onTap: () => setState(() => _photoBytes = null),
                         child: Icon(Icons.close_rounded, size: 18, color: context.pMuted),
                       ),
                     ],
                   ],
                 ),
-                if (_photo != null) ...<Widget>[
+                if (_photoBytes != null) ...<Widget>[
                   const SizedBox(height: 10),
                   ClipRRect(
                     borderRadius: BorderRadius.circular(12),
                     child: SizedBox(
                       width: double.infinity,
                       height: 150,
-                      child: buildPimpoPhoto(photoBase64: _photo) ?? const SizedBox.shrink(),
+                      child: Image.memory(
+                        _photoBytes!,
+                        fit: BoxFit.cover,
+                        gaplessPlayback: true,
+                      ),
                     ),
                   ),
                 ],
@@ -1227,7 +1242,10 @@ class _PostCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final UserProfile? author = controller.profiles[post.authorId];
-    final bool hasPhoto = (post.photoBase64 ?? '').isNotEmpty || (post.imageUrl ?? '').isNotEmpty;
+    final bool hasPhoto = (post.photoBase64 ?? '').isNotEmpty ||
+        (post.imageUrl ?? '').isNotEmpty ||
+        (post.mediaUrl ?? '').isNotEmpty ||
+        MediaStorageService.hasMedia(post.id, ext: 'jpg');
     return GestureDetector(
       onLongPress: () => _quickReact(context),
       child: Container(
@@ -1246,7 +1264,8 @@ class _PostCard extends StatelessWidget {
                     child: AvatarCircle(
                       name: post.authorName,
                       size: 36,
-                      imageBase64: author?.avatarBase64 ?? '',
+                      imageUrl: author?.avatarUrl ?? '',
+                      cacheKey: author?.id ?? post.authorId,
                     ),
                   ),
                   const SizedBox(width: 9),
@@ -1441,6 +1460,8 @@ class _PostImage extends StatelessWidget {
     final Widget? image = buildPimpoPhoto(
       photoBase64: post.photoBase64,
       imageUrl: post.imageUrl,
+      mediaUrl: post.mediaUrl,
+      cacheId: post.id,
       width: double.infinity,
       height: 240,
     );

@@ -237,7 +237,8 @@ class _UserProfileSheet extends StatelessWidget {
                             AvatarCircle(
                               name: current.displayName,
                               size: 54,
-                              imageBase64: current.avatarBase64,
+                              imageUrl: current.avatarUrl,
+                              cacheKey: current.id,
                             ),
                             Positioned(
                               right: -1,

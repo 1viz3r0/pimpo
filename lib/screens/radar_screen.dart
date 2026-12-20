@@ -94,7 +94,7 @@ class _RadarScreenState extends State<RadarScreen> {
                           Container(width: 5, height: 20, color: PimpoColors.cobalt),
                           const SizedBox(width: 7),
                           Text(
-                            'PIMPO // RADAR',
+                            'LIVE RADAR',
                             style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
                           ),
                         ],
@@ -215,7 +215,7 @@ class _RadarScreenState extends State<RadarScreen> {
             ),
             const SizedBox(height: 16),
             const V8SectionHeader(
-              title: 'Nearby',
+              title: 'NEARBY PEOPLE',
               accent: PimpoColors.vermilion,
               icon: Icons.people_alt_rounded,
             ),
@@ -357,7 +357,12 @@ class _RadarDot extends StatelessWidget {
           child: Stack(
             clipBehavior: Clip.none,
             children: <Widget>[
-              AvatarCircle(name: profile.displayName, size: 27, imageBase64: profile.avatarBase64),
+              AvatarCircle(
+                name: profile.displayName,
+                size: 27,
+                imageUrl: profile.avatarUrl,
+                cacheKey: profile.id,
+              ),
               Positioned(
                 right: -1,
                 bottom: -1,
@@ -408,7 +413,12 @@ class _NearbyTile extends StatelessWidget {
             Stack(
               clipBehavior: Clip.none,
               children: <Widget>[
-                AvatarCircle(name: profile.displayName, size: 40, imageBase64: profile.avatarBase64),
+                AvatarCircle(
+                  name: profile.displayName,
+                  size: 40,
+                  imageUrl: profile.avatarUrl,
+                  cacheKey: profile.id,
+                ),
                 Positioned(
                   right: -1,
                   bottom: -1,

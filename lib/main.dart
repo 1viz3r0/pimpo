@@ -228,6 +228,8 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
         call: call,
         callerName: callerName,
         callerHandle: callerHandle,
+        callerAvatarUrl: profile?.avatarUrl ?? '',
+        callerId: call.callerId,
         onAccept: () async {
           Navigator.of(dialogContext).pop();
           final CallService calls = CallService.instance;
@@ -238,7 +240,9 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
             return;
           }
           await Navigator.of(context).push(
-            MaterialPageRoute<void>(builder: (_) => const CallScreen()),
+            MaterialPageRoute<void>(
+              builder: (_) => CallScreen(controller: widget.controller),
+            ),
           );
         },
         onDecline: () async {
@@ -585,6 +589,8 @@ class _IncomingCallDialog extends StatefulWidget {
     required this.call,
     required this.callerName,
     required this.callerHandle,
+    required this.callerAvatarUrl,
+    required this.callerId,
     required this.onAccept,
     required this.onDecline,
   });
@@ -592,6 +598,8 @@ class _IncomingCallDialog extends StatefulWidget {
   final IncomingCall call;
   final String callerName;
   final String callerHandle;
+  final String callerAvatarUrl;
+  final String callerId;
   final Future<void> Function() onAccept;
   final Future<void> Function() onDecline;
 
@@ -621,18 +629,6 @@ class _IncomingCallDialogState extends State<_IncomingCallDialog> {
       _closed = true;
       Navigator.of(context).maybePop();
     }
-  }
-
-  String _initials(String name) {
-    final List<String> parts = name
-        .trim()
-        .replaceAll('@', '')
-        .split(RegExp(r'\s+'))
-        .where((String p) => p.isNotEmpty)
-        .toList();
-    if (parts.isEmpty) return 'P';
-    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
-    return (parts.first.substring(0, 1) + parts.last.substring(0, 1)).toUpperCase();
   }
 
   void _accept() {
@@ -702,8 +698,9 @@ class _IncomingCallDialogState extends State<_IncomingCallDialog> {
             ),
             const SizedBox(height: 16),
             Container(
-              width: 84,
-              height: 84,
+              width: 88,
+              height: 88,
+              clipBehavior: Clip.antiAlias,
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
@@ -721,13 +718,11 @@ class _IncomingCallDialogState extends State<_IncomingCallDialog> {
                   ),
                 ],
               ),
-              child: Text(
-                _initials(widget.callerName),
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 30,
-                  fontWeight: FontWeight.w800,
-                ),
+              child: AvatarCircle(
+                name: widget.callerName,
+                size: 84,
+                imageUrl: widget.callerAvatarUrl,
+                cacheKey: widget.callerId,
               ),
             ),
             const SizedBox(height: 12),
