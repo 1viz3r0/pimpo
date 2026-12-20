@@ -31,6 +31,7 @@ class MusicPlayerService extends ChangeNotifier {
   String? _currentId;
   bool _syncing = false;
   String _lastPublished = '';
+  String _lastPublishedUrl = '';
 
   bool playing = false;
   Duration position = Duration.zero;
@@ -181,10 +182,17 @@ class MusicPlayerService extends ChangeNotifier {
     _syncSharedTracks();
   }
 
+  /// Explicit keep-alive start, called only after login and permission gate.
+  Future<void> ensureKeepAlive() async {
+    await _safeInvokeKeepAlive('start', null);
+  }
+
+  Future<MusicTrack?> pickLocalAudio({bool playNow = false}) => pickLocalMp3(playNow: playNow);
+
   Future<MusicTrack?> pickLocalMp3({bool playNow = false}) async {
     error = null;
     if (kIsWeb || !Platform.isAndroid) {
-      error = 'Local MP3 picker is available on Android.';
+      error = 'Local audio picker is available on Android.';
       notifyListeners();
       return null;
     }
@@ -194,13 +202,15 @@ class MusicPlayerService extends ChangeNotifier {
       final String path = (result['path'] ?? '').toString().trim();
       final String name = (result['name'] ?? '').toString().trim();
       if (path.isEmpty) return null;
-      final String base = name.replaceAll(RegExp(r'\.mp3$', caseSensitive: false), '').trim();
+      final String base = name
+          .replaceAll(RegExp(r'\.(mp3|m4a|wav|aac|flac|ogg)$', caseSensitive: false), '')
+          .trim();
       final List<String> parts = base.split(' - ');
-      final String title = parts.length > 1 ? parts.sublist(1).join(' - ').trim() : (base.isEmpty ? 'Local MP3' : base);
+      final String title = parts.length > 1 ? parts.sublist(1).join(' - ').trim() : (base.isEmpty ? 'Local audio' : base);
       final String artist = parts.length > 1 ? parts.first.trim() : 'Local file';
       final MusicTrack track = MusicTrack(
         id: 'local_${DateTime.now().microsecondsSinceEpoch}',
-        title: title.isEmpty ? 'Local MP3' : title,
+        title: title.isEmpty ? 'Local audio' : title,
         artist: artist.isEmpty ? 'Local file' : artist,
         audioUrl: '',
         uploadedBy: _controller?.selfId ?? '',
@@ -212,7 +222,7 @@ class MusicPlayerService extends ChangeNotifier {
       if (playNow) await playTrack(track);
       return track;
     } catch (_) {
-      error = 'Could not pick MP3.';
+      error = 'Could not pick audio file.';
       notifyListeners();
       return null;
     }
@@ -290,6 +300,21 @@ class MusicPlayerService extends ChangeNotifier {
       loading = false;
       notifyListeners();
     }
+  }
+
+  Future<void> playCollection(List<MusicTrack> tracks, {bool shuffle = false}) async {
+    final List<MusicTrack> playable = tracks.where((MusicTrack t) => t.isPlayable).toList();
+    if (playable.isEmpty) {
+      error = 'No playable tracks in this list.';
+      notifyListeners();
+      return;
+    }
+    queue
+      ..clear()
+      ..addAll(playable);
+    this.shuffle = shuffle;
+    final int index = shuffle ? math.Random().nextInt(playable.length) : 0;
+    await playTrack(playable[index]);
   }
 
   Future<void> togglePlayPause() async {
@@ -452,8 +477,12 @@ class MusicPlayerService extends ChangeNotifier {
         : (playing
             ? '${track.isRadio ? '📻 LIVE' : '🎵'} ${track.title} · ${track.artist}'
             : '');
-    if (next == _lastPublished) return;
+    final String nextUrl = forceClear || track == null || !playing || track.localPath.isNotEmpty
+        ? ''
+        : track.audioUrl.trim();
+    if (next == _lastPublished && nextUrl == _lastPublishedUrl) return;
     _lastPublished = next;
-    unawaited(_controller?.updateNowPlaying(next));
+    _lastPublishedUrl = nextUrl;
+    unawaited(_controller?.updateNowPlaying(next, url: nextUrl));
   }
 }

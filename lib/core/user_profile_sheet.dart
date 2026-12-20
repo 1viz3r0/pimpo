@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../screens/profile_screen.dart';
 import 'app_state.dart';
 import 'theme.dart';
 import 'v8_widgets.dart';
@@ -156,7 +157,32 @@ class _UserProfileSheet extends StatelessWidget {
                   expand: true,
                   onPressed: () {
                     Navigator.of(context).pop();
-                    controller.selectTab(4);
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (BuildContext routeContext) => Scaffold(
+                          backgroundColor: routeContext.pBg,
+                          appBar: AppBar(
+                            backgroundColor: routeContext.pBg,
+                            surfaceTintColor: Colors.transparent,
+                            elevation: 0,
+                            leading: IconButton(
+                              icon: const Icon(Icons.arrow_back_rounded, size: 21),
+                              onPressed: () => Navigator.of(routeContext).pop(),
+                            ),
+                            title: Text(
+                              'PROFILE',
+                              style: routeContext.pMono(
+                                size: 12.5,
+                                weight: FontWeight.w900,
+                                color: routeContext.pInk,
+                                letterSpacing: 1.0,
+                              ),
+                            ),
+                          ),
+                          body: SafeArea(top: false, child: ProfileScreen(controller: controller)),
+                        ),
+                      ),
+                    );
                   },
                 );
               } else if (friend) {

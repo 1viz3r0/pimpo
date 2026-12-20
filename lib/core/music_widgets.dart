@@ -4,6 +4,7 @@ import 'package:flutter/material.dart' hide RepeatMode;
 
 import 'app_state.dart';
 import 'music_player_service.dart';
+import 'playlist_service.dart';
 import 'v8_widgets.dart';
 import 'widgets.dart';
 
@@ -204,7 +205,7 @@ class _NowPlayingSheet extends StatelessWidget {
     final MusicTrack? track = await MusicPlayerService.instance.pickLocalMp3(playNow: true);
     if (!context.mounted) return;
     if (track == null) {
-      showPimpoToast(context, MusicPlayerService.instance.error ?? 'No MP3 selected.', coral: true);
+      showPimpoToast(context, MusicPlayerService.instance.error ?? 'No audio file selected.', coral: true);
     } else {
       showPimpoToast(context, 'Added ${track.title} to queue.');
     }
@@ -218,7 +219,7 @@ class _NowPlayingSheet extends StatelessWidget {
     }
     if (local == null) {
       if (context.mounted) {
-        showPimpoToast(context, player.error ?? 'Pick a local MP3 to upload.', coral: true);
+        showPimpoToast(context, player.error ?? 'Pick a local audio file to upload.', coral: true);
       }
       return;
     }
@@ -480,7 +481,7 @@ class _NowPlayingSheet extends StatelessWidget {
                         children: <Widget>[
                           Expanded(
                             child: V8PillButton(
-                              label: 'Add Local MP3',
+                              label: 'My Device Audio',
                               icon: Icons.library_music_rounded,
                               color: const Color(0xFF2563EB),
                               filled: true,
@@ -503,6 +504,18 @@ class _NowPlayingSheet extends StatelessWidget {
                             ),
                           ),
                         ],
+                      ),
+                      const SizedBox(height: 8),
+                      V8PillButton(
+                        label: track == null ? 'Add to Playlist' : 'Add to Playlist · ${track.title}',
+                        icon: Icons.playlist_add_rounded,
+                        color: const Color(0xFF22C55E),
+                        height: 38,
+                        fontSize: 10,
+                        expand: true,
+                        onTap: track == null
+                            ? null
+                            : () => unawaited(showAddToPlaylistSheet(context, track)),
                       ),
                       const SizedBox(height: 18),
                       Row(
@@ -533,7 +546,7 @@ class _NowPlayingSheet extends StatelessWidget {
                             border: Border.all(color: line),
                           ),
                           child: const Text(
-                            'Queue is empty. Add a local MP3 or refresh shared tracks.',
+                            'Queue is empty. Add device audio or refresh shared tracks.',
                             textAlign: TextAlign.center,
                             style: TextStyle(color: muted, fontSize: 11),
                           ),
@@ -627,6 +640,14 @@ class _QueueTile extends StatelessWidget {
                 ],
               ),
             ),
+            IconButton(
+              tooltip: 'Add to playlist',
+              visualDensity: VisualDensity.compact,
+              iconSize: 18,
+              color: const Color(0xFF22C55E),
+              onPressed: () => unawaited(showAddToPlaylistSheet(context, track)),
+              icon: const Icon(Icons.playlist_add_rounded),
+            ),
             if (onUpload != null)
               IconButton(
                 tooltip: 'Upload to shared tracks',
@@ -639,6 +660,188 @@ class _QueueTile extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+
+Future<void> showAddToPlaylistSheet(BuildContext context, MusicTrack track) async {
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (BuildContext sheetContext) => _AddToPlaylistSheet(track: track),
+  );
+}
+
+class _AddToPlaylistSheet extends StatelessWidget {
+  const _AddToPlaylistSheet({required this.track});
+
+  final MusicTrack track;
+
+  Future<void> _createAndAdd(BuildContext context) async {
+    final TextEditingController name = TextEditingController();
+    final String? result = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF141418),
+        title: const Text('Create Playlist', style: TextStyle(color: Color(0xFFEDEAE2), fontWeight: FontWeight.w900)),
+        content: TextField(
+          controller: name,
+          autofocus: true,
+          style: const TextStyle(color: Color(0xFFEDEAE2)),
+          decoration: const InputDecoration(
+            hintText: 'Playlist name',
+            hintStyle: TextStyle(color: Color(0xFFA6A29A)),
+          ),
+          onSubmitted: (String value) => Navigator.of(dialogContext).pop(value),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(name.text),
+            child: const Text('Create'),
+          ),
+        ],
+      ),
+    );
+    name.dispose();
+    if (result == null || !context.mounted) return;
+    final PimpoPlaylist playlist = await PlaylistService.instance.create(result);
+    await PlaylistService.instance.addTrack(playlist.id, track);
+    if (context.mounted) {
+      showPimpoToast(context, 'Added to ${playlist.name}.');
+      Navigator.of(context).pop();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: PlaylistService.instance,
+      builder: (BuildContext context, Widget? _) {
+        final List<PimpoPlaylist> playlists = PlaylistService.instance.playlists;
+        return SafeArea(
+          top: false,
+          child: Container(
+            margin: const EdgeInsets.all(12),
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.68),
+            decoration: BoxDecoration(
+              color: const Color(0xFF141418),
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: const Color(0xFF26262E)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    const Icon(Icons.playlist_add_rounded, size: 20, color: Color(0xFF22C55E)),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'ADD TO PLAYLIST',
+                        style: TextStyle(color: Color(0xFFEDEAE2), fontSize: 11.5, fontWeight: FontWeight.w900, letterSpacing: 1.0),
+                      ),
+                    ),
+                    IconButton(
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.close_rounded, size: 19, color: Color(0xFFA6A29A)),
+                    ),
+                  ],
+                ),
+                Text(
+                  track.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Color(0xFFA6A29A), fontSize: 10.5, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 10),
+                V8PillButton(
+                  label: 'Create New Playlist',
+                  icon: Icons.add_rounded,
+                  color: const Color(0xFF22C55E),
+                  filled: true,
+                  height: 36,
+                  fontSize: 10.5,
+                  expand: true,
+                  onTap: () => unawaited(_createAndAdd(context)),
+                ),
+                const SizedBox(height: 10),
+                if (playlists.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 16),
+                    child: Text(
+                      'No playlists yet. Create one to start collecting your comfort tracks.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Color(0xFFA6A29A), fontSize: 11, height: 1.35),
+                    ),
+                  )
+                else
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      padding: EdgeInsets.zero,
+                      itemCount: playlists.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 6),
+                      itemBuilder: (BuildContext context, int index) {
+                        final PimpoPlaylist playlist = playlists[index];
+                        return Material(
+                          color: const Color(0xFF1C1C22),
+                          borderRadius: BorderRadius.circular(14),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: () async {
+                              final bool added = await PlaylistService.instance.addTrack(playlist.id, track);
+                              if (!context.mounted) return;
+                              showPimpoToast(
+                                context,
+                                added ? 'Added to ${playlist.name}.' : 'Already in ${playlist.name}.',
+                                coral: !added,
+                              );
+                              if (added) Navigator.of(context).pop();
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+                              child: Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Text(
+                                          playlist.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(color: Color(0xFFEDEAE2), fontSize: 12.5, fontWeight: FontWeight.w800),
+                                        ),
+                                        Text(
+                                          '${playlist.tracks.length} tracks',
+                                          style: const TextStyle(color: Color(0xFFA6A29A), fontSize: 9.5, fontWeight: FontWeight.w600),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const Icon(Icons.add_circle_rounded, size: 22, color: Color(0xFF22C55E)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }

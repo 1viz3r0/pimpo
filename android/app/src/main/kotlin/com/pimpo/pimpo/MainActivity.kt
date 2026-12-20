@@ -34,12 +34,6 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         registerMediaReceiver()
-        maybeStartKeepAlive()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        maybeStartKeepAlive()
     }
 
     override fun onDestroy() {
@@ -192,8 +186,8 @@ class MainActivity : FlutterActivity() {
                 try {
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "audio/mpeg"
-                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/mpeg", "audio/mp3"))
+                        type = "audio/*"
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/*", "audio/mpeg", "audio/mp3", "audio/mp4", "audio/m4a", "audio/wav", "audio/x-wav"))
                         putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
                     }
                     startActivityForResult(intent, REQUEST_PICK_MP3)
@@ -293,37 +287,41 @@ class MainActivity : FlutterActivity() {
 
         keepAliveChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.pimpo.app/keepalive")
         keepAliveChannel?.setMethodCallHandler { call, result ->
-            when (call.method) {
-                "start" -> {
-                    val intent = Intent(this, PimpoKeepAliveService::class.java).apply {
-                        action = PimpoKeepAliveService.ACTION_START
+            try {
+                when (call.method) {
+                    "start" -> {
+                        maybeStartKeepAlive()
+                        result.success(true)
                     }
-                    startKeepAliveIntent(intent)
-                    result.success(true)
-                }
-                "updateMedia" -> {
-                    val args = call.arguments as? Map<*, *>
-                    val intent = Intent(this, PimpoKeepAliveService::class.java).apply {
-                        action = PimpoKeepAliveService.ACTION_UPDATE_MEDIA
-                        putExtra(PimpoKeepAliveService.EXTRA_TITLE, (args?.get("title") ?: "").toString())
-                        putExtra(PimpoKeepAliveService.EXTRA_ARTIST, (args?.get("artist") ?: "").toString())
-                        putExtra(PimpoKeepAliveService.EXTRA_PLAYING, args?.get("playing") == true)
-                        putExtra(
-                            PimpoKeepAliveService.EXTRA_DURATION,
-                            (args?.get("durationMs") as? Number)?.toLong() ?: 0L
-                        )
+                    "updateMedia" -> {
+                        val args = call.arguments as? Map<*, *>
+                        val intent = Intent(this, PimpoKeepAliveService::class.java).apply {
+                            action = PimpoKeepAliveService.ACTION_UPDATE_MEDIA
+                            putExtra(PimpoKeepAliveService.EXTRA_TITLE, (args?.get("title") ?: "").toString())
+                            putExtra(PimpoKeepAliveService.EXTRA_ARTIST, (args?.get("artist") ?: "").toString())
+                            putExtra(PimpoKeepAliveService.EXTRA_PLAYING, args?.get("playing") == true)
+                            putExtra(
+                                PimpoKeepAliveService.EXTRA_DURATION,
+                                (args?.get("durationMs") as? Number)?.toLong() ?: 0L
+                            )
+                        }
+                        startKeepAliveIntent(intent)
+                        result.success(true)
                     }
-                    startKeepAliveIntent(intent)
-                    result.success(true)
-                }
-                "stop" -> {
-                    try {
-                        stopService(Intent(this, PimpoKeepAliveService::class.java))
-                    } catch (_: Exception) {
+                    "stop" -> {
+                        try {
+                            stopService(Intent(this, PimpoKeepAliveService::class.java))
+                        } catch (_: Exception) {
+                        }
+                        result.success(true)
                     }
-                    result.success(true)
+                    else -> result.notImplemented()
                 }
-                else -> result.notImplemented()
+            } catch (error: Exception) {
+                try {
+                    result.success(false)
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -346,13 +344,13 @@ class MainActivity : FlutterActivity() {
             if (!dir.exists()) dir.mkdirs()
             val file = File(dir, safeName)
             val input = contentResolver.openInputStream(uri)
-                ?: throw IllegalStateException("Could not open selected MP3")
+                ?: throw IllegalStateException("Could not open selected audio file")
             input.use { source ->
                 file.outputStream().use { target -> source.copyTo(target) }
             }
             if (file.length() <= 0L) {
                 file.delete()
-                throw IllegalStateException("Selected MP3 is empty")
+                throw IllegalStateException("Selected audio file is empty")
             }
             result.success(mapOf("path" to file.absolutePath, "name" to name))
         } catch (error: Exception) {

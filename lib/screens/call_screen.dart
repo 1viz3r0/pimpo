@@ -64,7 +64,7 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
         !_popping &&
         !_ending) {
       _popping = true;
-      Future<void>.delayed(const Duration(milliseconds: 550), () {
+      Future<void>.microtask(() {
         if (mounted) Navigator.of(context).maybePop();
       });
     }
@@ -75,7 +75,7 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
     if (_ending) return;
     _ending = true;
     _popping = true;
-    await _service.endCall();
+    unawaited(_service.endCall());
     if (mounted) Navigator.of(context).maybePop();
   }
 
@@ -121,7 +121,7 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
     }
   }
 
-  Future<void> _openAddPerson() async {
+  Future<void> _openAddPeople() async {
     final PimpoController? controller = widget.controller;
     if (controller == null) {
       showPimpoToast(context, 'Friends list is unavailable.', coral: true);
@@ -134,182 +134,209 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
     final List<UserProfile> candidates = controller.friends
         .where((UserProfile p) => p.id.isNotEmpty && p.id != me && !inCall.contains(p.id))
         .toList();
-    final UserProfile? picked = await showModalBottomSheet<UserProfile>(
+    if (candidates.isEmpty) {
+      showPimpoToast(context, 'No connected friends are available to add right now.');
+      return;
+    }
+    final Set<String> selected = <String>{};
+    final List<UserProfile>? picked = await showModalBottomSheet<List<UserProfile>>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (BuildContext sheetContext) {
-        return SafeArea(
-          top: false,
-          child: Container(
-            margin: const EdgeInsets.all(12),
-            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.68),
-            clipBehavior: Clip.antiAlias,
-            decoration: BoxDecoration(
-              color: PimpoColors.cardDark,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: PimpoColors.borderDark),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                const SizedBox(height: 10),
-                Container(
-                  width: 42,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: PimpoColors.borderDark,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
+        return StatefulBuilder(
+          builder: (BuildContext sheetContext, StateSetter setSheetState) {
+            return SafeArea(
+              top: false,
+              child: Container(
+                margin: const EdgeInsets.all(12),
+                constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.74),
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  color: PimpoColors.cardDark,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: PimpoColors.borderDark),
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
-                  child: Row(
-                    children: <Widget>[
-                      const Icon(Icons.group_add_rounded, size: 20, color: PimpoColors.cobalt),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Add to call',
-                          style: Theme.of(sheetContext).textTheme.titleMedium?.copyWith(
-                                color: PimpoColors.textDark,
-                                fontWeight: FontWeight.w800,
-                              ),
-                        ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: PimpoColors.borderDark,
+                        borderRadius: BorderRadius.circular(2),
                       ),
-                      Text(
-                        '${candidates.length} AVAILABLE',
-                        style: const TextStyle(
-                          color: Colors.white54,
-                          fontSize: 9,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 0.9,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                if (candidates.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.fromLTRB(18, 18, 18, 28),
-                    child: Text(
-                      'No connected friends are available to add right now.',
-                      style: TextStyle(color: Colors.white60, fontSize: 12.5, height: 1.4),
                     ),
-                  )
-                else
-                  Flexible(
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-                      itemCount: candidates.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 7),
-                      itemBuilder: (BuildContext context, int index) {
-                        final UserProfile friend = candidates[index];
-                        final String handle =
-                            friend.handle.trim().isEmpty ? '' : '@${friend.handle.trim()}';
-                        return Material(
-                          color: const Color(0xFF1A1A20),
-                          borderRadius: BorderRadius.circular(16),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
-                            onTap: () => Navigator.of(sheetContext).pop(friend),
-                            child: Padding(
-                              padding: const EdgeInsets.fromLTRB(10, 9, 10, 9),
-                              child: Row(
-                                children: <Widget>[
-                                  AvatarCircle(
-                                    name: friend.displayName,
-                                    size: 42,
-                                    imageUrl: friend.avatarUrl,
-                                    cacheKey: friend.id,
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+                      child: Row(
+                        children: <Widget>[
+                          const Icon(Icons.group_add_rounded, size: 20, color: PimpoColors.cobalt),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Add People',
+                              style: Theme.of(sheetContext).textTheme.titleMedium?.copyWith(
+                                    color: PimpoColors.textDark,
+                                    fontWeight: FontWeight.w800,
                                   ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: <Widget>[
-                                        Text(
-                                          friend.displayName.trim().isEmpty
-                                              ? 'Pimpo user'
-                                              : friend.displayName.trim(),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 13.5,
-                                            fontWeight: FontWeight.w800,
-                                          ),
-                                        ),
-                                        if (handle.isNotEmpty)
+                            ),
+                          ),
+                          Text(
+                            '${candidates.length} AVAILABLE',
+                            style: const TextStyle(
+                              color: Colors.white54,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.9,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Flexible(
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                        itemCount: candidates.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 7),
+                        itemBuilder: (BuildContext context, int index) {
+                          final UserProfile friend = candidates[index];
+                          final bool checked = selected.contains(friend.id);
+                          final String handle =
+                              friend.handle.trim().isEmpty ? '' : '@${friend.handle.trim()}';
+                          return Material(
+                            color: checked ? const Color(0xFF1D2A3D) : const Color(0xFF1A1A20),
+                            borderRadius: BorderRadius.circular(16),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(16),
+                              onTap: () {
+                                setSheetState(() {
+                                  if (checked) {
+                                    selected.remove(friend.id);
+                                  } else {
+                                    selected.add(friend.id);
+                                  }
+                                });
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.fromLTRB(8, 8, 10, 8),
+                                child: Row(
+                                  children: <Widget>[
+                                    Checkbox(
+                                      value: checked,
+                                      activeColor: PimpoColors.cobalt,
+                                      onChanged: (bool? value) {
+                                        setSheetState(() {
+                                          if (value == true) {
+                                            selected.add(friend.id);
+                                          } else {
+                                            selected.remove(friend.id);
+                                          }
+                                        });
+                                      },
+                                    ),
+                                    AvatarCircle(
+                                      name: friend.displayName,
+                                      size: 40,
+                                      imageUrl: friend.avatarUrl,
+                                      cacheKey: friend.id,
+                                    ),
+                                    const SizedBox(width: 9),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: <Widget>[
                                           Text(
-                                            handle,
+                                            friend.displayName.trim().isEmpty
+                                                ? 'Pimpo user'
+                                                : friend.displayName.trim(),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
-                                              color: Colors.white54,
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w600,
+                                              color: Colors.white,
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w800,
                                             ),
                                           ),
-                                      ],
-                                    ),
-                                  ),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                                    decoration: BoxDecoration(
-                                      color: PimpoColors.cobalt.withValues(alpha: 0.18),
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(
-                                        color: PimpoColors.cobalt.withValues(alpha: 0.55),
+                                          if (handle.isNotEmpty)
+                                            Text(
+                                              handle,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: Colors.white54,
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                        ],
                                       ),
                                     ),
-                                    child: const Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: <Widget>[
-                                        Icon(Icons.person_add_rounded, size: 14, color: PimpoColors.cobalt),
-                                        SizedBox(width: 4),
-                                        Text(
-                                          'ADD',
-                                          style: TextStyle(
-                                            color: PimpoColors.cobalt,
-                                            fontSize: 9.5,
-                                            fontWeight: FontWeight.w900,
-                                            letterSpacing: 0.7,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
-                  ),
-              ],
-            ),
-          ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
+                      child: SizedBox(
+                        width: double.infinity,
+                        height: 44,
+                        child: FilledButton.icon(
+                          onPressed: selected.isEmpty
+                              ? null
+                              : () {
+                                  final List<UserProfile> chosen = candidates
+                                      .where((UserProfile p) => selected.contains(p.id))
+                                      .toList();
+                                  Navigator.of(sheetContext).pop(chosen);
+                                },
+                          icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+                          label: Text(
+                            selected.isEmpty
+                                ? 'Select friends to add'
+                                : 'Add ${selected.length} to Call',
+                            style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 12),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
         );
       },
     );
-    if (picked == null || !mounted) return;
-    final String label = picked.displayName.trim().isEmpty ? 'Pimpo user' : picked.displayName.trim();
-    final bool ok = await _service.addParticipant(peerId: picked.id, peerName: label);
+    if (picked == null || picked.isEmpty || !mounted) return;
+    final List<CallTarget> targets = picked
+        .map((UserProfile p) => CallTarget(
+              id: p.id,
+              name: p.displayName.trim().isEmpty ? 'Pimpo user' : p.displayName.trim(),
+            ))
+        .toList();
+    final int added = await _service.addParticipants(targets);
     if (!mounted) return;
     showPimpoToast(
       context,
-      ok ? 'Adding $label to the call…' : (_service.lastError ?? 'Could not add $label.'),
-      coral: !ok,
+      added > 0
+          ? 'Adding $added ${added == 1 ? 'person' : 'people'} to the call…'
+          : (_service.lastError ?? 'Could not add anyone.'),
+      coral: added == 0,
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final List<String> ids = _service.remotePeerIds;
-    final bool showGrid = _service.isVideo && ids.length >= 2;
+    final bool showGrid = ids.length >= 2;
     final String? primaryId = _primaryId;
     final RTCVideoRenderer? primaryRenderer =
         primaryId == null ? null : _service.remoteRendererFor(primaryId);
@@ -389,9 +416,9 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
                               ),
                               const SizedBox(width: 6),
                               Text(
-                                _service.isVideo
-                                    ? (callCount > 2 ? 'PIMPO GROUP · $callCount' : 'PIMPO VIDEO')
-                                    : 'PIMPO AUDIO',
+                                callCount > 2
+                                    ? 'PIMPO GROUP · $callCount'
+                                    : (_service.isVideo ? 'PIMPO VIDEO' : 'PIMPO AUDIO'),
                                 style: const TextStyle(
                                   color: Colors.white,
                                   fontSize: 9.5,
@@ -403,29 +430,55 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
                           ),
                         ),
                         const Spacer(),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.45),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(color: _line),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Icon(Icons.lock_rounded, size: 12, color: _mint),
-                              SizedBox(width: 5),
-                              Text(
-                                'DTLS-SRTP',
-                                style: TextStyle(
-                                  color: Colors.white70,
-                                  fontSize: 9,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: 0.8,
+                        if (canAdd) ...<Widget>[
+                          Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(999),
+                              onTap: () => unawaited(_openAddPeople()),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                decoration: BoxDecoration(
+                                  color: PimpoColors.cobalt,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(color: Colors.white24),
+                                  boxShadow: <BoxShadow>[
+                                    BoxShadow(
+                                      color: PimpoColors.cobalt.withValues(alpha: 0.35),
+                                      blurRadius: 12,
+                                      offset: const Offset(0, 4),
+                                    ),
+                                  ],
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    Icon(Icons.person_add_alt_1_rounded, size: 14, color: Colors.white),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'Add People',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 9.5,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 0.4,
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ],
+                            ),
                           ),
+                          const SizedBox(width: 6),
+                        ],
+                        Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.45),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: _line),
+                          ),
+                          child: const Icon(Icons.lock_rounded, size: 12, color: _mint),
                         ),
                       ],
                     ),
@@ -604,10 +657,10 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
                             ),
                           if (canAdd)
                             _CallControl(
-                              icon: Icons.person_add_rounded,
-                              label: 'Add',
+                              icon: Icons.person_add_alt_1_rounded,
+                              label: 'Add People',
                               active: false,
-                              onTap: () => unawaited(_openAddPerson()),
+                              onTap: () => unawaited(_openAddPeople()),
                             ),
                           _CallControl(
                             icon: Icons.call_end_rounded,
@@ -633,8 +686,8 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
     List<String> ids,
     RTCVideoRenderer? localRenderer,
   ) {
-    final bool includeLocal = _service.isVideo && _service.hasLocalVideo && localRenderer != null;
-    final int count = ids.length + (includeLocal ? 1 : 0);
+    final bool localHasVideo = _service.isVideo && _service.hasLocalVideo && localRenderer != null;
+    final int count = ids.length + 1;
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final int rows = (count / 2).ceil().clamp(1, 4);
@@ -652,16 +705,25 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
             childAspectRatio: ratio.clamp(0.45, 1.7),
           ),
           itemBuilder: (BuildContext context, int index) {
-            if (includeLocal && index == count - 1) {
+            if (index == count - 1) {
+              final String selfAvatar = widget.controller?.myProfile?.avatarUrl ?? '';
+              final String selfId = widget.controller?.selfId ?? 'self';
               return _GridTile(
                 name: 'You',
                 muted: _service.muted,
                 isLocal: true,
-                child: RTCVideoView(
-                  localRenderer,
-                  mirror: _service.usingFrontCamera,
-                  objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                ),
+                child: localHasVideo
+                    ? RTCVideoView(
+                        localRenderer,
+                        mirror: _service.usingFrontCamera,
+                        objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
+                      )
+                    : _PulsingAvatar(
+                        name: 'You',
+                        imageUrl: selfAvatar,
+                        cacheKey: selfId,
+                        pulse: _pulse,
+                      ),
               );
             }
             final String id = ids[index];
@@ -679,18 +741,66 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
                       renderer,
                       objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                     )
-                  : Center(
-                      child: AvatarCircle(
-                        name: _service.peerNameFor(id),
-                        size: 64,
-                        imageUrl: _avatarUrlFor(id),
-                        cacheKey: id,
-                      ),
+                  : _PulsingAvatar(
+                      name: _service.peerNameFor(id),
+                      imageUrl: _avatarUrlFor(id),
+                      cacheKey: id,
+                      pulse: _pulse,
                     ),
             );
           },
         );
       },
+    );
+  }
+}
+
+class _PulsingAvatar extends StatelessWidget {
+  const _PulsingAvatar({
+    required this.name,
+    required this.imageUrl,
+    required this.cacheKey,
+    required this.pulse,
+  });
+
+  final String name;
+  final String imageUrl;
+  final String cacheKey;
+  final Animation<double> pulse;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: AnimatedBuilder(
+        animation: pulse,
+        builder: (BuildContext context, Widget? child) {
+          final double v = pulse.value;
+          return Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              Container(
+                width: 84 + v * 18,
+                height: 84 + v * 18,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: PimpoColors.cobalt.withValues(alpha: 0.10 - v * 0.05),
+                  border: Border.all(
+                    color: PimpoColors.cobalt.withValues(alpha: 0.34 - v * 0.14),
+                    width: 1.4,
+                  ),
+                ),
+              ),
+              child!,
+            ],
+          );
+        },
+        child: AvatarCircle(
+          name: name,
+          size: 64,
+          imageUrl: imageUrl,
+          cacheKey: cacheKey,
+        ),
+      ),
     );
   }
 }

@@ -4,61 +4,62 @@ import 'package:http/http.dart' as http;
 
 import 'app_state.dart';
 
-/// Ad-free online music catalog for the v0.9.6 Chill Section.
+/// Ad-free online music catalog for the Chill section.
 ///
-/// On-demand full MP3s stream from Audius (zero uploads, zero ads) and 24/7
-/// radio stations come from Radio Browser with instant SomaFM fallbacks.
+/// On-demand full MP3s stream at 320kbps and 24/7 radio stations are curated
+/// with clean Pimpo labels. No third-party brand names are shown in the UI.
 class ChillService {
   ChillService._();
 
   static const List<String> genres = <String>[
     'Lo-Fi',
+    'Chill',
+    'Beats',
+    'Indie',
     'Ambient',
-    'Electronic',
-    'Hip-Hop/Rap',
     'Acoustic',
   ];
 
   static const Map<String, String> _headers = <String, String>{
-    'User-Agent': 'Pimpo/0.9.6 (https://github.com/pimpo)',
+    'User-Agent': 'Pimpo/0.9.8',
     'Accept': 'application/json',
   };
 
-  static const String radioBrowserUrl =
+  static const String radioDirectoryUrl =
       'https://de1.api.radio-browser.info/json/stations/bytag/lofi?limit=15&hidebroken=true&order=clickcount&reverse=true';
 
   static List<MusicTrack> get fallbackStations => <MusicTrack>[
         MusicTrack(
-          id: 'radio_somafm_groovesalad',
-          title: 'SomaFM Groove Salad',
-          artist: 'SomaFM · 24/7 Radio',
+          id: 'radio_pimpo_groove',
+          title: 'Pimpo Chill',
+          artist: 'Pimpo · 24/7 Live Radio',
           audioUrl: 'https://ice1.somafm.com/groovesalad-128-mp3',
           isRadio: true,
         ),
         MusicTrack(
-          id: 'radio_somafm_lush',
-          title: 'SomaFM Lush',
-          artist: 'SomaFM · 24/7 Radio',
+          id: 'radio_pimpo_lush',
+          title: 'Pimpo Lush',
+          artist: 'Pimpo · 24/7 Live Radio',
           audioUrl: 'https://ice1.somafm.com/lush-128-mp3',
           isRadio: true,
         ),
         MusicTrack(
-          id: 'radio_somafm_dronezone',
-          title: 'SomaFM Drone Zone',
-          artist: 'SomaFM · 24/7 Radio',
+          id: 'radio_pimpo_drone',
+          title: 'Pimpo Drift',
+          artist: 'Pimpo · 24/7 Live Radio',
           audioUrl: 'https://ice1.somafm.com/dronezone-128-mp3',
           isRadio: true,
         ),
         MusicTrack(
-          id: 'radio_somafm_vaporwaves',
-          title: 'SomaFM Vaporwaves',
-          artist: 'SomaFM · 24/7 Radio',
+          id: 'radio_pimpo_vapor',
+          title: 'Pimpo Nights',
+          artist: 'Pimpo · 24/7 Live Radio',
           audioUrl: 'https://ice1.somafm.com/vaporwaves-128-mp3',
           isRadio: true,
         ),
       ];
 
-  static String audiusStreamUrl(String id) =>
+  static String streamUrl(String id) =>
       'https://api.audius.co/v1/tracks/$id/stream?app_name=Pimpo';
 
   static Future<List<MusicTrack>> fetchTrending(String genre) async {
@@ -67,9 +68,9 @@ class ChillService {
     );
     final http.Response res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 14));
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('Audius trending failed (${res.statusCode}).');
+      throw Exception('Music catalog unavailable (${res.statusCode}).');
     }
-    return _parseAudius(res.body);
+    return _parseCatalog(res.body);
   }
 
   static Future<List<MusicTrack>> search(String query) async {
@@ -80,12 +81,12 @@ class ChillService {
     );
     final http.Response res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 14));
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw Exception('Audius search failed (${res.statusCode}).');
+      throw Exception('Music search unavailable (${res.statusCode}).');
     }
-    return _parseAudius(res.body);
+    return _parseCatalog(res.body);
   }
 
-  static List<MusicTrack> _parseAudius(String rawBody) {
+  static List<MusicTrack> _parseCatalog(String rawBody) {
     final dynamic decoded = jsonDecode(rawBody);
     if (decoded is! Map) return const <MusicTrack>[];
     final Object? data = decoded['data'];
@@ -102,23 +103,23 @@ class ChillService {
       if (user is Map) {
         artist = (user['name'] ?? user['handle'] ?? '').toString().trim();
       }
-      if (artist.isEmpty) artist = (item['artist'] ?? 'Audius').toString().trim();
+      if (artist.isEmpty) artist = (item['artist'] ?? 'Chill').toString().trim();
       int durationMs = 0;
       final Object? duration = item['duration'];
       if (duration is num) durationMs = (duration * 1000).round();
       out.add(MusicTrack(
-        id: 'audius_$id',
+        id: 'online_$id',
         title: title.isEmpty ? 'Untitled' : title,
-        artist: artist.isEmpty ? 'Audius' : artist,
-        audioUrl: audiusStreamUrl(id),
+        artist: artist.isEmpty ? 'Chill' : artist,
+        audioUrl: streamUrl(id),
         durationMs: durationMs,
-        artworkUrl: _audiusArtwork(item),
+        artworkUrl: _artworkUrl(item),
       ));
     }
     return out;
   }
 
-  static String _audiusArtwork(Map<String, dynamic> item) {
+  static String _artworkUrl(Map<String, dynamic> item) {
     final Object? art = item['artwork'];
     if (art is Map) {
       for (final String key in const <String>['480x480', '1000x1000', '150x150', '640x480']) {
@@ -138,12 +139,12 @@ class ChillService {
     return '';
   }
 
-  /// Fetches working lofi stations, filters empty `url_resolved` values and
-  /// appends the instant SomaFM fallbacks so radio is always playable.
+  /// Fetches live 24/7 stations with clean generic Pimpo labels and appends
+  /// curated fallbacks so radio is always playable.
   static Future<List<MusicTrack>> fetchRadioStations() async {
     final List<MusicTrack> stations = <MusicTrack>[];
     try {
-      final Uri uri = Uri.parse(radioBrowserUrl);
+      final Uri uri = Uri.parse(radioDirectoryUrl);
       final http.Response res = await http.get(uri, headers: _headers).timeout(const Duration(seconds: 14));
       if (res.statusCode >= 200 && res.statusCode < 300) {
         final dynamic decoded = jsonDecode(res.body);
@@ -153,22 +154,20 @@ class ChillService {
             if (raw is! Map) continue;
             final String url = (raw['url_resolved'] ?? '').toString().trim();
             if (url.isEmpty) continue;
-            final String name = (raw['name'] ?? 'Chill Radio').toString().trim();
-            final String favicon = (raw['favicon'] ?? '').toString().trim();
             stations.add(MusicTrack(
-              id: 'radio_${(raw['stationuuid'] ?? 'station_$index').toString()}',
-              title: name.isEmpty ? 'Chill Radio' : name,
-              artist: '24/7 Radio · Radio Browser',
+              id: 'radio_live_${(raw['stationuuid'] ?? 'station_$index').toString()}',
+              title: 'Live Chill Radio ${index + 1}',
+              artist: 'Pimpo · 24/7 Live Radio',
               audioUrl: url,
               isRadio: true,
-              artworkUrl: favicon.startsWith('http://') || favicon.startsWith('https://') ? favicon : '',
             ));
             index++;
+            if (index >= 10) break;
           }
         }
       }
     } catch (_) {
-      // Fallback stations below keep radio available offline/on API failure.
+      // Curated fallbacks below keep radio available if the directory fails.
     }
     final Set<String> seen = stations.map((MusicTrack t) => t.audioUrl).toSet();
     for (final MusicTrack fallback in fallbackStations) {

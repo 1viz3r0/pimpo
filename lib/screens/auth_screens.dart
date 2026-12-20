@@ -74,27 +74,44 @@ class _AuthScreenState extends State<AuthScreen> {
 
   Future<void> _submit() async {
     if (_busy) return;
+    final String email = _email.text.trim();
+    final String password = _password.text.trim();
+    if (email.isEmpty) {
+      setState(() => _error = 'Enter your email address.');
+      return;
+    }
+    if (password.isEmpty) {
+      setState(() => _error = 'Enter your password.');
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
     });
-    final AuthOutcome outcome;
-    if (_signUp) {
-      outcome = await widget.controller.signUpWithEmail(
-        email: _email.text,
-        password: _password.text,
-        handle: _handle.text,
-        displayName: _name.text,
-        area: _area.text,
-        bio: _bio.text,
+    AuthOutcome outcome;
+    try {
+      if (_signUp) {
+        outcome = await widget.controller.signUpWithEmail(
+          email: email,
+          password: password,
+          handle: _handle.text.trim(),
+          displayName: _name.text.trim(),
+          area: _area.text.trim(),
+          bio: _bio.text.trim(),
+        );
+      } else {
+        outcome = await widget.controller.signInWithEmail(email, password);
+      }
+    } catch (error) {
+      final String raw = error.toString().replaceFirst(RegExp(r'^[A-Za-z0-9_.]+Exception:\s*'), '').trim();
+      outcome = AuthOutcome.failure(
+        raw.isEmpty ? 'Could not sign in. Check your connection and try again.' : raw,
       );
-    } else {
-      outcome = await widget.controller.signInWithEmail(_email.text, _password.text);
     }
     if (!mounted) return;
     setState(() {
       _busy = false;
-      _error = outcome.ok ? null : outcome.error;
+      _error = outcome.ok ? null : (outcome.error ?? 'Could not sign in. Please try again.');
       _warning = outcome.ok ? outcome.warning : null;
     });
   }

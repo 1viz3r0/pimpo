@@ -42,6 +42,249 @@ void openChatDetail(
   );
 }
 
+class _GroupCallPick {
+  const _GroupCallPick(this.picked, this.video);
+
+  final List<UserProfile> picked;
+  final bool video;
+}
+
+/// Multi-select friend picker used by ChatsScreen and ChatDetailScreen.
+/// Requires 2+ friends and starts an Audio or Video group call on one call_id.
+Future<void> openGroupCallPicker(
+  BuildContext context,
+  PimpoController controller, {
+  String? preselectId,
+}) async {
+  final String me = controller.selfId;
+  final List<UserProfile> friends = controller.friends
+      .where((UserProfile p) => p.id.isNotEmpty && p.id != me)
+      .toList();
+  final String pre = (preselectId ?? '').trim();
+  if (pre.isNotEmpty && !friends.any((UserProfile p) => p.id == pre)) {
+    final UserProfile? peer = controller.profiles[pre];
+    if (peer != null) friends.insert(0, peer);
+  }
+  if (friends.length < 2) {
+    showPimpoToast(context, 'Add at least 2 friends to start a group call.', coral: true);
+    return;
+  }
+  final Set<String> selected = <String>{};
+  if (pre.isNotEmpty && friends.any((UserProfile p) => p.id == pre)) selected.add(pre);
+  final _GroupCallPick? pick = await showModalBottomSheet<_GroupCallPick>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (BuildContext sheetContext) {
+      return StatefulBuilder(
+        builder: (BuildContext sheetContext, StateSetter setSheetState) {
+          final List<UserProfile> chosen = friends
+              .where((UserProfile p) => selected.contains(p.id))
+              .toList();
+          final bool canStart = chosen.length >= 2;
+          return SafeArea(
+            top: false,
+            child: Container(
+              margin: const EdgeInsets.all(12),
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.78),
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: sheetContext.pCard,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: sheetContext.pLine),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  const SizedBox(height: 10),
+                  Container(
+                    width: 42,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: sheetContext.pLine,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+                    child: Row(
+                      children: <Widget>[
+                        const Icon(Icons.group_add_rounded, size: 20, color: PimpoColors.violet),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Group Call',
+                            style: sheetContext.pStyle(size: 15, weight: FontWeight.w900),
+                          ),
+                        ),
+                        Text(
+                          '${selected.length} SELECTED',
+                          style: sheetContext.pMono(size: 9, color: PimpoColors.violet, weight: FontWeight.w800),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 6),
+                    child: Text(
+                      'Pick 2 or more friends to call together on one shared call.',
+                      style: sheetContext.pStyle(size: 10.5, color: sheetContext.pMuted, height: 1.3),
+                    ),
+                  ),
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+                      itemCount: friends.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 7),
+                      itemBuilder: (BuildContext context, int index) {
+                        final UserProfile friend = friends[index];
+                        final bool checked = selected.contains(friend.id);
+                        final String handle =
+                            friend.handle.trim().isEmpty ? '' : '@${friend.handle.trim()}';
+                        return Material(
+                          color: checked
+                              ? PimpoColors.violet.withValues(alpha: sheetContext.pDark ? 0.18 : 0.10)
+                              : sheetContext.pField,
+                          borderRadius: BorderRadius.circular(16),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(16),
+                            onTap: () {
+                              setSheetState(() {
+                                if (checked) {
+                                  selected.remove(friend.id);
+                                } else {
+                                  selected.add(friend.id);
+                                }
+                              });
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(8, 8, 10, 8),
+                              child: Row(
+                                children: <Widget>[
+                                  Checkbox(
+                                    value: checked,
+                                    activeColor: PimpoColors.violet,
+                                    onChanged: (bool? value) {
+                                      setSheetState(() {
+                                        if (value == true) {
+                                          selected.add(friend.id);
+                                        } else {
+                                          selected.remove(friend.id);
+                                        }
+                                      });
+                                    },
+                                  ),
+                                  AvatarCircle(
+                                    name: friend.displayName,
+                                    size: 40,
+                                    imageUrl: friend.avatarUrl,
+                                    cacheKey: friend.id,
+                                  ),
+                                  const SizedBox(width: 9),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Text(
+                                          friend.displayName.trim().isEmpty
+                                              ? 'Pimpo user'
+                                              : friend.displayName.trim(),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: sheetContext.pStyle(size: 13, weight: FontWeight.w800),
+                                        ),
+                                        if (handle.isNotEmpty)
+                                          Text(
+                                            handle,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: sheetContext.pMono(size: 9.5, color: sheetContext.pMuted),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 14),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: V8PillButton(
+                            label: 'Start Audio Call',
+                            icon: Icons.call_rounded,
+                            color: PimpoColors.mint,
+                            filled: true,
+                            height: 42,
+                            fontSize: 10,
+                            expand: true,
+                            onTap: canStart
+                                ? () => Navigator.of(sheetContext).pop(_GroupCallPick(chosen, false))
+                                : null,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: V8PillButton(
+                            label: 'Start Video Call',
+                            icon: Icons.videocam_rounded,
+                            color: PimpoColors.cobalt,
+                            filled: true,
+                            height: 42,
+                            fontSize: 10,
+                            expand: true,
+                            onTap: canStart
+                                ? () => Navigator.of(sheetContext).pop(_GroupCallPick(chosen, true))
+                                : null,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
+  if (pick == null || pick.picked.length < 2 || !context.mounted) return;
+  final CallService calls = CallService.instance;
+  calls.startListening(
+    userId: controller.selfId,
+    displayName: controller.identity.name,
+    handle: controller.handle,
+  );
+  final List<CallTarget> targets = pick.picked
+      .map((UserProfile p) => CallTarget(
+            id: p.id,
+            name: p.displayName.trim().isEmpty ? 'Pimpo user' : p.displayName.trim(),
+          ))
+      .toList();
+  final bool ok = await calls.startGroupCall(
+    peers: targets,
+    video: pick.video,
+    selfName: controller.identity.name,
+    selfHandle: controller.handle,
+  );
+  if (!context.mounted) return;
+  if (!ok) {
+    showPimpoToast(context, calls.lastError ?? 'Could not start the group call.', coral: true);
+    return;
+  }
+  await Navigator.of(context).push(
+    MaterialPageRoute<void>(builder: (_) => CallScreen(controller: controller)),
+  );
+}
+
 class ChatsScreen extends StatefulWidget {
   const ChatsScreen({super.key, required this.controller});
 
@@ -119,6 +362,13 @@ class _ChatsScreenState extends State<ChatsScreen> {
                     ],
                   ),
                 ),
+                PimpoIconButton(
+                  icon: Icons.group_add_rounded,
+                  tooltip: 'Group Call',
+                  size: 38,
+                  onTap: () => unawaited(openGroupCallPicker(context, c)),
+                ),
+                const SizedBox(width: 6),
                 PimpoIconButton(
                   icon: Icons.contacts_rounded,
                   tooltip: 'Contacts',
@@ -1009,6 +1259,18 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
               ),
             ),
             actions: <Widget>[
+              IconButton(
+                tooltip: 'Group call',
+                icon: const Icon(Icons.group_add_rounded, size: 20),
+                color: PimpoColors.violet,
+                onPressed: () => unawaited(
+                  openGroupCallPicker(
+                    context,
+                    widget.controller,
+                    preselectId: direct ? peer?.id : null,
+                  ),
+                ),
+              ),
               if (direct && peer != null) ...<Widget>[
                 IconButton(
                   tooltip: 'Audio call',

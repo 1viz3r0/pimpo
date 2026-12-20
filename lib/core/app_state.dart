@@ -111,6 +111,7 @@ class UserProfile {
     this.realLastSeen,
     this.email = '',
     this.nowPlaying = '',
+    this.nowPlayingUrl = '',
     this.locationUpdatedAt,
   });
 
@@ -140,7 +141,79 @@ class UserProfile {
   DateTime? realLastSeen;
   String email;
   String nowPlaying;
+  String nowPlayingUrl;
   DateTime? locationUpdatedAt;
+
+  static UserProfile? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final Map<String, dynamic> m = Map<String, dynamic>.from(raw);
+    final String id = (m['id'] ?? '').toString().trim();
+    if (id.isEmpty) return null;
+    DateTime? parseDate(Object? value) {
+      if (value == null) return null;
+      if (value is num) return DateTime.fromMillisecondsSinceEpoch(value.toInt());
+      return DateTime.tryParse(value.toString())?.toLocal();
+    }
+    double? parseDouble(Object? value) {
+      if (value is num) return value.toDouble();
+      return double.tryParse(value?.toString() ?? '');
+    }
+    bool parseBool(Object? value, [bool fallback = false]) {
+      if (value is bool) return value;
+      final String rawValue = value?.toString().trim().toLowerCase() ?? '';
+      if (rawValue == 'true' || rawValue == '1') return true;
+      if (rawValue == 'false' || rawValue == '0') return false;
+      return fallback;
+    }
+    List<String> parseList(Object? value) {
+      final List<String> out = <String>[];
+      if (value is List) {
+        for (final Object? item in value) {
+          final String clean = (item ?? '').toString().trim();
+          if (clean.isNotEmpty) out.add(clean);
+        }
+      } else if (value != null) {
+        for (final String part in value.toString().split(RegExp(r'[,\n;]'))) {
+          final String clean = part.trim();
+          if (clean.isNotEmpty) out.add(clean);
+        }
+      }
+      return out;
+    }
+    final String rawStatus = (m['status'] ?? '').toString().trim().toLowerCase();
+    final String displayName = (m['display_name'] ?? m['displayName'] ?? 'Neighbour').toString().trim();
+    final String presence = pimpoNormalizePresenceMode(m['presence_mode'] ?? m['presenceMode']);
+    return UserProfile(
+      id: id,
+      handle: (m['handle'] ?? '').toString().trim(),
+      displayName: displayName.isEmpty ? 'Neighbour' : displayName,
+      bio: (m['bio'] ?? '').toString(),
+      publicKey: (m['public_key'] ?? m['publicKey'] ?? '').toString(),
+      lastSeen: parseDate(m['last_seen'] ?? m['lastSeen']),
+      lat: parseDouble(m['lat']),
+      lng: parseDouble(m['lng']),
+      area: (m['area'] ?? '').toString().trim(),
+      status: rawStatus.isEmpty ? 'approved' : rawStatus,
+      isAdmin: parseBool(m['is_admin'] ?? m['isAdmin']),
+      statusText: (m['status_text'] ?? m['statusText'] ?? '').toString(),
+      accentColor: (m['accent_color'] ?? m['accentColor'] ?? '').toString().trim(),
+      interests: parseList(m['interests']),
+      avatarBase64: (m['avatar_base64'] ?? m['avatarBase64'] ?? '').toString(),
+      avatarUrl: _pimpoCleanMediaUrl(m['avatar_url'] ?? m['avatarUrl']),
+      deviceName: (m['device_name'] ?? m['deviceName'] ?? '').toString().trim(),
+      deviceOs: (m['device_os'] ?? m['deviceOs'] ?? '').toString().trim(),
+      appVersion: (m['app_version'] ?? m['appVersion'] ?? '').toString().trim(),
+      showOnRadar: parseBool(m['show_on_radar'] ?? m['showOnRadar'] ?? m['radar_visible']),
+      emailConfirmed: parseBool(m['email_confirmed'] ?? m['emailConfirmed'], true),
+      presenceMode: presence,
+      realOnline: parseBool(m['real_online'] ?? m['realOnline']),
+      realLastSeen: parseDate(m['real_last_seen'] ?? m['realLastSeen']),
+      email: (m['email'] ?? '').toString().trim(),
+      nowPlaying: (m['now_playing'] ?? m['nowPlaying'] ?? '').toString().trim(),
+      nowPlayingUrl: _pimpoCleanMediaUrl(m['now_playing_url'] ?? m['nowPlayingUrl']),
+      locationUpdatedAt: parseDate(m['location_updated_at'] ?? m['locationUpdatedAt']),
+    );
+  }
 
   bool get isApproved => status.isEmpty || status == 'approved' || status == 'active';
   bool get isPending => status == 'pending';
@@ -1740,6 +1813,7 @@ class PimpoController extends ChangeNotifier {
       realLastSeen: DateTime.now(),
       email: loadedOwn?.email ?? (isLoggedIn ? accountEmail : ''),
       nowPlaying: loadedOwn?.nowPlaying ?? '',
+      nowPlayingUrl: loadedOwn?.nowPlayingUrl ?? '',
     );
     if (selfId != identity.id) profiles.remove(identity.id);
     SupabaseService.onStatusChanged = (bool online) {
@@ -2241,6 +2315,7 @@ class PimpoController extends ChangeNotifier {
       realLastSeen: realLastSeen,
       email: _str(row['email']).trim(),
       nowPlaying: _str(row['now_playing']).trim(),
+      nowPlayingUrl: _pimpoCleanMediaUrl(row['now_playing_url']),
       locationUpdatedAt: row['location_updated_at'] == null ? null : _cloudDate(row['location_updated_at']),
     );
     profiles[id] = profile;
@@ -2830,24 +2905,27 @@ class PimpoController extends ChangeNotifier {
     return true;
   }
 
-  Future<void> updateNowPlaying(String value) async {
+  Future<void> updateNowPlaying(String value, {String url = ''}) async {
     final String clean = value.trim();
+    final String cleanUrl = _pimpoCleanMediaUrl(url);
     final UserProfile? own = profiles[selfId];
     if (own != null) {
-      if (own.nowPlaying == clean) return;
+      if (own.nowPlaying == clean && own.nowPlayingUrl == cleanUrl) return;
       own.nowPlaying = clean;
+      own.nowPlayingUrl = cleanUrl;
       _persistOwnProfile();
       _notify();
     }
     if (!isLoggedIn) return;
-    final bool ok = await SupabaseService.updateProfileFields(
-      selfId,
-      <String, dynamic>{'now_playing': clean},
-    );
+    final Map<String, dynamic> fields = <String, dynamic>{
+      'now_playing': clean,
+      'now_playing_url': cleanUrl,
+    };
+    final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
     if (!ok) {
       _enqueueOutbox('profile_update', <String, dynamic>{
         'id': selfId,
-        'fields': <String, dynamic>{'now_playing': clean},
+        'fields': fields,
       });
     }
   }
@@ -4112,7 +4190,7 @@ class PimpoController extends ChangeNotifier {
       case 'friend_accepted':
         selectTab(2);
       case 'approval':
-        selectTab(4);
+        selectTab(0);
       default:
         selectTab(0);
     }
@@ -4334,8 +4412,18 @@ class PimpoController extends ChangeNotifier {
     await prefs.remove(_kPendingEmail);
     accountEmail = cleanEmail;
     _cachedOwnStatus = 'pending';
-    await _loadAccountAfterAuth();
-    if (isLoggedIn) await _updateDeviceInfoInCloud();
+    try {
+      await _loadAccountAfterAuth();
+    } catch (_) {
+      profileSyncError = 'Profile sync failed. Retrying will try again.';
+      _accountSyncing = false;
+      _notify();
+    }
+    if (isLoggedIn) {
+      try {
+        await _updateDeviceInfoInCloud();
+      } catch (_) {}
+    }
     if (isLoggedIn) {
       _startPresenceTimer();
       unawaited(_heartbeatPresence());
@@ -4476,36 +4564,57 @@ class PimpoController extends ChangeNotifier {
     _accountSyncing = true;
     profileSyncError = null;
     _notify();
-    final Map<String, dynamic>? row = await SupabaseService.fetchProfile(selfId);
-    if (row != null) {
-      _mergeProfileRow(row);
-      await prefs.remove(_kPendingSignup);
-      profileSyncError = null;
-    } else {
-      // The row is missing in Supabase (new verified login, interrupted
-      // signup, or a previous insert blocked by RLS). Always try to create it,
-      // even though a local profile is already seeded.
-      if (seed != null) {
-        final UserProfile? existing = profiles[selfId];
-        if (existing != null) _cachedOwnStatus = existing.status;
+    try {
+      Map<String, dynamic>? row;
+      try {
+        row = await SupabaseService.fetchProfile(selfId);
+      } catch (_) {
+        row = null;
       }
-      await _ensureOwnCloudProfile();
+      if (row != null) {
+        try {
+          _mergeProfileRow(row);
+        } catch (_) {
+          final UserProfile? safe = UserProfile.fromJson(row);
+          if (safe != null) profiles[selfId] = safe;
+        }
+        await prefs.remove(_kPendingSignup);
+        profileSyncError = null;
+      } else {
+        // The row is missing in Supabase (new verified login, interrupted
+        // signup, or a previous insert blocked by RLS). Always try to create a
+        // safe default profile instead of throwing.
+        if (seed != null) {
+          final UserProfile? existing = profiles[selfId];
+          if (existing != null) _cachedOwnStatus = existing.status;
+        }
+        await _ensureOwnCloudProfile();
+      }
+      awaitingVerification = false;
+      pendingVerificationEmail = '';
+      await prefs.setBool(_kAwaitingVerification, false);
+      await prefs.remove(_kPendingEmail);
+      try {
+        await _syncFromCloud();
+      } catch (_) {}
+      try {
+        await _flushOutbox();
+      } catch (_) {}
+    } catch (_) {
+      profileSyncError = 'Profile sync failed. Retrying will try again.';
+    } finally {
+      _accountSyncing = false;
+      _notify();
     }
-    awaitingVerification = false;
-    pendingVerificationEmail = '';
-    await prefs.setBool(_kAwaitingVerification, false);
-    await prefs.remove(_kPendingEmail);
-    await _syncFromCloud();
-    await _flushOutbox();
-    _accountSyncing = false;
-    _notify();
-    await _flushPendingSignupLog();
-    _startPresenceTimer();
-    _syncRadarPingSeen();
-    if (isLoggedIn) {
-      unawaited(_heartbeatPresence());
-      if (isAdmin) unawaited(refreshAdminUsers());
-    }
+    try {
+      await _flushPendingSignupLog();
+      _startPresenceTimer();
+      _syncRadarPingSeen();
+      if (isLoggedIn) {
+        unawaited(_heartbeatPresence());
+        if (isAdmin) unawaited(refreshAdminUsers());
+      }
+    } catch (_) {}
   }
 
   /// Reliably creates the signed-in user's `public.profiles` row with
@@ -4603,6 +4712,7 @@ class PimpoController extends ChangeNotifier {
         realLastSeen: local?.realLastSeen ?? DateTime.now(),
         email: local?.email ?? (isLoggedIn ? accountEmail : ''),
         nowPlaying: local?.nowPlaying ?? '',
+        nowPlayingUrl: local?.nowPlayingUrl ?? '',
       );
       final bool replaceLocal = local == null || pendingMatches || local.handle.trim().isEmpty;
       if (replaceLocal) {
@@ -4685,6 +4795,9 @@ class PimpoController extends ChangeNotifier {
       }
       _persistOwnProfile();
       return result.ok;
+    } catch (_) {
+      profileSyncError = 'Profile sync failed. Retrying will try again.';
+      return false;
     } finally {
       profileSyncing = false;
       _ensuringOwnProfile = false;
@@ -4928,6 +5041,7 @@ class PimpoController extends ChangeNotifier {
       realLastSeen: old?.realLastSeen ?? DateTime.now(),
       email: old?.email ?? (isLoggedIn ? accountEmail : ''),
       nowPlaying: old?.nowPlaying ?? '',
+      nowPlayingUrl: old?.nowPlayingUrl ?? '',
     );
     profiles[selfId] = updated;
     await prefs.setString(MeshIdentity.prefsKey, jsonEncode(identity.toJson()));
@@ -7462,7 +7576,7 @@ class PimpoController extends ChangeNotifier {
   }
 
   void selectTab(int index) {
-    if (index < 0 || index > 5) return;
+    if (index < 0 || index > 4) return;
     if (tabIndex == index) {
       unawaited(_refreshProfiles());
       unawaited(_flushOutbox());

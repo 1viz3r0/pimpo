@@ -239,6 +239,17 @@ class SupabaseService {
     if (raw.contains('network') || raw.contains('socket') || raw.contains('failed host lookup')) {
       return 'No internet connection. Check your network and try again.';
     }
+    if (raw.contains('timeout') || raw.contains('timed out')) {
+      return 'Connection timed out. Check your network and try again.';
+    }
+    final String cleaned = error
+        .toString()
+        .replaceFirst(RegExp(r'^[A-Za-z0-9_.]+Exception:\s*'), '')
+        .replaceFirst(RegExp(r'^AuthException\([^)]*\):\s*'), '')
+        .trim();
+    if (cleaned.isNotEmpty && cleaned.length <= 160 && !cleaned.toLowerCase().startsWith('exception')) {
+      return cleaned;
+    }
     return 'Something went wrong. Please try again.';
   }
 
@@ -250,7 +261,7 @@ class SupabaseService {
     if (raw.contains('row-level security') ||
         raw.contains('permission denied') ||
         raw.contains('violates row-level security')) {
-      return 'Profile could not be saved: Supabase RLS blocked the write. Apply the profiles RLS policies.';
+      return 'Profile could not be saved. Check your connection and try again.';
     }
     if (raw.contains('duplicate key') && raw.contains('handle')) {
       return 'That @handle is already taken. Choose another handle.';
@@ -274,7 +285,7 @@ class SupabaseService {
       return 'Admin user list blocked by recursive RLS on profiles. Replace it with the admin SELECT policy using public.is_admin().';
     }
     if (raw.contains('row-level security') || raw.contains('permission denied')) {
-      return 'Admin user list blocked by Supabase RLS. Apply the admin SELECT policy using public.is_admin().';
+      return 'Could not load users right now. Check your connection and try again.';
     }
     if (raw.contains('network') ||
         raw.contains('socket') ||
@@ -283,7 +294,7 @@ class SupabaseService {
         raw.contains('timed out')) {
       return 'No internet connection. Could not load users.';
     }
-    return 'Could not load users from Supabase. Check the connection and RLS policies.';
+    return 'Could not load users. Check your connection and try again.';
   }
 
   static Future<AuthOutcome> signUpWithEmail({
@@ -569,7 +580,7 @@ class SupabaseService {
         // the row was actually updated and returned.
         if (rows.isEmpty) {
           _lastProfileError =
-              'Profile update changed 0 rows — Supabase RLS blocked it or the profile row does not exist yet.';
+              'Profile update did not save. Retrying sync will try again.';
           return false;
         }
         _lastProfileError = null;
@@ -693,7 +704,7 @@ class SupabaseService {
       if (raw.contains('row-level security') || raw.contains('permission denied')) {
         message = 'Activity Log blocked by RLS. Apply the admin-only SELECT policy on public.activity_logs.';
       } else if (raw.contains('does not exist') || raw.contains('undefined table')) {
-        message = 'public.activity_logs table is missing. Run the v0.7.0 SQL in Supabase.';
+        message = 'Activity Log is unavailable right now.';
       } else if (raw.contains('network') ||
           raw.contains('socket') ||
           raw.contains('failed host lookup') ||
@@ -701,7 +712,7 @@ class SupabaseService {
           raw.contains('timed out')) {
         message = 'No internet connection. Could not load the Activity Log.';
       } else {
-        message = 'Could not load the Activity Log from Supabase.';
+        message = 'Could not load the Activity Log. Check your connection and try again.';
       }
       return ActivityLogFetchResult(error: message);
     }

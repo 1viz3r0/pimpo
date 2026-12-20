@@ -40,6 +40,14 @@ class IncomingCall {
   }
 }
 
+/// A friend to dial into a group call.
+class CallTarget {
+  const CallTarget({required this.id, required this.name});
+
+  final String id;
+  final String name;
+}
+
 /// $0-budget multi-party voice/video calling: WebRTC media + Google STUN +
 /// Supabase Realtime signaling through the `call_signals` table. A single
 /// `call_id` powers multiple peer connections (star topology from the adder)
@@ -699,6 +707,132 @@ class CallService extends ChangeNotifier {
     }
   }
 
+  /// Starts a group call: ONE shared `call_id`, one RTCPeerConnection per
+  /// selected friend, and an offer inserted for ALL selected friends with the
+  /// full `participants` array.
+  Future<bool> startGroupCall({
+    required List<CallTarget> peers,
+    required bool video,
+    String? selfName,
+    String? selfHandle,
+  }) async {
+    final String me = _userId ?? '';
+    if (me.isEmpty) {
+      lastError = 'Not signed in.';
+      return false;
+    }
+    if (inCall) {
+      lastError = 'Already in a call.';
+      return false;
+    }
+    final List<CallTarget> targets = <CallTarget>[];
+    final Set<String> seen = <String>{};
+    for (final CallTarget target in peers) {
+      final String id = target.id.trim();
+      if (id.isEmpty || id == me || !seen.add(id)) continue;
+      final String name = target.name.trim().isEmpty ? 'Pimpo user' : target.name.trim();
+      targets.add(CallTarget(id: id, name: name));
+    }
+    if (targets.isEmpty) {
+      lastError = 'Pick at least one friend to call.';
+      return false;
+    }
+    if (selfName != null && selfName.trim().isNotEmpty) _selfName = selfName.trim();
+    if (selfHandle != null) _selfHandle = selfHandle;
+    await _cleanup(resetPhase: true);
+    final String id = newMeshId('call');
+    callId = id;
+    isVideo = video;
+    isCaller = true;
+    muted = false;
+    speakerOn = video;
+    usingFrontCamera = true;
+    connectedAt = null;
+    pendingIncoming = null;
+    lastError = null;
+    _peerOrder.clear();
+    for (final CallTarget target in targets) {
+      _peerOrder.add(target.id);
+      _peerNames[target.id] = target.name;
+      _peerMuted[target.id] = false;
+    }
+    _syncPrimaryPeer();
+    phase = CallPhase.outgoing;
+    _startCallTimer();
+    notifyListeners();
+    try {
+      if (video && !await _ensureRenderers()) {
+        await _cleanup(ended: true);
+        notifyListeners();
+        return false;
+      }
+      if (!await _acquireMedia(video)) {
+        await _cleanup(ended: true);
+        notifyListeners();
+        return false;
+      }
+      int sent = 0;
+      int failed = 0;
+      for (final CallTarget target in targets) {
+        try {
+          final RTCPeerConnection pc = await _createPeer(target.id);
+          await _addLocalTracks(pc);
+          final RTCSessionDescription offer = await pc.createOffer();
+          await pc.setLocalDescription(offer);
+          final bool ok = await _insertSignal(
+            targetCallId: id,
+            targetPeerId: target.id,
+            type: 'offer',
+            payload: <String, dynamic>{
+              'sdp': offer.sdp,
+              'type': offer.type,
+              'video': video,
+              'caller_name': _selfName ?? '',
+              'caller_handle': _selfHandle ?? '',
+              'participants': _participantIds(),
+              'group_call': true,
+              'from': me,
+            },
+          );
+          if (ok) {
+            sent++;
+          } else {
+            failed++;
+            await _removePeer(target.id, notifyOnEmpty: false);
+          }
+        } catch (_) {
+          failed++;
+          await _removePeer(target.id, notifyOnEmpty: false);
+        }
+      }
+      if (sent == 0) {
+        lastError = 'Could not reach the call service.';
+        await _cleanup(ended: true);
+        notifyListeners();
+        return false;
+      }
+      if (failed > 0) lastError = 'Could not reach $failed friend${failed == 1 ? '' : 's'}.';
+      unawaited(Helper.setSpeakerphoneOn(speakerOn));
+      notifyListeners();
+      return true;
+    } catch (_) {
+      lastError = 'Could not start the group call.';
+      await _cleanup(ended: true);
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Dials all newly picked friends into the active call's shared `call_id`.
+  Future<int> addParticipants(List<CallTarget> peers) async {
+    int added = 0;
+    for (final CallTarget target in peers) {
+      final bool ok = await addParticipant(peerId: target.id, peerName: target.name);
+      if (ok) added++;
+    }
+    return added;
+  }
+
   Future<bool> acceptCall(IncomingCall call) async {
     final String me = _userId ?? '';
     if (me.isEmpty) return false;
@@ -854,7 +988,9 @@ class CallService extends ChangeNotifier {
       pendingIncoming = null;
       onIncomingCancelled?.call(activeCallId ?? '');
     }
-    await _cleanup(ended: true);
+    try {
+      await _cleanup(ended: true).timeout(const Duration(seconds: 3));
+    } catch (_) {}
     notifyListeners();
   }
 
@@ -904,7 +1040,7 @@ class CallService extends ChangeNotifier {
       renderer.srcObject = null;
     } catch (_) {}
     try {
-      await renderer.dispose();
+      await renderer.dispose().timeout(const Duration(seconds: 2));
     } catch (_) {}
   }
 
@@ -912,11 +1048,11 @@ class CallService extends ChangeNotifier {
     if (stream == null) return;
     for (final MediaStreamTrack track in stream.getTracks()) {
       try {
-        await track.stop();
+        await track.stop().timeout(const Duration(seconds: 2));
       } catch (_) {}
     }
     try {
-      await stream.dispose();
+      await stream.dispose().timeout(const Duration(seconds: 2));
     } catch (_) {}
   }
 
@@ -925,10 +1061,10 @@ class CallService extends ChangeNotifier {
     pc.onTrack = null;
     pc.onConnectionState = null;
     try {
-      await pc.close();
+      await pc.close().timeout(const Duration(seconds: 2));
     } catch (_) {}
     try {
-      await pc.dispose();
+      await pc.dispose().timeout(const Duration(seconds: 2));
     } catch (_) {}
   }
 
@@ -973,27 +1109,16 @@ class CallService extends ChangeNotifier {
     _callTimer = null;
     final Map<String, RTCPeerConnection> peers = Map<String, RTCPeerConnection>.from(_peers);
     _peers.clear();
-    for (final RTCPeerConnection pc in peers.values) {
-      await _closePeer(pc);
-    }
     final List<RTCVideoRenderer> remoteRenderers =
         List<RTCVideoRenderer>.from(_remoteRenderers.values);
     _remoteRenderers.clear();
-    for (final RTCVideoRenderer renderer in remoteRenderers) {
-      await _disposeRenderer(renderer);
-    }
     final List<MediaStream> remoteStreams = List<MediaStream>.from(_remoteStreams.values);
     _remoteStreams.clear();
-    for (final MediaStream stream in remoteStreams) {
-      await _disposeStream(stream);
-    }
     final MediaStream? local = _localStream;
     _localStream = null;
-    await _disposeStream(local);
     final RTCVideoRenderer? localRenderer = _localRenderer;
     _localRenderer = null;
     _renderersInitialized = false;
-    await _disposeRenderer(localRenderer);
     _pendingIce.clear();
     _remoteDescSet.clear();
     _peerNames.clear();
@@ -1008,7 +1133,20 @@ class CallService extends ChangeNotifier {
       peerId = null;
       if (!ended) peerName = '';
     }
-    await SupabaseService.unsubscribeCallSignals();
+    for (final RTCPeerConnection pc in peers.values) {
+      await _closePeer(pc);
+    }
+    for (final RTCVideoRenderer renderer in remoteRenderers) {
+      await _disposeRenderer(renderer);
+    }
+    for (final MediaStream stream in remoteStreams) {
+      await _disposeStream(stream);
+    }
+    await _disposeStream(local);
+    await _disposeRenderer(localRenderer);
+    try {
+      await SupabaseService.unsubscribeCallSignals().timeout(const Duration(seconds: 2));
+    } catch (_) {}
     if (_listening && (_userId ?? '').isNotEmpty) {
       SupabaseService.subscribeCallSignals(userId: _userId!, onSignal: _onSignalRow);
     }

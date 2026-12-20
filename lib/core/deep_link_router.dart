@@ -168,7 +168,7 @@ CircleThread? _directThreadFor(PimpoController controller, String userId) {
 void _openProfile(BuildContext context, PimpoController controller, String userId) {
   final UserProfile? profile = controller.profiles[userId];
   if (profile == null) {
-    controller.selectTab(4);
+    controller.selectTab(0);
     return;
   }
   showUserProfileSheet(

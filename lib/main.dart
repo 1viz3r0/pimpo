@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:ui' show PointerDeviceKind;
+import 'dart:ui' show PlatformDispatcher, PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +11,7 @@ import 'core/deep_link_router.dart';
 import 'core/music_player_service.dart';
 import 'core/music_widgets.dart';
 import 'core/notification_service.dart';
+import 'core/playlist_service.dart';
 import 'core/supabase_service.dart';
 import 'core/theme.dart';
 import 'core/update_checker.dart';
@@ -27,20 +28,44 @@ import 'screens/profile_screen.dart';
 import 'screens/radar_screen.dart';
 
 Future<void> main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setSystemUIOverlayStyle(
-    const SystemUiOverlayStyle(
-      statusBarColor: Colors.transparent,
-      systemNavigationBarColor: Colors.transparent,
-    ),
-  );
-  await NotificationService.init();
-  await SupabaseService.init();
-  final SharedPreferences prefs = await SharedPreferences.getInstance();
-  final PimpoController controller = PimpoController(prefs);
-  await controller.init();
-  MusicPlayerService.instance.bind(controller);
-  runApp(PimpoApp(controller: controller));
+  await runZonedGuarded<Future<void>>(() async {
+    WidgetsFlutterBinding.ensureInitialized();
+    FlutterError.onError = (FlutterErrorDetails details) {
+      FlutterError.presentError(details);
+      debugPrint('Pimpo Flutter error: ${details.exceptionAsString()}');
+    };
+    PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+      debugPrint('Pimpo platform error: $error');
+      return true;
+    };
+    SystemChrome.setSystemUIOverlayStyle(
+      const SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        systemNavigationBarColor: Colors.transparent,
+      ),
+    );
+    try {
+      await NotificationService.init();
+    } catch (error) {
+      debugPrint('Pimpo notifications init skipped: $error');
+    }
+    try {
+      await SupabaseService.init();
+    } catch (error) {
+      debugPrint('Pimpo sync init skipped: $error');
+    }
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final PimpoController controller = PimpoController(prefs);
+    try {
+      await controller.init();
+    } catch (error) {
+      debugPrint('Pimpo controller init recovered: $error');
+    }
+    MusicPlayerService.instance.bind(controller);
+    runApp(PimpoApp(controller: controller));
+  }, (Object error, StackTrace stack) {
+    debugPrint('Pimpo uncaught error: $error');
+  });
 }
 
 final GlobalKey<NavigatorState> pimpoNavigatorKey = GlobalKey<NavigatorState>();
@@ -177,7 +202,7 @@ class PimpoShell extends StatefulWidget {
 }
 
 class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
-  final List<Widget?> _pages = List<Widget?>.filled(6, null);
+  final List<Widget?> _pages = List<Widget?>.filled(5, null);
   bool _incomingDialogOpen = false;
 
   @override
@@ -192,6 +217,8 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
       displayName: widget.controller.identity.name,
       handle: widget.controller.handle,
     );
+    unawaited(MusicPlayerService.instance.ensureKeepAlive());
+    unawaited(PlaylistService.instance.load());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         widget.controller.startMesh();
@@ -305,8 +332,6 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
         return ActivityScreen(controller: c);
       case 3:
         return RadarScreen(controller: c);
-      case 4:
-        return ProfileScreen(controller: c);
       default:
         return ChillScreen(controller: c);
     }
@@ -318,7 +343,7 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
     return ListenableBuilder(
       listenable: c,
       builder: (BuildContext context, Widget? _) {
-        final int tab = c.tabIndex.clamp(0, 5);
+        final int tab = c.tabIndex.clamp(0, 4);
         _pages[tab] ??= _screenFor(tab);
         return Scaffold(
           backgroundColor: context.pBg,
@@ -384,8 +409,39 @@ class _TopBar extends StatelessWidget {
 
   final PimpoController controller;
 
+  void _openProfile(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext routeContext) => Scaffold(
+          backgroundColor: routeContext.pBg,
+          appBar: AppBar(
+            backgroundColor: routeContext.pBg,
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            leading: IconButton(
+              icon: const Icon(Icons.arrow_back_rounded, size: 21),
+              onPressed: () => Navigator.of(routeContext).pop(),
+            ),
+            title: Text(
+              'PROFILE',
+              style: routeContext.pMono(
+                size: 12.5,
+                weight: FontWeight.w900,
+                color: routeContext.pInk,
+                letterSpacing: 1.0,
+              ),
+            ),
+          ),
+          body: SafeArea(top: false, child: ProfileScreen(controller: controller)),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final UserProfile? me = controller.myProfile;
+    final bool adminRing = controller.isAdmin && controller.adminMode;
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 5, 8, 5),
       decoration: BoxDecoration(
@@ -394,20 +450,87 @@ class _TopBar extends StatelessWidget {
       ),
       child: Row(
         children: <Widget>[
-          const PimpoLogo(iconSize: 23),
+          const PimpoLogo(iconSize: 24),
           const SizedBox(width: 7),
           Container(
             width: 8,
             height: 8,
             decoration: BoxDecoration(
-              color: pimpoPresenceInfo(controller.myProfile).state == PresenceState.online
+              color: pimpoPresenceInfo(me).state == PresenceState.online
                   ? PimpoColors.mint
                   : Colors.transparent,
               shape: BoxShape.circle,
               border: Border.all(color: PimpoColors.mint, width: 1.6),
             ),
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Center(
+              child: ListenableBuilder(
+                listenable: MusicPlayerService.instance,
+                builder: (BuildContext context, Widget? _) {
+                  final bool playing = MusicPlayerService.instance.playing;
+                  return Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () => controller.selectTab(4),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 220),
+                        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: playing
+                                ? const <Color>[Color(0xFF2563EB), Color(0xFF8B5CF6)]
+                                : (context.pDark
+                                    ? const <Color>[Color(0xFF1B1B22), Color(0xFF24242E)]
+                                    : const <Color>[Color(0xFFF2F0EA), Color(0xFFE7E3DA)]),
+                          ),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: playing
+                                ? PimpoColors.mint.withValues(alpha: 0.7)
+                                : context.pLine,
+                            width: 1.2,
+                          ),
+                          boxShadow: playing
+                              ? <BoxShadow>[
+                                  BoxShadow(
+                                    color: PimpoColors.cobalt.withValues(alpha: 0.32),
+                                    blurRadius: 14,
+                                    offset: const Offset(0, 4),
+                                  ),
+                                ]
+                              : null,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            const Text('🎵', style: TextStyle(fontSize: 13)),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Chill',
+                              style: context.pStyle(
+                                size: 12.5,
+                                weight: FontWeight.w900,
+                                color: playing ? Colors.white : context.pInk,
+                                letterSpacing: 0.3,
+                              ),
+                            ),
+                            if (playing) ...<Widget>[
+                              const SizedBox(width: 7),
+                              const _ChillEqualizer(),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+          const SizedBox(width: 4),
           if (controller.isAdmin) ...<Widget>[
             ZineStamp(
               label: 'ADMIN',
@@ -416,26 +539,101 @@ class _TopBar extends StatelessWidget {
               fontSize: 8,
               onTap: () => controller.setAdminMode(!controller.adminMode),
             ),
-            const SizedBox(width: 6),
-            Transform.scale(
-              scale: 0.82,
-              child: PimpoToggle(
-                value: controller.adminMode,
-                width: 38,
-                height: 22,
-                activeColor: PimpoColors.violet,
-                onChanged: controller.setAdminMode,
-              ),
-            ),
             const SizedBox(width: 4),
           ],
-          ZineStamp(
-            label: controller.isDarkMode ? 'LIGHT' : 'DARK',
-            color: context.pInk,
-            fontSize: 8,
+          InkWell(
+            borderRadius: BorderRadius.circular(999),
             onTap: controller.toggleTheme,
+            child: Padding(
+              padding: const EdgeInsets.all(6),
+              child: Icon(
+                controller.isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+                size: 18,
+                color: context.pMuted,
+              ),
+            ),
+          ),
+          const SizedBox(width: 2),
+          GestureDetector(
+            onTap: () => _openProfile(context),
+            child: Container(
+              padding: const EdgeInsets.all(2),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: adminRing ? PimpoColors.violet : context.pLine,
+                  width: adminRing ? 2.2 : 1,
+                ),
+                boxShadow: adminRing
+                    ? <BoxShadow>[
+                        BoxShadow(
+                          color: PimpoColors.violet.withValues(alpha: 0.45),
+                          blurRadius: 8,
+                        ),
+                      ]
+                    : null,
+              ),
+              child: AvatarCircle(
+                name: me?.displayName ?? controller.displayName,
+                size: 32,
+                imageUrl: me?.avatarUrl ?? '',
+                cacheKey: controller.selfId,
+              ),
+            ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ChillEqualizer extends StatefulWidget {
+  const _ChillEqualizer();
+
+  @override
+  State<_ChillEqualizer> createState() => _ChillEqualizerState();
+}
+
+class _ChillEqualizerState extends State<_ChillEqualizer> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 720),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (BuildContext context, Widget? _) {
+        final double t = _controller.value;
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: <Widget>[
+            _bar(5 + 7 * t),
+            const SizedBox(width: 2),
+            _bar(11 - 5 * t),
+            const SizedBox(width: 2),
+            _bar(6 + 6 * (1 - t)),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _bar(double height) {
+    return Container(
+      width: 2.5,
+      height: height,
+      decoration: BoxDecoration(
+        color: PimpoColors.mint,
+        borderRadius: BorderRadius.circular(2),
       ),
     );
   }
@@ -493,13 +691,12 @@ class _BottomNav extends StatelessWidget {
 
   final PimpoController controller;
 
-  static const List<String> _labels = <String>['Home', 'Chat', 'Activity', 'Radar', 'Me', 'Chill'];
+  static const List<String> _labels = <String>['Home', 'Chat', 'Activity', 'Radar', 'Chill'];
   static const List<IconData> _icons = <IconData>[
     Icons.home_rounded,
     Icons.chat_bubble_rounded,
     Icons.bolt_rounded,
     Icons.radar_rounded,
-    Icons.person_rounded,
     Icons.nightlife_rounded,
   ];
 
@@ -545,7 +742,7 @@ class _BottomNav extends StatelessWidget {
             color: Colors.transparent,
             child: Row(
               children: <Widget>[
-                for (int i = 0; i < 6; i++)
+                for (int i = 0; i < 5; i++)
                   Expanded(
                     child: _NavItem(
                       label: _labels[i],
