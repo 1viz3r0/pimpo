@@ -726,17 +726,23 @@ class ZinePolaroid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bool dark = context.pDark;
     return Container(
       width: width,
       height: height,
       padding: padding,
       decoration: BoxDecoration(
-        color: const Color(0xFFFFFFFF),
+        color: dark ? const Color(0xFF141418) : const Color(0xFFFFFFFF),
         borderRadius: BorderRadius.circular(3),
-        border: Border.all(color: PimpoColors.inkShadow, width: 2),
-        boxShadow: const <BoxShadow>[
-          BoxShadow(color: PimpoColors.inkShadow, offset: Offset(3, 3), blurRadius: 0),
-        ],
+        border: Border.all(
+          color: dark ? const Color(0xFF26262E) : PimpoColors.inkShadow,
+          width: dark ? 1.0 : 2.0,
+        ),
+        boxShadow: dark
+            ? const <BoxShadow>[]
+            : const <BoxShadow>[
+                BoxShadow(color: PimpoColors.inkShadow, offset: Offset(3, 3), blurRadius: 0),
+              ],
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,

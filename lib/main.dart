@@ -375,28 +375,53 @@ class _BottomNav extends StatelessWidget {
       unread += thread.unread;
     }
     final int activity = controller.visibleActivityItems.length;
-    return Container(
-      decoration: BoxDecoration(
-        color: context.pCard,
-        border: Border(top: BorderSide(color: context.pLine, width: context.pBorderWidth)),
-      ),
-      child: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: 56,
-          child: Row(
-            children: <Widget>[
-              for (int i = 0; i < 5; i++)
-                Expanded(
-                  child: _NavItem(
-                    label: _labels[i],
-                    icon: _icons[i],
-                    selected: controller.tabIndex == i,
-                    badge: i == 1 ? unread : (i == 2 ? activity : 0),
-                    onTap: () => controller.selectTab(i),
+    final bool dark = context.pDark;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+        child: Container(
+          height: 58,
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: dark ? const Color(0xFF141418) : const Color(0xFFFFFFFF),
+            borderRadius: BorderRadius.circular(28),
+            border: Border.all(
+              color: dark ? const Color(0xFF26262E) : const Color(0xFF111111),
+              width: dark ? 1.0 : 1.5,
+            ),
+            boxShadow: dark
+                ? <BoxShadow>[
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.35),
+                      blurRadius: 18,
+                      offset: const Offset(0, 6),
+                    ),
+                  ]
+                : const <BoxShadow>[
+                    BoxShadow(
+                      color: Color(0xFF111111),
+                      offset: Offset(2, 2),
+                      blurRadius: 0,
+                    ),
+                  ],
+          ),
+          child: Material(
+            color: Colors.transparent,
+            child: Row(
+              children: <Widget>[
+                for (int i = 0; i < 5; i++)
+                  Expanded(
+                    child: _NavItem(
+                      label: _labels[i],
+                      icon: _icons[i],
+                      selected: controller.tabIndex == i,
+                      badge: i == 1 ? unread : (i == 2 ? activity : 0),
+                      onTap: () => controller.selectTab(i),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -427,21 +452,28 @@ class _NavItem extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: <Widget>[
-          Container(width: 22, height: 3, color: selected ? PimpoColors.cobalt : Colors.transparent),
-          const SizedBox(height: 3),
           Stack(
             clipBehavior: Clip.none,
             children: <Widget>[
-              Icon(icon, size: 19, color: tone),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? PimpoColors.cobalt.withValues(alpha: context.pDark ? 0.22 : 0.1)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Icon(icon, size: 19, color: tone),
+              ),
               if (badge > 0)
                 Positioned(
-                  right: -7,
+                  right: -4,
                   top: -4,
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 3.5, vertical: 1),
                     decoration: BoxDecoration(
                       color: PimpoColors.vermilion,
-                      borderRadius: BorderRadius.circular(2),
+                      borderRadius: BorderRadius.circular(999),
                     ),
                     child: Text(
                       badge > 99 ? '99+' : '$badge',
@@ -455,7 +487,7 @@ class _NavItem extends StatelessWidget {
           Text(
             label.toUpperCase(),
             style: context.pMono(
-              size: 8,
+              size: 7.5,
               weight: selected ? FontWeight.w900 : FontWeight.w700,
               color: tone,
               letterSpacing: 0.4,

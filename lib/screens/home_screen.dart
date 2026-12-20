@@ -30,76 +30,461 @@ class HomeScreen extends StatelessWidget {
       listenable: controller,
       builder: (BuildContext context, Widget? _) {
         final List<PulsePost> posts = controller.pulsePosts;
-        return RefreshIndicator(
-          color: PimpoColors.cobalt,
-          backgroundColor: context.pCard,
-          onRefresh: controller.refresh,
-          child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-          slivers: <Widget>[
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Container(width: 5, height: 20, color: PimpoColors.cobalt),
-                        const SizedBox(width: 7),
-                        Text(
-                          'PIMPO // HOME',
-                          style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
+        return Stack(
+          children: <Widget>[
+            RefreshIndicator(
+              color: PimpoColors.cobalt,
+              backgroundColor: context.pCard,
+              onRefresh: controller.refresh,
+              child: CustomScrollView(
+                physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+                slivers: <Widget>[
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              Container(width: 5, height: 20, color: PimpoColors.cobalt),
+                              const SizedBox(width: 7),
+                              Text(
+                                'PIMPO // HOME',
+                                style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          _Greeting(controller: controller),
+                          const SizedBox(height: 14),
+                          _HangoutDropsSection(controller: controller, onOpenProfile: _openProfile),
+                          const SizedBox(height: 16),
+                          const V8SectionHeader(
+                            title: 'Live feed',
+                            accent: PimpoColors.cobalt,
+                            icon: Icons.dynamic_feed_rounded,
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (posts.isEmpty)
+                    const SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(14, 4, 14, 20),
+                        child: V8EmptyHint(
+                          icon: Icons.waves_rounded,
+                          title: 'No posts',
                         ),
-                      ],
+                      ),
+                    )
+                  else
+                    SliverList.builder(
+                      itemCount: posts.length,
+                      itemBuilder: (BuildContext context, int index) {
+                        final PulsePost post = posts[index];
+                        return Padding(
+                          padding: EdgeInsets.fromLTRB(14, 0, 14, index == posts.length - 1 ? 18 : 10),
+                          child: _PostCard(
+                            controller: controller,
+                            post: post,
+                            onOpenProfile: _openProfile,
+                          ),
+                        );
+                      },
                     ),
-                    const SizedBox(height: 12),
-                    _Greeting(controller: controller),
-                    const SizedBox(height: 14),
-                    _HangoutDropsSection(controller: controller, onOpenProfile: _openProfile),
-                    const SizedBox(height: 16),
-                    _Composer(controller: controller),
-                    const SizedBox(height: 16),
-                    const V8SectionHeader(
-                      title: 'Live feed',
-                      accent: PimpoColors.cobalt,
-                      icon: Icons.dynamic_feed_rounded,
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                ),
+                  const SliverToBoxAdapter(child: SizedBox(height: 92)),
+                ],
               ),
             ),
-            if (posts.isEmpty)
-              const SliverToBoxAdapter(
-                child: Padding(
-                  padding: EdgeInsets.fromLTRB(14, 4, 14, 20),
-                  child: V8EmptyHint(
-                    icon: Icons.waves_rounded,
-                    title: 'No posts',
-                  ),
-                ),
-              )
-            else
-              SliverList.builder(
-                itemCount: posts.length,
-                itemBuilder: (BuildContext context, int index) {
-                  final PulsePost post = posts[index];
-                  return Padding(
-                    padding: EdgeInsets.fromLTRB(14, 0, 14, index == posts.length - 1 ? 18 : 10),
-                    child: _PostCard(
-                      controller: controller,
-                      post: post,
-                      onOpenProfile: _openProfile,
-                    ),
-                  );
-                },
-              ),
-            const SliverToBoxAdapter(child: SizedBox(height: 26)),
+            Positioned(
+              right: 16,
+              bottom: 16,
+              child: _QuickDropFab(controller: controller),
+            ),
           ],
-          ),
         );
       },
+    );
+  }
+}
+
+Future<void> showQuickDropSheet(BuildContext context, PimpoController controller) async {
+  final String? action = await showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (BuildContext sheetContext) {
+      final bool dark = sheetContext.pDark;
+      return Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheetContext).bottom),
+        child: SafeArea(
+          top: false,
+          child: Container(
+            margin: const EdgeInsets.all(12),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+            decoration: BoxDecoration(
+              color: sheetContext.pCard,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: sheetContext.pLine, width: sheetContext.pBorderWidth),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Container(width: 5, height: 18, color: PimpoColors.cobalt),
+                    const SizedBox(width: 8),
+                    Text(
+                      'QUICK DROP',
+                      style: sheetContext.pMono(size: 11, weight: FontWeight.w900, color: sheetContext.pInk, letterSpacing: 1.0),
+                    ),
+                    const Spacer(),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () => Navigator.of(sheetContext).pop(),
+                      child: Padding(
+                        padding: const EdgeInsets.all(5),
+                        child: Icon(Icons.close_rounded, size: 18, color: sheetContext.pMuted),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                GridView.count(
+                  crossAxisCount: 2,
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  mainAxisSpacing: 10,
+                  crossAxisSpacing: 10,
+                  childAspectRatio: 1.42,
+                  children: <Widget>[
+                    _QuickDropTile(
+                      icon: Icons.auto_awesome_rounded,
+                      label: 'Flash Story',
+                      subtitle: 'Quick timer story',
+                      color: PimpoColors.marigold,
+                      dark: dark,
+                      onTap: () => Navigator.of(sheetContext).pop('story'),
+                    ),
+                    _QuickDropTile(
+                      icon: Icons.local_fire_department_rounded,
+                      label: 'Hangout Drop',
+                      subtitle: 'Invite people out',
+                      color: PimpoColors.vermilion,
+                      dark: dark,
+                      onTap: () => Navigator.of(sheetContext).pop('hangout'),
+                    ),
+                    _QuickDropTile(
+                      icon: Icons.music_note_rounded,
+                      label: 'Vibe Note',
+                      subtitle: '60-char status',
+                      color: PimpoColors.highlighter,
+                      dark: dark,
+                      onTap: () => Navigator.of(sheetContext).pop('vibe'),
+                    ),
+                    _QuickDropTile(
+                      icon: Icons.photo_camera_rounded,
+                      label: 'Photo Post',
+                      subtitle: 'Share to the feed',
+                      color: PimpoColors.cobalt,
+                      dark: dark,
+                      onTap: () => Navigator.of(sheetContext).pop('post'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+  if (!context.mounted || action == null) return;
+  switch (action) {
+    case 'story':
+      await _composeStory(context, controller);
+      break;
+    case 'hangout':
+      await _composeHangout(context, controller);
+      break;
+    case 'vibe':
+      await _composeVibeNote(context, controller);
+      break;
+    case 'post':
+      await _composePhotoPost(context, controller);
+      break;
+  }
+}
+
+Future<void> _composeHangout(BuildContext context, PimpoController controller) async {
+  final ({String title, String place, String note, int ttl})? result =
+      await showModalBottomSheet<({String title, String place, String note, int ttl})>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (BuildContext sheetContext) => const _DropComposer(),
+  );
+  if (result == null) return;
+  final HangoutDrop? drop = await controller.createHangoutDrop(
+    title: result.title,
+    place: result.place,
+    note: result.note,
+    ttlHours: result.ttl,
+  );
+  if (!context.mounted) return;
+  showPimpoToast(context, drop == null ? 'Could not drop this hangout.' : 'Hangout drop is live.', coral: drop == null);
+}
+
+Future<void> _composeVibeNote(BuildContext context, PimpoController controller) async {
+  final String? text = await showV8TextSheet(
+    context,
+    title: 'Set a Vibe Note',
+    hint: 'Write a vibe note',
+    maxLength: 60,
+    maxLines: 2,
+    saveLabel: 'Post note',
+  );
+  if (text == null || text.trim().isEmpty) return;
+  final VibeNote? note = await controller.addVibeNote(text);
+  if (!context.mounted) return;
+  showPimpoToast(context, note == null ? 'Could not add note.' : 'Vibe Note posted.', coral: note == null);
+}
+
+Future<void> _composePhotoPost(BuildContext context, PimpoController controller) async {
+  final bool? posted = await showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (BuildContext sheetContext) => _Composer(controller: controller),
+  );
+  if (posted == true && context.mounted) showPimpoToast(context, 'Posted.');
+}
+
+Future<void> _composeStory(BuildContext context, PimpoController controller) async {
+  final TextEditingController caption = TextEditingController();
+  String? photo;
+  int ttl = 60;
+  const List<(String, int)> options = <(String, int)>[
+    ('1 min', 1),
+    ('5 min', 5),
+    ('15 min', 15),
+    ('1 hour', 60),
+    ('6 hours', 360),
+    ('24 hours', 1440),
+  ];
+  final bool? save = await showModalBottomSheet<bool>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (BuildContext sheetContext) {
+      return Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheetContext).bottom),
+        child: SafeArea(
+          top: false,
+          child: Container(
+            margin: const EdgeInsets.all(12),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+            decoration: BoxDecoration(
+              color: sheetContext.pCard,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: sheetContext.pLine, width: sheetContext.pBorderWidth),
+            ),
+            child: StatefulBuilder(
+              builder: (BuildContext context, StateSetter setSheetState) {
+                return SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          const Icon(Icons.auto_awesome_rounded, size: 18, color: PimpoColors.marigold),
+                          const SizedBox(width: 7),
+                          Text('Flash Story', style: context.pStyle(size: 16, weight: FontWeight.w800)),
+                          const Spacer(),
+                          Text('${caption.text.length}/180', style: context.pMono(size: 9.5, color: context.pMuted)),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: caption,
+                        maxLength: 180,
+                        maxLines: 3,
+                        autofocus: true,
+                        onChanged: (_) => setSheetState(() {}),
+                        decoration: const InputDecoration(
+                          hintText: 'What is happening right now?',
+                          counterText: '',
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: <Widget>[
+                          V8PillButton(
+                            label: photo == null ? 'ADD PHOTO' : 'CHANGE PHOTO',
+                            icon: Icons.add_a_photo_rounded,
+                            color: PimpoColors.cobalt,
+                            height: 34,
+                            fontSize: 10,
+                            onTap: () async {
+                              final String? picked = await pickPimpoPhotoBase64(sheetContext);
+                              if (picked != null && sheetContext.mounted) {
+                                setSheetState(() => photo = picked);
+                              }
+                            },
+                          ),
+                          if (photo != null) ...<Widget>[
+                            const SizedBox(width: 8),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(3),
+                              child: SizedBox(
+                                width: 52,
+                                height: 40,
+                                child: buildPimpoPhoto(photoBase64: photo) ?? const SizedBox.shrink(),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            InkWell(
+                              onTap: () => setSheetState(() => photo = null),
+                              child: Icon(Icons.close_rounded, size: 18, color: sheetContext.pMuted),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Text('Expires after', style: context.pMono(size: 9.5, weight: FontWeight.w700, color: context.pMuted)),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: <Widget>[
+                          for (final (String label, int minutes) in options)
+                            V8PillButton(
+                              label: label,
+                              color: PimpoColors.marigold,
+                              filled: ttl == minutes,
+                              height: 30,
+                              fontSize: 10,
+                              onTap: () => setSheetState(() => ttl = minutes),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                      GradientButton(
+                        label: 'POST STORY',
+                        icon: Icons.bolt_rounded,
+                        height: 44,
+                        expand: true,
+                        onPressed: () => Navigator.of(context).pop(true),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+    },
+  );
+  final String text = caption.text.trim();
+  caption.dispose();
+  if (save == true && (text.isNotEmpty || photo != null)) {
+    await controller.createStory(rawCaption: text, ttlMinutes: ttl, photoBase64: photo);
+    if (context.mounted) showPimpoToast(context, 'Story posted.');
+  }
+}
+
+class _QuickDropFab extends StatelessWidget {
+  const _QuickDropFab({required this.controller});
+
+  final PimpoController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: PimpoColors.cobalt,
+      shape: const CircleBorder(),
+      elevation: 4,
+      shadowColor: Colors.black54,
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: () => showQuickDropSheet(context, controller),
+        child: const SizedBox(
+          width: 56,
+          height: 56,
+          child: Icon(Icons.add_rounded, size: 30, color: Colors.white),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickDropTile extends StatelessWidget {
+  const _QuickDropTile({
+    required this.icon,
+    required this.label,
+    required this.subtitle,
+    required this.color,
+    required this.dark,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final String subtitle;
+  final Color color;
+  final bool dark;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: dark ? const Color(0xFF1C1C22) : context.pCardAlt,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: context.pLine, width: context.pBorderWidth),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: dark ? 0.2 : 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, size: 18, color: color),
+              ),
+              const Spacer(),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.pStyle(size: 12.5, weight: FontWeight.w800, color: context.pInk),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: context.pMono(size: 8, color: context.pMuted),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -169,24 +554,7 @@ class _HangoutDropsSection extends StatelessWidget {
   final PimpoController controller;
   final void Function(BuildContext, UserProfile?) onOpenProfile;
 
-  Future<void> _create(BuildContext context) async {
-    final ({String title, String place, String note, int ttl})? result =
-        await showModalBottomSheet<({String title, String place, String note, int ttl})>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (BuildContext sheetContext) => const _DropComposer(),
-    );
-    if (result == null) return;
-    final HangoutDrop? drop = await controller.createHangoutDrop(
-      title: result.title,
-      place: result.place,
-      note: result.note,
-      ttlHours: result.ttl,
-    );
-    if (!context.mounted) return;
-    showPimpoToast(context, drop == null ? 'Could not drop this hangout.' : 'Hangout drop is live.', coral: drop == null);
-  }
+  Future<void> _create(BuildContext context) => _composeHangout(context, controller);
 
   Future<void> _edit(BuildContext context, HangoutDrop drop) async {
     final ({String title, String place, String note, int ttl})? result =
@@ -208,7 +576,8 @@ class _HangoutDropsSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final List<HangoutDrop> drops = controller.activeHangoutDrops;
+    final List<HangoutDrop> drops = List<HangoutDrop>.from(controller.activeHangoutDrops)
+      ..sort((HangoutDrop a, HangoutDrop b) => b.createdAt.compareTo(a.createdAt));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -228,14 +597,167 @@ class _HangoutDropsSection extends StatelessWidget {
         else
           Column(
             children: <Widget>[
-              for (final HangoutDrop drop in drops.take(3))
+              _DropHeroCard(
+                controller: controller,
+                drop: drops.first,
+                onEdit: () => _edit(context, drops.first),
+                onOpenProfile: onOpenProfile,
+              ),
+              for (final HangoutDrop drop in drops.skip(1).take(2))
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.only(top: 10),
                   child: _DropCard(controller: controller, drop: drop, onEdit: () => _edit(context, drop), onOpenProfile: onOpenProfile),
                 ),
             ],
           ),
       ],
+    );
+  }
+}
+
+class _DropHeroCard extends StatelessWidget {
+  const _DropHeroCard({
+    required this.controller,
+    required this.drop,
+    required this.onEdit,
+    required this.onOpenProfile,
+  });
+
+  final PimpoController controller;
+  final HangoutDrop drop;
+  final VoidCallback onEdit;
+  final void Function(BuildContext, UserProfile?) onOpenProfile;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool joined = drop.hasAttendee(controller.selfId);
+    final bool own = drop.authorId == controller.selfId;
+    final bool canManage = own || controller.adminMode;
+    final bool dark = context.pDark;
+    final Color accent = PimpoColors.vermilion;
+    return ZineTicket(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+      notchY: 0.85,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: dark ? 0.2 : 0.12),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: accent.withValues(alpha: 0.65), width: 1),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(Icons.local_fire_department_rounded, size: 12, color: accent),
+                    const SizedBox(width: 4),
+                    Text(
+                      'LATEST PUBLIC DROP',
+                      style: context.pMono(size: 7.5, weight: FontWeight.w900, color: accent, letterSpacing: 0.5),
+                    ),
+                  ],
+                ),
+              ),
+              const Spacer(),
+              if (canManage) ...<Widget>[
+                ZineStamp(label: 'EDIT', color: PimpoColors.violet, fontSize: 7.5, onTap: onEdit),
+                const SizedBox(width: 4),
+                ZineStamp(
+                  label: 'DEL',
+                  color: PimpoColors.vermilion,
+                  fontSize: 7.5,
+                  onTap: () async {
+                    final bool confirm = await showV8Confirm(
+                      context,
+                      title: 'Delete hangout?',
+                      message: 'Remove this hangout for everyone.',
+                      confirmLabel: 'Delete',
+                    );
+                    if (!confirm) return;
+                    final bool ok = await controller.deleteHangoutDrop(drop.id);
+                    if (context.mounted) {
+                      showPimpoToast(context, ok ? 'Hangout removed.' : 'Could not remove hangout.', coral: !ok);
+                    }
+                  },
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            drop.title.toUpperCase(),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: context.pStyle(size: 20, weight: FontWeight.w900, letterSpacing: -0.3, height: 1.05),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: <Widget>[
+              Icon(Icons.place_rounded, size: 13, color: context.pMuted),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  drop.place,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.pStyle(size: 12, weight: FontWeight.w700, color: context.pMuted),
+                ),
+              ),
+              const SizedBox(width: 8),
+              InkWell(
+                onTap: () => onOpenProfile(context, controller.profiles[drop.authorId]),
+                child: Text(
+                  'by ${drop.authorName}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: context.pMono(size: 8.5, weight: FontWeight.w700, color: context.pMuted),
+                ),
+              ),
+            ],
+          ),
+          if (drop.note.trim().isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(
+              drop.note,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: context.pStyle(size: 12.5, color: context.pInk, height: 1.35),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Container(height: 1, color: context.pLine),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              PimpoBadge(label: '${drop.attendeeCount} IN', color: PimpoColors.mint, icon: Icons.groups_rounded),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'ends ${pimpoClock(drop.expiresAt.toLocal())}',
+                  style: context.pMono(size: 8.5, color: context.pMuted),
+                ),
+              ),
+              V8PillButton(
+                label: joined ? "I'm in ✓" : "I'm in",
+                color: joined ? PimpoColors.mint : PimpoColors.cobalt,
+                filled: true,
+                height: 34,
+                fontSize: 10.5,
+                onTap: () async {
+                  final bool ok = await controller.toggleHangoutJoin(drop.id);
+                  if (context.mounted) {
+                    showPimpoToast(context, ok ? (joined ? 'You are out.' : 'You are in.') : 'Could not update hangout.', coral: !ok);
+                  }
+                },
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }
@@ -502,7 +1024,11 @@ class _ComposerState extends State<_Composer> {
 
   Future<void> _post() async {
     final String text = _text.text.trim();
-    if ((text.isEmpty && _photo == null) || _posting) return;
+    if (_posting) return;
+    if (text.isEmpty && _photo == null) {
+      showPimpoToast(context, 'Add a caption or photo.', coral: true);
+      return;
+    }
     setState(() => _posting = true);
     await widget.controller.createPulse(
       text,
@@ -510,100 +1036,102 @@ class _ComposerState extends State<_Composer> {
       photoBase64: _photo,
     );
     if (!mounted) return;
-    _text.clear();
-    setState(() {
-      _photo = null;
-      _posting = false;
-    });
-    showPimpoToast(context, 'Posted.');
+    Navigator.of(context).pop(true);
   }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.fromLTRB(12, 11, 12, 10),
-      decoration: context.pZineCard(radius: 4),
-      child: Column(
-        children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              AvatarCircle(name: widget.controller.displayName, size: 34),
-              const SizedBox(width: 9),
-              Expanded(
-                child: TextField(
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SafeArea(
+        top: false,
+        child: Container(
+          margin: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          decoration: BoxDecoration(
+            color: context.pCard,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: context.pLine, width: context.pBorderWidth),
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    const Icon(Icons.photo_camera_rounded, size: 18, color: PimpoColors.cobalt),
+                    const SizedBox(width: 7),
+                    Text('Photo post', style: context.pStyle(size: 16, weight: FontWeight.w800)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
                   controller: _text,
                   maxLength: 400,
                   maxLines: 4,
-                  minLines: 1,
+                  minLines: 2,
+                  autofocus: true,
                   decoration: const InputDecoration(
-                    hintText: 'What is happening nearby?',
+                    hintText: 'Add a caption…',
                     counterText: '',
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    contentPadding: EdgeInsets.only(top: 7),
                   ),
                 ),
-              ),
-            ],
-          ),
-          if (_photo != null) ...<Widget>[
-            const SizedBox(height: 8),
-            Stack(
-              children: <Widget>[
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(3),
-                  child: SizedBox(
-                    width: double.infinity,
-                    height: 150,
-                    child: buildPimpoPhoto(photoBase64: _photo) ?? const SizedBox.shrink(),
-                  ),
+                const SizedBox(height: 10),
+                Row(
+                  children: <Widget>[
+                    V8PillButton(
+                      label: _photo == null ? 'ADD PHOTO' : 'CHANGE PHOTO',
+                      icon: Icons.add_a_photo_rounded,
+                      color: PimpoColors.cobalt,
+                      height: 34,
+                      fontSize: 10,
+                      onTap: () async {
+                        final String? picked = await pickPimpoPhotoBase64(context);
+                        if (picked != null && mounted) setState(() => _photo = picked);
+                      },
+                    ),
+                    if (_photo != null) ...<Widget>[
+                      const SizedBox(width: 8),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(3),
+                        child: SizedBox(
+                          width: 52,
+                          height: 40,
+                          child: buildPimpoPhoto(photoBase64: _photo) ?? const SizedBox.shrink(),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      InkWell(
+                        onTap: () => setState(() => _photo = null),
+                        child: Icon(Icons.close_rounded, size: 18, color: context.pMuted),
+                      ),
+                    ],
+                  ],
                 ),
-                Positioned(
-                  right: 6,
-                  top: 6,
-                  child: InkWell(
-                    onTap: () => setState(() => _photo = null),
-                    child: Container(
-                      padding: const EdgeInsets.all(3),
-                      color: PimpoColors.inkShadow,
-                      child: const Icon(Icons.close_rounded, size: 15, color: Colors.white),
+                if (_photo != null) ...<Widget>[
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: SizedBox(
+                      width: double.infinity,
+                      height: 150,
+                      child: buildPimpoPhoto(photoBase64: _photo) ?? const SizedBox.shrink(),
                     ),
                   ),
+                ],
+                const SizedBox(height: 14),
+                GradientButton(
+                  label: _posting ? 'POSTING…' : 'POST PHOTO',
+                  icon: Icons.send_rounded,
+                  height: 44,
+                  expand: true,
+                  onPressed: _posting ? null : _post,
                 ),
               ],
             ),
-          ],
-          const SizedBox(height: 6),
-          Row(
-            children: <Widget>[
-              ZineStamp(
-                label: (widget.controller.myArea.trim().isEmpty ? 'NEARBY' : widget.controller.myArea.trim()).toUpperCase(),
-                color: PimpoColors.mint,
-                fontSize: 8,
-              ),
-              const SizedBox(width: 6),
-              V8IconAction(
-                icon: _photo == null ? Icons.add_a_photo_rounded : Icons.photo_rounded,
-                tooltip: 'Add photo',
-                color: PimpoColors.cobalt,
-                onTap: () async {
-                  final String? picked = await pickPimpoPhotoBase64(context);
-                  if (picked != null && mounted) setState(() => _photo = picked);
-                },
-              ),
-              const Spacer(),
-              GradientButton(
-                label: _posting ? 'POSTING…' : 'POST',
-                icon: Icons.send_rounded,
-                height: 36,
-                fontSize: 11,
-                onPressed: _posting ? null : _post,
-              ),
-            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -699,144 +1227,205 @@ class _PostCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final UserProfile? author = controller.profiles[post.authorId];
+    final bool hasPhoto = (post.photoBase64 ?? '').isNotEmpty || (post.imageUrl ?? '').isNotEmpty;
     return GestureDetector(
       onLongPress: () => _quickReact(context),
       child: Container(
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
-      decoration: context.pZineCard(radius: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: () => onOpenProfile(context, author),
-                child: AvatarCircle(
-                  name: post.authorName,
-                  size: 36,
-                  imageBase64: author?.avatarBase64 ?? '',
-                ),
-              ),
-              const SizedBox(width: 9),
-              Expanded(
-                child: InkWell(
-                  onTap: () => onOpenProfile(context, author),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          Flexible(
-                            child: Text(
-                              post.authorName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: context.pStyle(size: 13, weight: FontWeight.w800),
-                            ),
-                          ),
-                          if (author?.isAdmin == true) ...<Widget>[
-                            const SizedBox(width: 5),
-                            const PimpoBadge(label: 'ADMIN', color: PimpoColors.violet, filled: true, fontSize: 8),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 1),
-                      Text(
-                        '${post.authorHandle.isEmpty ? '@${post.authorId}' : '@${post.authorHandle}'} · ${pimpoAgo(post.createdAt)}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: context.pMono(size: 8.8, color: context.pMuted),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (controller.adminMode || post.authorId == controller.selfId) ...<Widget>[
-                ZineStamp(label: 'EDIT', color: PimpoColors.violet, fontSize: 7.5, onTap: () => _adminEdit(context)),
-                const SizedBox(width: 4),
-                ZineStamp(label: 'DEL', color: PimpoColors.vermilion, fontSize: 7.5, onTap: () => _adminDelete(context)),
-              ],
-            ],
-          ),
-          if (post.text.trim().isNotEmpty) ...<Widget>[
-            const SizedBox(height: 9),
-            Text(post.text, style: context.pStyle(size: 13, height: 1.4)),
-          ],
-          if ((post.photoBase64 ?? '').isNotEmpty || (post.imageUrl ?? '').isNotEmpty) ...<Widget>[
-            const SizedBox(height: 9),
-            Container(
-              decoration: BoxDecoration(
-                border: Border.all(color: context.pLine, width: 1.5),
-              ),
-              child: _PostImage(post: post),
-            ),
-          ],
-          if (post.poll != null) ...<Widget>[
-            const SizedBox(height: 9),
-            _PollView(controller: controller, post: post),
-          ],
-          const SizedBox(height: 9),
-          Row(
-            children: <Widget>[
-              _FeedAction(
-                icon: post.likedByMe ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                label: '${post.likes}',
-                color: post.likedByMe ? PimpoColors.vermilion : context.pMuted,
-                onTap: () => controller.toggleLike(post.id),
-              ),
-              _FeedAction(
-                icon: Icons.mode_comment_outlined,
-                label: '${post.comments.length}',
-                color: context.pMuted,
-                onTap: () => _comments(context),
-              ),
-              _FeedAction(
-                icon: Icons.repeat_rounded,
-                label: '${post.relays}',
-                color: post.boostedByMe ? PimpoColors.jade : context.pMuted,
-                onTap: () => controller.boostPost(post.id),
-              ),
-              const Spacer(),
-              if (post.location.trim().isNotEmpty)
-                Text(
-                  post.location.toUpperCase(),
-                  style: context.pMono(size: 7.8, weight: FontWeight.w700, color: context.pMuted, letterSpacing: 0.4),
-                ),
-            ],
-          ),
-          if (post.reactions.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 5,
-              runSpacing: 4,
-              children: <Widget>[
-                for (final MapEntry<String, int> entry in post.reactions.entries)
+        clipBehavior: Clip.antiAlias,
+        decoration: context.pZineCard(radius: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+              child: Row(
+                children: <Widget>[
                   InkWell(
                     borderRadius: BorderRadius.circular(999),
-                    onTap: () => controller.toggleReaction(post.id, entry.key),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: context.pField,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(
-                          color: post.myReactions.contains(entry.key)
-                              ? PimpoColors.vermilion
-                              : context.pLine,
-                        ),
-                      ),
-                      child: Text(
-                        '${entry.key} ${entry.value}',
-                        style: context.pMono(size: 8.5, color: context.pInk),
+                    onTap: () => onOpenProfile(context, author),
+                    child: AvatarCircle(
+                      name: post.authorName,
+                      size: 36,
+                      imageBase64: author?.avatarBase64 ?? '',
+                    ),
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: InkWell(
+                      onTap: () => onOpenProfile(context, author),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              Flexible(
+                                child: Text(
+                                  post.authorName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: context.pStyle(size: 13, weight: FontWeight.w800),
+                                ),
+                              ),
+                              if (author?.isAdmin == true) ...<Widget>[
+                                const SizedBox(width: 5),
+                                const PimpoBadge(label: 'ADMIN', color: PimpoColors.violet, filled: true, fontSize: 8),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            '${post.authorHandle.isEmpty ? '@${post.authorId}' : '@${post.authorHandle}'} · ${pimpoAgo(post.createdAt)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.pMono(size: 8.8, color: context.pMuted),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-              ],
+                  if (controller.adminMode || post.authorId == controller.selfId) ...<Widget>[
+                    ZineStamp(label: 'EDIT', color: PimpoColors.violet, fontSize: 7.5, onTap: () => _adminEdit(context)),
+                    const SizedBox(width: 4),
+                    ZineStamp(label: 'DEL', color: PimpoColors.vermilion, fontSize: 7.5, onTap: () => _adminDelete(context)),
+                  ],
+                ],
+              ),
+            ),
+            if (post.text.trim().isNotEmpty) ...<Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 9, 12, 0),
+                child: Text(post.text, style: context.pStyle(size: 13, height: 1.4)),
+              ),
+            ],
+            if (hasPhoto) ...<Widget>[
+              const SizedBox(height: 10),
+              _PostImage(post: post),
+            ],
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  if (post.poll != null) ...<Widget>[
+                    const SizedBox(height: 9),
+                    _PollView(controller: controller, post: post),
+                  ],
+                  const SizedBox(height: 9),
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: <Widget>[
+                      _ReactionPill(
+                        emoji: '❤️',
+                        count: post.reactions['❤️'] ?? 0,
+                        active: post.myReactions.contains('❤️'),
+                        onTap: () => controller.toggleReaction(post.id, '❤️'),
+                      ),
+                      _ReactionPill(
+                        emoji: '🔥',
+                        count: post.reactions['🔥'] ?? 0,
+                        active: post.myReactions.contains('🔥'),
+                        onTap: () => controller.toggleReaction(post.id, '🔥'),
+                      ),
+                      _ReactionPill(
+                        emoji: '⚡',
+                        count: post.reactions['⚡'] ?? 0,
+                        active: post.myReactions.contains('⚡'),
+                        onTap: () => controller.toggleReaction(post.id, '⚡'),
+                      ),
+                      _ReactionPill(
+                        emoji: '💬',
+                        count: post.comments.length,
+                        active: false,
+                        onTap: () => _comments(context),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: <Widget>[
+                      _FeedAction(
+                        icon: post.likedByMe ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                        label: '${post.likes}',
+                        color: post.likedByMe ? PimpoColors.vermilion : context.pMuted,
+                        onTap: () => controller.toggleLike(post.id),
+                      ),
+                      _FeedAction(
+                        icon: Icons.mode_comment_outlined,
+                        label: '${post.comments.length}',
+                        color: context.pMuted,
+                        onTap: () => _comments(context),
+                      ),
+                      _FeedAction(
+                        icon: Icons.repeat_rounded,
+                        label: '${post.relays}',
+                        color: post.boostedByMe ? PimpoColors.jade : context.pMuted,
+                        onTap: () => controller.boostPost(post.id),
+                      ),
+                      const Spacer(),
+                      if (post.location.trim().isNotEmpty)
+                        Text(
+                          post.location.toUpperCase(),
+                          style: context.pMono(size: 7.8, weight: FontWeight.w700, color: context.pMuted, letterSpacing: 0.4),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ],
-        ],
+        ),
       ),
+    );
+  }
+}
+
+class _ReactionPill extends StatelessWidget {
+  const _ReactionPill({
+    required this.emoji,
+    required this.count,
+    required this.active,
+    required this.onTap,
+  });
+
+  final String emoji;
+  final int count;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool dark = context.pDark;
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: active ? PimpoColors.cobalt.withValues(alpha: dark ? 0.24 : 0.12) : context.pField,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: active ? PimpoColors.cobalt : context.pLine,
+            width: 1,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Text(emoji, style: const TextStyle(fontSize: 11.5, height: 1)),
+            if (count > 0) ...<Widget>[
+              const SizedBox(width: 4),
+              Text(
+                '$count',
+                style: context.pMono(
+                  size: 8.5,
+                  weight: FontWeight.w800,
+                  color: active ? PimpoColors.cobalt : context.pMuted,
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -853,7 +1442,7 @@ class _PostImage extends StatelessWidget {
       photoBase64: post.photoBase64,
       imageUrl: post.imageUrl,
       width: double.infinity,
-      height: 190,
+      height: 240,
     );
     return image ?? const SizedBox.shrink();
   }
