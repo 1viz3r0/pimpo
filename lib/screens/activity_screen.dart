@@ -176,6 +176,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
                   return Padding(
                     padding: EdgeInsets.fromLTRB(14, 0, 14, index == items.length - 1 ? 22 : 7),
                     child: _ActivityTile(
+                      controller: c,
                       item: item,
                       onOpen: () => _openItem(item),
                       onDismiss: () => c.dismissActivity(item.id),
@@ -297,8 +298,14 @@ class _ApprovalTile extends StatelessWidget {
 }
 
 class _ActivityTile extends StatelessWidget {
-  const _ActivityTile({required this.item, required this.onOpen, required this.onDismiss});
+  const _ActivityTile({
+    required this.controller,
+    required this.item,
+    required this.onOpen,
+    required this.onDismiss,
+  });
 
+  final PimpoController controller;
   final ActivityItem item;
   final VoidCallback onOpen;
   final VoidCallback onDismiss;
@@ -362,6 +369,27 @@ class _ActivityTile extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(item.body, maxLines: 2, overflow: TextOverflow.ellipsis, style: context.pStyle(size: 10.5, color: context.pMuted, height: 1.3)),
+                  if (item.incomingWave && !item.resolved) ...<Widget>[
+                    const SizedBox(height: 7),
+                    V8PillButton(
+                      label: 'Wave back',
+                      icon: Icons.waving_hand_rounded,
+                      color: PimpoColors.vermilion,
+                      filled: true,
+                      height: 27,
+                      fontSize: 9,
+                      onTap: () async {
+                        final bool ok = await controller.waveBack(item);
+                        if (context.mounted) {
+                          showPimpoToast(
+                            context,
+                            ok ? 'Waved back!' : 'Could not wave back right now.',
+                            coral: !ok,
+                          );
+                        }
+                      },
+                    ),
+                  ],
                 ],
               ),
             ),

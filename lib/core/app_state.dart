@@ -145,6 +145,7 @@ class ActivityItem {
     this.threadId = '',
     this.postId = '',
     this.friendRequestId = '',
+    this.incomingWave = false,
     this.resolved = false,
   });
 
@@ -159,6 +160,7 @@ class ActivityItem {
   final String threadId;
   final String postId;
   final String friendRequestId;
+  final bool incomingWave;
   bool resolved;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -173,6 +175,7 @@ class ActivityItem {
         'threadId': threadId,
         'postId': postId,
         'friendRequestId': friendRequestId,
+        'incomingWave': incomingWave,
         'resolved': resolved,
       };
 
@@ -197,6 +200,7 @@ class ActivityItem {
       threadId: (raw['threadId'] ?? '').toString(),
       postId: (raw['postId'] ?? '').toString(),
       friendRequestId: (raw['friendRequestId'] ?? '').toString(),
+      incomingWave: raw['incomingWave'] == true,
       resolved: raw['resolved'] == true,
     );
   }
@@ -879,6 +883,7 @@ class PimpoController extends ChangeNotifier {
   static const String _kShowDemo = 'pimpo_show_demo';
   static const String _kOfflineMesh = 'pimpo_offline_mesh';
   static const String _kLocation = 'pimpo_location_v1';
+  static const String _kWaveCooldowns = 'pimpo_wave_cooldowns_v1';
   static const String _kContacts = 'pimpo_contacts_v1';
   static const String _kOutbox = 'pimpo_outbox_v1';
   static const String _kShowOnRadar = 'pimpo_show_on_radar_v1';
@@ -1024,6 +1029,14 @@ class PimpoController extends ChangeNotifier {
   bool showOnRadar = false;
   double radarRadiusKm = 10;
   bool radarLocating = false;
+  double? myAccuracy;
+  DateTime? myLocationUpdatedAt;
+  bool _radarTabActive = false;
+  StreamSubscription<Position>? _positionStreamSub;
+  DateTime? _lastRadarPushAt;
+  double? _lastRadarPushLat;
+  double? _lastRadarPushLng;
+  bool _radarPushInFlight = false;
 
   // Auth verification
   bool awaitingVerification = false;
@@ -1044,7 +1057,7 @@ class PimpoController extends ChangeNotifier {
   final List<PulsePost> pulsePosts = <PulsePost>[];
   final List<VibeNote> vibeNotes = <VibeNote>[];
   final List<HangoutDrop> hangoutDrops = <HangoutDrop>[];
-  final Set<String> wavedUserIds = <String>{};
+  final Map<String, DateTime> _waveCooldowns = <String, DateTime>{};
 
   // Circles
   int circleTab = 0;
@@ -1134,7 +1147,20 @@ class PimpoController extends ChangeNotifier {
     }
     return false;
   }
-  bool hasWaved(String userId) => wavedUserIds.contains(userId);
+  bool hasWaved(String userId) => waveCooldownRemaining(userId) > 0;
+
+  int waveCooldownRemaining(String userId) {
+    final DateTime? at = _waveCooldowns[userId];
+    if (at == null) return 0;
+    final int ms = 60000 - DateTime.now().difference(at).inMilliseconds;
+    if (ms <= 0) return 0;
+    return (ms / 1000).ceil();
+  }
+
+  bool get hasWaveCooldowns {
+    final DateTime now = DateTime.now();
+    return _waveCooldowns.values.any((DateTime at) => now.difference(at).inMilliseconds < 60000);
+  }
 
   void setAdminMode(bool value) {
     if (!isAdmin || _adminMode == value) return;
@@ -1170,12 +1196,14 @@ class PimpoController extends ChangeNotifier {
       unawaited(_flushOutbox());
       unawaited(checkForUpdates(silent: true));
       if (showOnRadar) unawaited(_requestLocationAndSync());
+      if (_radarTabActive && showOnRadar) unawaited(_startRadarPositionStream());
       _notify();
       return;
     }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      unawaited(_stopRadarPositionStream());
       unawaited(NotificationService.showSyncActive(true));
       final UserProfile? own = profiles[selfId];
       if (own != null) {
@@ -1386,6 +1414,7 @@ class PimpoController extends ChangeNotifier {
     NotificationService.setDnd(notificationsMuted);
     backgroundScanEnabled = prefs.getBool(_kBackgroundScan) ?? false;
     _loadActivity();
+    _loadWaveCooldowns();
     await BackupService.ensureFirstRun(prefs);
     _backupStatus = BackupService.statusFor(prefs);
     _loadStoredLocation();
@@ -1602,6 +1631,17 @@ class PimpoController extends ChangeNotifier {
     for (final Map<String, dynamic> row in data['hangout_drops'] ?? const <Map<String, dynamic>>[]) {
       if (_upsertCloudHangoutDrop(row)) changed = true;
     }
+    if (isLoggedIn) {
+      final List<Map<String, dynamic>> waves = await SupabaseService.fetchWavesForUser(selfId);
+      if (_disposed) return;
+      for (final Map<String, dynamic> row in waves) {
+        if (_ingestCloudWave(row, live: false)) changed = true;
+      }
+      SupabaseService.subscribeWaves(
+        userId: selfId,
+        onInsert: (Map<String, dynamic> row) => _handleCloudRow('waves', row),
+      );
+    }
     if (isLoggedIn && !ownRowSeen && SupabaseService.online) {
       final Map<String, dynamic>? ownRow = await SupabaseService.fetchProfile(selfId);
       if (ownRow != null) {
@@ -1654,6 +1694,8 @@ class PimpoController extends ChangeNotifier {
         changed = _upsertCloudVibeNote(row);
       case 'hangout_drops':
         changed = _upsertCloudHangoutDrop(row);
+      case 'waves':
+        changed = _ingestCloudWave(row, live: true);
     }
     if (changed) {
       _persistAll();
@@ -1706,7 +1748,9 @@ class PimpoController extends ChangeNotifier {
     final String status = rawStatus.isEmpty ? 'approved' : rawStatus;
     final bool? rowRadar = row.containsKey('show_on_radar')
         ? (_bool(row['show_on_radar']) || _str(row['show_on_radar']).toLowerCase() == 'true')
-        : null;
+        : (row.containsKey('radar_visible')
+            ? (_bool(row['radar_visible']) || _str(row['radar_visible']).toLowerCase() == 'true')
+            : null);
     final String rowPresence = pimpoNormalizePresenceMode(row['presence_mode']);
     final bool own = id == selfId;
     if (own && row.containsKey('presence_mode')) {
@@ -2598,9 +2642,12 @@ class PimpoController extends ChangeNotifier {
       'device_os': deviceOs,
       'app_version': appVersion,
       'show_on_radar': showOnRadar,
+      'radar_visible': showOnRadar,
       'last_seen': DateTime.now().toUtc().toIso8601String(),
       if (showOnRadar && myLat != null && myLng != null) 'lat': myLat,
       if (showOnRadar && myLat != null && myLng != null) 'lng': myLng,
+      if (showOnRadar && myLocationUpdatedAt != null)
+        'location_updated_at': myLocationUpdatedAt!.toUtc().toIso8601String(),
     };
     final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
     if (!ok) {
@@ -2625,6 +2672,7 @@ class PimpoController extends ChangeNotifier {
       'device_os': deviceOs,
       'app_version': appVersion,
       'show_on_radar': showOnRadar,
+      'radar_visible': showOnRadar,
       'last_seen': DateTime.now().toUtc().toIso8601String(),
     };
     final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
@@ -2642,6 +2690,13 @@ class PimpoController extends ChangeNotifier {
       myLat = _doubleOrNull(decoded['lat']);
       myLng = _doubleOrNull(decoded['lng']);
       myArea = _str(decoded['area']).trim();
+      myAccuracy = _doubleOrNull(decoded['accuracy']);
+      final Object? updated = decoded['updated_at'];
+      if (updated is num) {
+        myLocationUpdatedAt = DateTime.fromMillisecondsSinceEpoch(updated.toInt());
+      } else if (updated != null) {
+        myLocationUpdatedAt = DateTime.tryParse(updated.toString());
+      }
     } catch (_) {
       // Ignore corrupt saved location.
     }
@@ -2651,12 +2706,52 @@ class PimpoController extends ChangeNotifier {
     try {
       await prefs.setString(
         _kLocation,
-        jsonEncode(<String, dynamic>{'lat': myLat, 'lng': myLng, 'area': myArea}),
+        jsonEncode(<String, dynamic>{
+          'lat': myLat,
+          'lng': myLng,
+          'area': myArea,
+          'accuracy': myAccuracy,
+          'updated_at': myLocationUpdatedAt?.millisecondsSinceEpoch,
+        }),
+      );
+    } catch (_) {}
+  }
+
+  void _loadWaveCooldowns() {
+    final String? raw = prefs.getString(_kWaveCooldowns);
+    if (raw == null) return;
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final DateTime now = DateTime.now();
+      decoded.forEach((Object? key, Object? value) {
+        final String id = (key ?? '').toString();
+        DateTime? at;
+        if (value is num) {
+          at = DateTime.fromMillisecondsSinceEpoch(value.toInt());
+        } else if (value != null) {
+          at = DateTime.tryParse(value.toString());
+        }
+        if (id.isNotEmpty && at != null && now.difference(at).inMilliseconds < 60000) {
+          _waveCooldowns[id] = at;
+        }
+      });
+    } catch (_) {
+      // Ignore corrupt wave cooldown cache.
+    }
+  }
+
+  Future<void> _saveWaveCooldowns() async {
+    try {
+      await prefs.setString(
+        _kWaveCooldowns,
+        jsonEncode(_waveCooldowns.map((String k, DateTime v) => MapEntry<String, int>(k, v.millisecondsSinceEpoch))),
       );
     } catch (_) {}
   }
 
   Future<void> _clearRadarLocation() async {
+    unawaited(_stopRadarPositionStream());
     final UserProfile? own = profiles[selfId];
     if (own != null) {
       own.showOnRadar = false;
@@ -2665,10 +2760,13 @@ class PimpoController extends ChangeNotifier {
     }
     myLat = null;
     myLng = null;
+    myAccuracy = null;
+    myLocationUpdatedAt = null;
     await prefs.remove(_kLocation);
     if (isLoggedIn) {
       final Map<String, dynamic> fields = <String, dynamic>{
         'show_on_radar': false,
+        'radar_visible': false,
         'lat': null,
         'lng': null,
       };
@@ -2677,6 +2775,68 @@ class PimpoController extends ChangeNotifier {
         _enqueueOutbox('profile_update', <String, dynamic>{'id': selfId, 'fields': fields});
       }
     }
+    if (!_disposed) _notify();
+  }
+
+  Future<bool> _ensureLocationReady() async {
+    if (Platform.isLinux) return false;
+    try {
+      final bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) return false;
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      return permission != LocationPermission.denied && permission != LocationPermission.deniedForever;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  AndroidSettings _radarLocationSettings() => AndroidSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilter: 5,
+        intervalDuration: const Duration(seconds: 5),
+        forceLocationManager: false,
+      );
+
+  Future<void> _applyRadarPosition(Position position) async {
+    final double lat = double.parse(position.latitude.toStringAsFixed(6));
+    final double lng = double.parse(position.longitude.toStringAsFixed(6));
+    myLat = lat;
+    myLng = lng;
+    myAccuracy = position.accuracy.isFinite ? position.accuracy : null;
+    myLocationUpdatedAt = DateTime.now();
+    if (myArea.isEmpty) myArea = 'Local area';
+    final UserProfile? own = profiles[selfId];
+    if (own != null) {
+      own.lat = lat;
+      own.lng = lng;
+      own.showOnRadar = true;
+      own.lastSeen = DateTime.now();
+    } else {
+      profiles[selfId] = UserProfile(
+        id: selfId,
+        handle: handle,
+        displayName: identity.name,
+        bio: '',
+        publicKey: crypto.publicKey,
+        lastSeen: DateTime.now(),
+        lat: lat,
+        lng: lng,
+        area: myArea,
+        status: 'approved',
+        deviceName: deviceName,
+        deviceOs: deviceOs,
+        appVersion: appVersion,
+        showOnRadar: true,
+        presenceMode: _presenceMode,
+        realOnline: true,
+        realLastSeen: DateTime.now(),
+        email: isLoggedIn ? accountEmail : '',
+      );
+    }
+    await _saveStoredLocation();
     if (!_disposed) _notify();
   }
 
@@ -2690,76 +2850,125 @@ class PimpoController extends ChangeNotifier {
     radarLocating = true;
     _notify();
     try {
-      final bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) return;
-      LocationPermission permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) {
-        return;
-      }
+      if (!await _ensureLocationReady()) return;
       Position? position;
       try {
         position = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
-        ).timeout(const Duration(seconds: 6));
+          locationSettings: _radarLocationSettings(),
+        ).timeout(const Duration(seconds: 10));
       } catch (_) {
         position = await Geolocator.getLastKnownPosition(forceAndroidLocationManager: true);
       }
-      if (position == null) return;
-      if (_disposed) return;
-      final double lat = double.parse(position.latitude.toStringAsFixed(3));
-      final double lng = double.parse(position.longitude.toStringAsFixed(3));
-      myLat = lat;
-      myLng = lng;
-      if (myArea.isEmpty) myArea = 'Local area';
-      final UserProfile? own = profiles[selfId];
-      profiles[selfId] = UserProfile(
-        id: selfId,
-        handle: handle,
-        displayName: identity.name,
-        bio: own?.bio ?? '',
-        publicKey: crypto.publicKey,
-        lastSeen: DateTime.now(),
-        lat: lat,
-        lng: lng,
-        area: myArea,
-        status: own?.status ?? 'approved',
-        isAdmin: own?.isAdmin ?? false,
-        statusText: own?.statusText ?? '',
-        accentColor: own?.accentColor ?? '',
-        interests: own?.interests ?? const <String>[],
-        avatarBase64: own?.avatarBase64 ?? '',
-        deviceName: deviceName,
-        deviceOs: deviceOs,
-        appVersion: appVersion,
-        showOnRadar: true,
-        emailConfirmed: own?.emailConfirmed ?? true,
-        presenceMode: own?.presenceMode ?? _presenceMode,
-        realOnline: own?.realOnline ?? true,
-        realLastSeen: own?.realLastSeen,
-        email: own?.email ?? (isLoggedIn ? accountEmail : ''),
-      );
-      await _saveStoredLocation();
+      if (position == null || _disposed) return;
+      await _applyRadarPosition(position);
+      final double lat = myLat!;
+      final double lng = myLng!;
       if (isLoggedIn) {
+        final String stamp = DateTime.now().toUtc().toIso8601String();
         final Map<String, dynamic> fields = <String, dynamic>{
           'lat': lat,
           'lng': lng,
           'area': myArea,
+          'location_updated_at': stamp,
+          'radar_visible': true,
           'show_on_radar': true,
-          'last_seen': DateTime.now().toUtc().toIso8601String(),
+          'last_seen': stamp,
         };
         final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
         if (!ok) {
           _enqueueOutbox('profile_update', <String, dynamic>{'id': selfId, 'fields': fields});
         }
       }
+      if (_radarTabActive && showOnRadar) unawaited(_startRadarPositionStream());
     } catch (_) {
       // Location is optional; ignore permission, timeout and platform errors.
     } finally {
       radarLocating = false;
       if (!_disposed) _notify();
+    }
+  }
+
+  Future<void> _startRadarPositionStream() async {
+    if (_disposed || Platform.isLinux || !_radarTabActive || !showOnRadar) return;
+    if (_positionStreamSub != null) return;
+    if (!await _ensureLocationReady()) return;
+    if (_disposed || !_radarTabActive || !showOnRadar || _positionStreamSub != null) return;
+    try {
+      final Stream<Position> stream = Geolocator.getPositionStream(
+        locationSettings: _radarLocationSettings(),
+      );
+      _positionStreamSub = stream.listen(
+        (Position position) => unawaited(_onLiveRadarPosition(position)),
+        onError: (_) {},
+        cancelOnError: false,
+      );
+    } catch (_) {
+      // Stream is best-effort; manual Refresh GPS still works.
+    }
+  }
+
+  Future<void> _stopRadarPositionStream() async {
+    final StreamSubscription<Position>? sub = _positionStreamSub;
+    _positionStreamSub = null;
+    if (sub != null) {
+      try {
+        await sub.cancel();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _onLiveRadarPosition(Position position) async {
+    if (_disposed || !_radarTabActive || !showOnRadar) return;
+    await _applyRadarPosition(position);
+    final double? lat = myLat;
+    final double? lng = myLng;
+    if (lat == null || lng == null) return;
+    final DateTime now = DateTime.now();
+    final DateTime? lastAt = _lastRadarPushAt;
+    bool due = lastAt == null || now.difference(lastAt) >= const Duration(seconds: 5);
+    if (!due && _lastRadarPushLat != null && _lastRadarPushLng != null) {
+      if (haversineKm(_lastRadarPushLat!, _lastRadarPushLng!, lat, lng) * 1000 >= 5) due = true;
+    }
+    if (!due) return;
+    await _pushLiveRadarLocation(lat, lng, now);
+  }
+
+  Future<void> _pushLiveRadarLocation(double lat, double lng, DateTime now) async {
+    if (!isLoggedIn || _radarPushInFlight || _disposed) return;
+    _radarPushInFlight = true;
+    _lastRadarPushAt = now;
+    _lastRadarPushLat = lat;
+    _lastRadarPushLng = lng;
+    try {
+      final String stamp = now.toUtc().toIso8601String();
+      await SupabaseService.updateProfileFields(selfId, <String, dynamic>{
+        'lat': lat,
+        'lng': lng,
+        'area': myArea,
+        'location_updated_at': stamp,
+        'radar_visible': true,
+        'show_on_radar': true,
+        'last_seen': stamp,
+      });
+    } catch (_) {
+      // Live location pushes retry automatically on the next GPS update.
+    } finally {
+      _radarPushInFlight = false;
+    }
+  }
+
+  void setRadarTabActive(bool active) {
+    if (_radarTabActive == active) return;
+    _radarTabActive = active;
+    if (active) {
+      SupabaseService.subscribeRealtime(handler: _handleCloudRow);
+      if (isLoggedIn) unawaited(_refreshProfiles());
+      if (showOnRadar) {
+        if (myLat == null) unawaited(_requestLocationAndSync());
+        unawaited(_startRadarPositionStream());
+      }
+    } else {
+      unawaited(_stopRadarPositionStream());
     }
   }
 
@@ -2772,6 +2981,7 @@ class PimpoController extends ChangeNotifier {
     _notify();
     if (value) {
       await _requestLocationAndSync();
+      if (_radarTabActive) unawaited(_startRadarPositionStream());
       if (isLoggedIn) await _updateDeviceInfoInCloud();
     } else {
       await _clearRadarLocation();
@@ -3091,6 +3301,7 @@ class PimpoController extends ChangeNotifier {
   }
 
   ActivityItem _pushActivity({
+    String? id,
     required String type,
     required String category,
     required String title,
@@ -3100,21 +3311,24 @@ class PimpoController extends ChangeNotifier {
     String threadId = '',
     String postId = '',
     String friendRequestId = '',
+    bool incomingWave = false,
+    DateTime? createdAt,
     bool notify = true,
     bool highPriority = false,
   }) {
     final ActivityItem item = ActivityItem(
-      id: newMeshId('act'),
+      id: id ?? newMeshId('act'),
       type: type,
       category: category,
       title: title,
       body: body,
-      createdAt: DateTime.now(),
+      createdAt: createdAt ?? DateTime.now(),
       handle: handle,
       profileId: profileId,
       threadId: threadId,
       postId: postId,
       friendRequestId: friendRequestId,
+      incomingWave: incomingWave,
     );
     activityFeed.insert(0, item);
     if (activityFeed.length > 80) {
@@ -3236,7 +3450,7 @@ class PimpoController extends ChangeNotifier {
           type: 'radar_ping',
           category: 'radar',
           title: 'Radar ping',
-          body: '$who${h.isEmpty ? '' : ' (@$h)'} is ${km.toStringAsFixed(1)} km away.',
+          body: '$who${h.isEmpty ? '' : ' (@$h)'} is ${pimpoFormatDistanceKm(km)} away.',
           handle: h,
           profileId: p.id,
         );
@@ -3721,6 +3935,7 @@ class PimpoController extends ChangeNotifier {
         'device_os': deviceOs,
         'app_version': appVersion,
         'show_on_radar': showOnRadar,
+        'radar_visible': showOnRadar,
         'lat': showOnRadar ? myLat : null,
         'lng': showOnRadar ? myLng : null,
       };
@@ -5713,6 +5928,7 @@ class PimpoController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     SupabaseService.onStatusChanged = null;
+    unawaited(_stopRadarPositionStream());
     _tickTimer?.cancel();
     _healthTimer?.cancel();
     _agentTimer?.cancel();
@@ -7019,11 +7235,32 @@ class PimpoController extends ChangeNotifier {
     return true;
   }
 
-  /// One-tap Wave from Radar: messages a friend, or sends a friend request.
+  /// One-tap Wave from Radar: writes a row to Supabase `waves` with a 60s
+  /// per-user cooldown, and keeps the friend ping behaviour.
   Future<bool> waveUser(UserProfile profile) async {
-    if (profile.id.isEmpty || profile.id == selfId || wavedUserIds.contains(profile.id)) return false;
+    if (profile.id.isEmpty || profile.id == selfId) return false;
+    if (hasWaved(profile.id)) return false;
     profiles[profile.id] = profile;
-    bool sent = false;
+    final DateTime now = DateTime.now();
+    _waveCooldowns[profile.id] = now;
+    unawaited(_saveWaveCooldowns());
+    final String waveId = newMeshId('wave');
+    final bool cloudOk = await SupabaseService.insertWave(
+      id: waveId,
+      fromUserId: selfId,
+      fromName: identity.name,
+      fromHandle: handle,
+      toUserId: profile.id,
+      createdAt: now,
+    );
+    if (isLoggedIn && !cloudOk) {
+      if (_waveCooldowns[profile.id] == now) {
+        _waveCooldowns.remove(profile.id);
+        unawaited(_saveWaveCooldowns());
+      }
+      _notify();
+      return false;
+    }
     if (isFriend(profile.id)) {
       _ensureCloudDirectThread(profile);
       CircleThread? thread;
@@ -7034,29 +7271,112 @@ class PimpoController extends ChangeNotifier {
         }
       }
       thread ??= _ensureDirectThread(profile.id, profile.displayName, '', 0.0);
-      final CircleMessage? message = await sendCircleMessage(thread.id, '👋 Wave from ${identity.name}');
-      sent = message != null;
+      await sendCircleMessage(thread.id, '👋 Wave from ${identity.name}');
     } else if (!hasPendingOutgoingTo(profile.id)) {
-      sent = await sendFriendRequest(profile.id);
-    } else {
-      sent = true;
+      await sendFriendRequest(profile.id);
     }
-    if (!sent) return false;
-    wavedUserIds.add(profile.id);
+    _waveCooldowns[profile.id] = now;
+    unawaited(_saveWaveCooldowns());
     final String who = profile.displayName.trim().isEmpty ? 'neighbour' : profile.displayName.trim();
     final String h = profile.handle;
     _pushActivity(
+      id: 'wave_$waveId',
       type: 'wave',
       category: 'radar',
       title: 'Wave sent',
       body: 'You waved at $who${h.isEmpty ? '' : ' (@$h)'}.',
       handle: h,
       profileId: profile.id,
+      createdAt: now,
       notify: false,
     );
     _logEvent('wave', 'radar', 'Waved at ${h.isEmpty ? who : '@$h'}');
     _notify();
     return true;
+  }
+
+  /// Ingests a `waves` row from initial sync or Realtime INSERT.
+  bool _ingestCloudWave(Map<String, dynamic> row, {bool live = false}) {
+    if (_bool(row['_deleted'], false)) return false;
+    final String id = _str(row['id']).trim();
+    final String from = _str(row['from_user_id']).trim();
+    final String to = _str(row['to_user_id']).trim();
+    if (id.isEmpty || from.isEmpty || to.isEmpty) return false;
+    final bool incoming = to == selfId && from != selfId;
+    final bool outgoing = from == selfId && to != selfId;
+    if (!incoming && !outgoing) return false;
+    final String activityId = 'wave_$id';
+    if (activityFeed.any((ActivityItem a) => a.id == activityId)) return false;
+    final String fromName = _str(row['from_name']).trim();
+    final String fromHandle = _str(row['from_handle']).trim();
+    final DateTime created = row['created_at'] == null ? DateTime.now() : _cloudDate(row['created_at']);
+    if (incoming) {
+      if (!profiles.containsKey(from)) {
+        profiles[from] = UserProfile(
+          id: from,
+          handle: fromHandle,
+          displayName: fromName.isEmpty ? 'Neighbour' : fromName,
+          lastSeen: created,
+        );
+      }
+      final String label = fromHandle.isNotEmpty ? '@$fromHandle' : (fromName.isEmpty ? 'Someone' : fromName);
+      _pushActivity(
+        id: activityId,
+        type: 'wave',
+        category: 'radar',
+        title: 'New wave',
+        body: '👋 $label waved at you!',
+        handle: fromHandle,
+        profileId: from,
+        incomingWave: true,
+        createdAt: created,
+        notify: live,
+      );
+      return true;
+    }
+    final int ageMs = DateTime.now().difference(created).inMilliseconds;
+    if (ageMs >= 0 && ageMs < 60000) {
+      final DateTime? prev = _waveCooldowns[to];
+      if (prev == null || created.isAfter(prev)) {
+        _waveCooldowns[to] = created;
+        unawaited(_saveWaveCooldowns());
+      }
+    }
+    final UserProfile? target = profiles[to];
+    final String who = (target?.displayName.trim().isNotEmpty ?? false)
+        ? target!.displayName.trim()
+        : (target?.handle.isNotEmpty == true ? '@${target!.handle}' : 'a neighbour');
+    final String h = target?.handle ?? '';
+    _pushActivity(
+      id: activityId,
+      type: 'wave',
+      category: 'radar',
+      title: 'Wave sent',
+      body: 'You waved at $who${h.isEmpty ? '' : ' (@$h)'}.',
+      handle: h,
+      profileId: to,
+      createdAt: created,
+      notify: false,
+    );
+    return true;
+  }
+
+  /// One-tap Wave back from an incoming Activity item.
+  Future<bool> waveBack(ActivityItem item) async {
+    if (item.profileId.isEmpty || item.profileId == selfId) return false;
+    final UserProfile profile = profiles[item.profileId] ??
+        UserProfile(
+          id: item.profileId,
+          handle: item.handle,
+          displayName: item.handle.isEmpty ? 'Neighbour' : '@${item.handle}',
+        );
+    final bool ok = await waveUser(profile);
+    if (ok && !item.resolved) {
+      item.resolved = true;
+      unawaited(_persistActivity());
+      _notify();
+    }
+    return ok;
   }
 
   /// Marks all incoming messages in a thread as seen and syncs `seen_at`.
@@ -8959,6 +9279,14 @@ String pimpoTimeAgo(DateTime time) {
   if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
   if (diff.inHours < 24) return '${diff.inHours}h ago';
   return '${diff.inDays}d ago';
+}
+
+String pimpoFormatDistanceKm(double km) {
+  if (km < 1.0) {
+    final int meters = (km * 1000).round();
+    if (meters < 1000) return '$meters m';
+  }
+  return '${km.toStringAsFixed(1)} km';
 }
 
 double haversineKm(double lat1, double lng1, double lat2, double lng2) {

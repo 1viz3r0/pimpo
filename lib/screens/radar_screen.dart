@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -11,10 +12,37 @@ import 'chats_screen.dart';
 import 'qr_screen.dart';
 
 /// GPS Radar: 1–50 km radius, one-tap waves, QR invite pass and scanner.
-class RadarScreen extends StatelessWidget {
+class RadarScreen extends StatefulWidget {
   const RadarScreen({super.key, required this.controller});
 
   final PimpoController controller;
+
+  @override
+  State<RadarScreen> createState() => _RadarScreenState();
+}
+
+class _RadarScreenState extends State<RadarScreen> {
+  Timer? _ticker;
+
+  PimpoController get controller => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) controller.setRadarTabActive(true);
+    });
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && controller.hasWaveCooldowns) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    controller.setRadarTabActive(false);
+    super.dispose();
+  }
 
   void _openProfile(BuildContext context, UserProfile profile) {
     showUserProfileSheet(
@@ -71,14 +99,27 @@ class RadarScreen extends StatelessWidget {
                           ),
                         ],
                       ),
+                      const SizedBox(height: 3),
+                      Text(
+                        hasLocation
+                            ? 'LIVE GPS · ${controller.myAccuracy == null ? 'accuracy pending' : '±${controller.myAccuracy!.round()} m accuracy'}'
+                            : 'LIVE GPS · waiting for a fix',
+                        style: context.pMono(
+                          size: 8.5,
+                          weight: FontWeight.w700,
+                          color: hasLocation ? PimpoColors.mint : context.pMuted,
+                        ),
+                      ),
                     ],
                   ),
                 ),
-                PimpoIconButton(
+                V8PillButton(
+                  label: controller.radarLocating ? 'Locating…' : 'Refresh GPS',
                   icon: controller.radarLocating ? Icons.sync_rounded : Icons.my_location_rounded,
-                  tooltip: 'Refresh location',
-                  size: 38,
                   color: PimpoColors.vermilion,
+                  filled: true,
+                  height: 34,
+                  fontSize: 10,
                   onTap: controller.radarLocating
                       ? null
                       : () async {
@@ -242,7 +283,11 @@ class _RadarScope extends StatelessWidget {
                   right: 10,
                   top: 10,
                   child: PimpoBadge(
-                    label: controller.myLat == null ? 'NO GPS' : 'GPS LOCK',
+                    label: controller.myLat == null
+                        ? 'NO GPS'
+                        : (controller.myAccuracy == null
+                            ? 'GPS LOCK'
+                            : 'GPS ±${controller.myAccuracy!.round()} m'),
                     color: controller.myLat == null ? PimpoColors.marigold : PimpoColors.mint,
                     icon: Icons.gps_fixed_rounded,
                   ),
@@ -348,7 +393,8 @@ class _NearbyTile extends StatelessWidget {
     final bool friend = controller.isFriend(profile.id);
     final bool incoming = controller.hasPendingIncomingFrom(profile.id);
     final bool outgoing = controller.hasPendingOutgoingTo(profile.id);
-    final bool waved = controller.hasWaved(profile.id);
+    final int cooldown = controller.waveCooldownRemaining(profile.id);
+    final bool cooling = cooldown > 0;
     final String state = friend ? 'FRIEND' : (incoming ? 'REQUEST' : (outgoing ? 'PENDING' : 'NEW'));
     final Color tone = friend ? PimpoColors.mint : (incoming ? PimpoColors.cobalt : (outgoing ? PimpoColors.marigold : PimpoColors.violet));
     return InkWell(
@@ -408,7 +454,7 @@ class _NearbyTile extends StatelessWidget {
                       ),
                       const SizedBox(width: 5),
                       Text(
-                        distanceKm == null ? 'outer ring' : '${distanceKm!.toStringAsFixed(1)} km',
+                        distanceKm == null ? 'outer ring' : pimpoFormatDistanceKm(distanceKm!),
                         style: context.pMono(size: 8.5, weight: FontWeight.w700, color: PimpoColors.vermilion),
                       ),
                     ],
@@ -422,13 +468,13 @@ class _NearbyTile extends StatelessWidget {
                 Text(state, style: context.pMono(size: 7.8, weight: FontWeight.w800, color: tone)),
                 const SizedBox(height: 3),
                 V8PillButton(
-                  label: waved ? 'Waved' : 'Wave',
-                  icon: waved ? Icons.check_rounded : Icons.waving_hand_rounded,
-                  color: waved ? PimpoColors.mint : PimpoColors.vermilion,
-                  filled: waved,
+                  label: cooling ? '${cooldown}s' : 'Wave',
+                  icon: cooling ? Icons.timer_outlined : Icons.waving_hand_rounded,
+                  color: cooling ? PimpoColors.mint : PimpoColors.vermilion,
+                  filled: cooling,
                   height: 27,
                   fontSize: 9,
-                  onTap: waved
+                  onTap: cooling
                       ? null
                       : () async {
                           final bool ok = await controller.waveUser(profile);

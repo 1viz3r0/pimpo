@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/app_state.dart';
+import 'core/call_service.dart';
 import 'core/notification_service.dart';
 import 'core/supabase_service.dart';
 import 'core/theme.dart';
@@ -13,6 +14,7 @@ import 'core/v8_widgets.dart';
 import 'core/widgets.dart';
 import 'screens/activity_screen.dart';
 import 'screens/auth_screens.dart';
+import 'screens/call_screen.dart';
 import 'screens/chats_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/permissions_screen.dart';
@@ -148,11 +150,20 @@ class PimpoShell extends StatefulWidget {
 
 class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
   final List<Widget?> _pages = List<Widget?>.filled(5, null);
+  bool _incomingDialogOpen = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    final CallService calls = CallService.instance;
+    calls.onIncomingCall = _handleIncomingCall;
+    calls.onIncomingCancelled = _handleIncomingCancelled;
+    calls.startListening(
+      userId: widget.controller.selfId,
+      displayName: widget.controller.identity.name,
+      handle: widget.controller.handle,
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.controller.startMesh();
     });
@@ -161,12 +172,82 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    final CallService calls = CallService.instance;
+    calls.onIncomingCall = null;
+    calls.onIncomingCancelled = null;
+    unawaited(calls.stopListening());
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     widget.controller.onAppLifecycleChanged(state);
+    if (state == AppLifecycleState.resumed) {
+      final IncomingCall? pending = CallService.instance.pendingIncoming;
+      if (pending != null && !_incomingDialogOpen) {
+        _showIncomingCallDialog(pending);
+      }
+    }
+  }
+
+  void _handleIncomingCall(IncomingCall call) {
+    final AppLifecycleState? life = WidgetsBinding.instance.lifecycleState;
+    final bool foreground = life == null || life == AppLifecycleState.resumed;
+    if (!foreground) {
+      unawaited(NotificationService.showActivity(
+        title: 'Incoming ${call.video ? 'video' : 'audio'} call',
+        body: '${call.displayName} is calling…',
+        payload: 'call:${call.callId}',
+        highPriority: true,
+      ));
+      return;
+    }
+    _showIncomingCallDialog(call);
+  }
+
+  void _handleIncomingCancelled(String callId) {
+    // The dialog listens to CallService and closes itself when the offer ends.
+  }
+
+  Future<void> _showIncomingCallDialog(IncomingCall call) async {
+    if (!mounted || _incomingDialogOpen) return;
+    final UserProfile? profile = widget.controller.profiles[call.callerId];
+    final String callerName = call.callerName.trim().isNotEmpty
+        ? call.callerName.trim()
+        : (profile?.displayName.trim().isNotEmpty ?? false)
+            ? profile!.displayName.trim()
+            : call.displayName;
+    final String callerHandle = call.callerHandle.trim().isNotEmpty
+        ? call.callerHandle.trim()
+        : (profile?.handle.trim() ?? '');
+    _incomingDialogOpen = true;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext dialogContext) => _IncomingCallDialog(
+        call: call,
+        callerName: callerName,
+        callerHandle: callerHandle,
+        onAccept: () async {
+          Navigator.of(dialogContext).pop();
+          final CallService calls = CallService.instance;
+          final bool ok = await calls.acceptCall(call);
+          if (!mounted) return;
+          if (!ok) {
+            showPimpoToast(context, calls.lastError ?? 'Could not accept the call.', coral: true);
+            return;
+          }
+          await Navigator.of(context).push(
+            MaterialPageRoute<void>(builder: (_) => const CallScreen()),
+          );
+        },
+        onDecline: () async {
+          Navigator.of(dialogContext).pop();
+          await CallService.instance.declineCall(call);
+        },
+      ),
+    );
+    _incomingDialogOpen = false;
   }
 
   Widget _screenFor(int index) {
@@ -494,6 +575,287 @@ class _NavItem extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _IncomingCallDialog extends StatefulWidget {
+  const _IncomingCallDialog({
+    required this.call,
+    required this.callerName,
+    required this.callerHandle,
+    required this.onAccept,
+    required this.onDecline,
+  });
+
+  final IncomingCall call;
+  final String callerName;
+  final String callerHandle;
+  final Future<void> Function() onAccept;
+  final Future<void> Function() onDecline;
+
+  @override
+  State<_IncomingCallDialog> createState() => _IncomingCallDialogState();
+}
+
+class _IncomingCallDialogState extends State<_IncomingCallDialog> {
+  bool _closed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    CallService.instance.addListener(_onCallChanged);
+  }
+
+  @override
+  void dispose() {
+    CallService.instance.removeListener(_onCallChanged);
+    super.dispose();
+  }
+
+  void _onCallChanged() {
+    if (!mounted || _closed) return;
+    final CallService calls = CallService.instance;
+    if (calls.phase != CallPhase.incoming || calls.pendingIncoming?.callId != widget.call.callId) {
+      _closed = true;
+      Navigator.of(context).maybePop();
+    }
+  }
+
+  String _initials(String name) {
+    final List<String> parts = name
+        .trim()
+        .replaceAll('@', '')
+        .split(RegExp(r'\s+'))
+        .where((String p) => p.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) return 'P';
+    if (parts.length == 1) return parts.first.substring(0, 1).toUpperCase();
+    return (parts.first.substring(0, 1) + parts.last.substring(0, 1)).toUpperCase();
+  }
+
+  void _accept() {
+    if (_closed) return;
+    _closed = true;
+    unawaited(widget.onAccept());
+  }
+
+  void _decline() {
+    if (_closed) return;
+    _closed = true;
+    unawaited(widget.onDecline());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const Color surface = Color(0xFF121216);
+    const Color line = Color(0xFF2A2A34);
+    const Color mint = Color(0xFF22C55E);
+    const Color cobalt = Color(0xFF2563EB);
+    const Color vermilion = Color(0xFFF43F5E);
+    final bool video = widget.call.video;
+    final Color accent = video ? cobalt : mint;
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 22),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+        decoration: BoxDecoration(
+          color: surface,
+          borderRadius: BorderRadius.circular(28),
+          border: Border.all(color: line),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.55),
+              blurRadius: 30,
+              offset: const Offset(0, 14),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: accent.withValues(alpha: 0.45)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.phone_in_talk_rounded, size: 13, color: accent),
+                  const SizedBox(width: 6),
+                  Text(
+                    'INCOMING CALL',
+                    style: TextStyle(
+                      color: accent,
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.1,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            Container(
+              width: 84,
+              height: 84,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: <Color>[Color(0xFF2B2B36), Color(0xFF16161C)],
+                ),
+                border: Border.all(color: accent.withValues(alpha: 0.65), width: 2),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: accent.withValues(alpha: 0.28),
+                    blurRadius: 24,
+                    spreadRadius: 1,
+                  ),
+                ],
+              ),
+              child: Text(
+                _initials(widget.callerName),
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 30,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              widget.callerName,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 19,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.2,
+              ),
+            ),
+            if (widget.callerHandle.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 3),
+              Text(
+                '@${widget.callerHandle}',
+                style: const TextStyle(
+                  color: Colors.white60,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+              decoration: BoxDecoration(
+                color: const Color(0xFF1B1B22),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: line),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    video ? Icons.videocam_rounded : Icons.call_rounded,
+                    size: 15,
+                    color: accent,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    video ? 'Video call' : 'Audio call',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: _IncomingActionButton(
+                    label: 'Decline',
+                    icon: Icons.call_end_rounded,
+                    color: vermilion,
+                    filled: false,
+                    onTap: _decline,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: _IncomingActionButton(
+                    label: 'Accept',
+                    icon: video ? Icons.videocam_rounded : Icons.call_rounded,
+                    color: accent,
+                    filled: true,
+                    onTap: _accept,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _IncomingActionButton extends StatelessWidget {
+  const _IncomingActionButton({
+    required this.label,
+    required this.icon,
+    required this.color,
+    required this.filled,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final Color color;
+  final bool filled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: onTap,
+      child: Container(
+        height: 48,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: filled ? color : color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: color.withValues(alpha: filled ? 1 : 0.55)),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Icon(icon, size: 18, color: filled ? Colors.white : color),
+            const SizedBox(width: 7),
+            Text(
+              label,
+              style: TextStyle(
+                color: filled ? Colors.white : color,
+                fontSize: 12.5,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

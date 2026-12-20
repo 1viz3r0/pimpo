@@ -159,6 +159,9 @@ class SupabaseService {
   static String? get lastProfileError => _lastProfileError;
   static final List<RealtimeChannel> _channels = <RealtimeChannel>[];
   static final Map<String, RealtimeChannel> _typingChannels = <String, RealtimeChannel>{};
+  static RealtimeChannel? _wavesChannel;
+  static String? _wavesUserId;
+  static final List<RealtimeChannel> _signalChannels = <RealtimeChannel>[];
   static SupabaseRowHandler? onRow;
   static void Function(bool online)? onStatusChanged;
 
@@ -747,12 +750,197 @@ class SupabaseService {
     }
     _channels.clear();
     _realtimeStarted = false;
+    final RealtimeChannel? waves = _wavesChannel;
+    _wavesChannel = null;
+    _wavesUserId = null;
+    if (waves != null) {
+      try {
+        await _client?.removeChannel(waves);
+      } catch (_) {}
+    }
     for (final RealtimeChannel channel in _typingChannels.values) {
       try {
         await _client?.removeChannel(channel);
       } catch (_) {}
     }
     _typingChannels.clear();
+  }
+
+  /// Inserts an end-to-end Wave row (best-effort, never throws).
+  static Future<bool> insertWave({
+    required String id,
+    required String fromUserId,
+    required String fromName,
+    required String fromHandle,
+    required String toUserId,
+    DateTime? createdAt,
+  }) async {
+    if (!_ready || id.isEmpty || fromUserId.isEmpty || toUserId.isEmpty) return false;
+    try {
+      await _client!.from('waves').insert(<String, dynamic>{
+        'id': id,
+        'from_user_id': fromUserId,
+        'from_name': fromName,
+        'from_handle': fromHandle,
+        'to_user_id': toUserId,
+        'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
+      }).timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  /// Recent incoming + outgoing waves for a user (loaded on sync).
+  static Future<List<Map<String, dynamic>>> fetchWavesForUser(String userId, {int limit = 60}) async {
+    if (!_ready || userId.isEmpty) return const <Map<String, dynamic>>[];
+    try {
+      final List<dynamic> rows = await _client!
+          .from('waves')
+          .select()
+          .or('from_user_id.eq.$userId,to_user_id.eq.$userId')
+          .order('created_at', ascending: false)
+          .limit(limit)
+          .timeout(const Duration(seconds: 8));
+      _setOnline(true);
+      return rows
+          .whereType<Map>()
+          .map((Map row) => Map<String, dynamic>.from(row))
+          .toList(growable: false);
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  /// Realtime INSERT subscription for waves addressed to [userId].
+  static void subscribeWaves({
+    required String userId,
+    required void Function(Map<String, dynamic> row) onInsert,
+  }) {
+    final SupabaseClient? client = _client;
+    if (client == null || userId.isEmpty) return;
+    if (_wavesChannel != null && _wavesUserId == userId) return;
+    final RealtimeChannel? previous = _wavesChannel;
+    _wavesChannel = null;
+    _wavesUserId = null;
+    if (previous != null) {
+      try {
+        unawaited(client.removeChannel(previous));
+      } catch (_) {}
+    }
+    try {
+      final RealtimeChannel channel = client.channel('pimpo-waves-$userId');
+      channel.onPostgresChanges(
+        event: PostgresChangeEvent.insert,
+        schema: 'public',
+        table: 'waves',
+        filter: PostgresChangeFilter(
+          type: PostgresChangeFilterType.eq,
+          column: 'to_user_id',
+          value: userId,
+        ),
+        callback: (PostgresChangePayload payload) {
+          if (payload.newRecord.isEmpty) return;
+          onInsert(Map<String, dynamic>.from(payload.newRecord));
+        },
+      );
+      channel.subscribe();
+      _wavesChannel = channel;
+      _wavesUserId = userId;
+    } catch (_) {
+      // Realtime is best-effort; REST sync still loads recent waves.
+    }
+  }
+
+  /// Inserts a WebRTC signaling row into `call_signals`.
+  static Future<bool> insertCallSignal({
+    required String id,
+    required String callId,
+    required String callerId,
+    required String calleeId,
+    required String type,
+    required Map<String, dynamic> payload,
+  }) async {
+    if (!_ready || id.isEmpty || callId.isEmpty || callerId.isEmpty || calleeId.isEmpty) {
+      return false;
+    }
+    final Map<String, dynamic> row = <String, dynamic>{
+      'id': id,
+      'call_id': callId,
+      'caller_id': callerId,
+      'callee_id': calleeId,
+      'type': type,
+      'signal_type': type,
+      'payload': payload,
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+    };
+    for (int attempt = 0; attempt < 5; attempt++) {
+      try {
+        await _client!.from('call_signals').insert(row).timeout(const Duration(seconds: 6));
+        _setOnline(true);
+        return true;
+      } catch (error) {
+        final RegExpMatch? missing =
+            RegExp(r"Could not find the '([^']+)' column").firstMatch(error.toString());
+        final String? column = missing?.group(1);
+        if (column != null && row.length > 4 && row.containsKey(column)) {
+          row.remove(column);
+          continue;
+        }
+        _setOnline(false);
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /// Global listener for call signals addressed to or initiated by [userId].
+  static void subscribeCallSignals({
+    required String userId,
+    required void Function(Map<String, dynamic> row) onSignal,
+  }) {
+    final SupabaseClient? client = _client;
+    if (client == null || userId.isEmpty) return;
+    unawaited(unsubscribeCallSignals());
+    for (final (String tag, String column) in <(String, String)>[
+      ('callee', 'callee_id'),
+      ('caller', 'caller_id'),
+    ]) {
+      try {
+        final RealtimeChannel channel = client.channel('pimpo-call-$tag-$userId');
+        channel.onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'call_signals',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: column,
+            value: userId,
+          ),
+          callback: (PostgresChangePayload payload) {
+            if (payload.eventType == PostgresChangeEvent.delete) return;
+            if (payload.newRecord.isEmpty) return;
+            onSignal(Map<String, dynamic>.from(payload.newRecord));
+          },
+        );
+        channel.subscribe();
+        _signalChannels.add(channel);
+      } catch (_) {
+        // Calling is best-effort; UI reports connection failures.
+      }
+    }
+  }
+
+  static Future<void> unsubscribeCallSignals() async {
+    final List<RealtimeChannel> channels = List<RealtimeChannel>.from(_signalChannels);
+    _signalChannels.clear();
+    for (final RealtimeChannel channel in channels) {
+      try {
+        await _client?.removeChannel(channel);
+      } catch (_) {}
+    }
   }
 
   /// Lightweight Realtime Broadcast typing channel for a DM/room thread.
@@ -879,11 +1067,13 @@ class SupabaseService {
         if (deviceOs != null && deviceOs.isNotEmpty) 'device_os': deviceOs,
         if (appVersionValue != null && appVersionValue.isNotEmpty) 'app_version': appVersionValue,
         if (showOnRadar != null) 'show_on_radar': showOnRadar,
+        if (showOnRadar != null) 'radar_visible': showOnRadar,
       };
       if (lat != null && lng != null) {
         row['lat'] = lat;
         row['lng'] = lng;
         row['area'] = area;
+        row['location_updated_at'] = DateTime.now().toUtc().toIso8601String();
       } else if (area.isNotEmpty) {
         row['area'] = area;
       }
@@ -940,11 +1130,13 @@ class SupabaseService {
         if (deviceOs != null && deviceOs.isNotEmpty) 'device_os': deviceOs,
         if (appVersionValue != null && appVersionValue.isNotEmpty) 'app_version': appVersionValue,
         if (showOnRadar != null) 'show_on_radar': showOnRadar,
+        if (showOnRadar != null) 'radar_visible': showOnRadar,
       };
       if (lat != null && lng != null) {
         row['lat'] = lat;
         row['lng'] = lng;
         row['area'] = area;
+        row['location_updated_at'] = DateTime.now().toUtc().toIso8601String();
       } else if (area.isNotEmpty) {
         row['area'] = area;
       }
@@ -964,6 +1156,8 @@ class SupabaseService {
         'lat': lat,
         'lng': lng,
         'area': area,
+        'location_updated_at': DateTime.now().toUtc().toIso8601String(),
+        'radar_visible': true,
         'last_seen': DateTime.now().toUtc().toIso8601String(),
       }).eq('id', id).timeout(const Duration(seconds: 5));
       _setOnline(true);
@@ -1373,6 +1567,7 @@ class SupabaseService {
       'app_version': appVersion,
       'last_seen': DateTime.now().toUtc().toIso8601String(),
       if (showOnRadar != null) 'show_on_radar': showOnRadar,
+      if (showOnRadar != null) 'radar_visible': showOnRadar,
     });
   }
 

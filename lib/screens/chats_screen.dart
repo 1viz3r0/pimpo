@@ -10,12 +10,14 @@ import 'package:record/record.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/app_state.dart';
+import '../core/call_service.dart';
 import '../core/photo_picker.dart';
 import '../core/supabase_service.dart';
 import '../core/theme.dart';
 import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
+import 'call_screen.dart';
 import 'contacts_screen.dart';
 import 'social_sections.dart';
 
@@ -666,6 +668,34 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     );
   }
 
+  Future<void> _startCall(UserProfile peer, bool video) async {
+    final PimpoController c = widget.controller;
+    final CallService calls = CallService.instance;
+    calls.startListening(
+      userId: c.selfId,
+      displayName: c.identity.name,
+      handle: c.handle,
+    );
+    final String label = peer.displayName.trim().isNotEmpty
+        ? peer.displayName.trim()
+        : (peer.handle.isNotEmpty ? '@${peer.handle}' : 'Pimpo user');
+    final bool ok = await calls.startCall(
+      peerId: peer.id,
+      peerName: label,
+      video: video,
+      selfName: c.identity.name,
+      selfHandle: c.handle,
+    );
+    if (!mounted) return;
+    if (!ok) {
+      showPimpoToast(context, calls.lastError ?? 'Could not start the call.', coral: true);
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const CallScreen()),
+    );
+  }
+
   Future<void> _messageActions(CircleMessage message) async {
     final bool own = message.mine || message.senderId == widget.controller.selfId;
     final bool canManage = own || widget.controller.adminMode;
@@ -836,6 +866,20 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
               ),
             ),
             actions: <Widget>[
+              if (direct && peer != null) ...<Widget>[
+                IconButton(
+                  tooltip: 'Audio call',
+                  icon: const Icon(Icons.call_rounded, size: 19),
+                  color: PimpoColors.mint,
+                  onPressed: () => _startCall(peer, false),
+                ),
+                IconButton(
+                  tooltip: 'Video call',
+                  icon: const Icon(Icons.videocam_rounded, size: 20),
+                  color: PimpoColors.cobalt,
+                  onPressed: () => _startCall(peer, true),
+                ),
+              ],
               if (direct)
                 PopupMenuButton<int>(
                   tooltip: 'Disappearing messages',

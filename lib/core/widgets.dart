@@ -11,8 +11,8 @@ import 'theme.dart';
 // Brand logo
 // -----------------------------------------------------------------------------
 
-/// pimpo logo: a rounded chat bubble with a smiling 3-node mesh graph and
-/// radiating wireless waves, followed by the lowercase gradient wordmark.
+/// Official Pimpo logo: fedora, sunglasses and PIMPO wordmark rendered from the
+/// bundled artwork inside a clean rounded matte-black badge.
 class PimpoLogo extends StatelessWidget {
   const PimpoLogo({super.key, this.iconSize = 34, this.showWordmark = true});
 
@@ -21,116 +21,25 @@ class PimpoLogo extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Widget mark = SizedBox(
-      width: iconSize,
-      height: iconSize,
-      child: CustomPaint(painter: _PimpoLogoPainter()),
-    );
-    if (!showWordmark) return mark;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        mark,
-        SizedBox(width: iconSize * 0.18),
-        ShaderMask(
-          blendMode: BlendMode.srcIn,
-          shaderCallback: (Rect bounds) => PimpoColors.brandGradient.createShader(bounds),
-          child: Text(
-            'pimpo',
-            style: context.pStyle(
-              size: iconSize * 0.74,
-              weight: FontWeight.w800,
-              color: Colors.white,
-              height: 1.0,
-              letterSpacing: -1.0,
-            ),
-          ),
-        ),
-      ],
+    final double height = iconSize;
+    final double width = showWordmark ? iconSize * 1.12 : iconSize;
+    return Container(
+      width: width,
+      height: height,
+      padding: EdgeInsets.all(iconSize * 0.055),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: const Color(0xFF0A0A0A),
+        borderRadius: BorderRadius.circular(iconSize * 0.24),
+        border: Border.all(color: const Color(0xFF232326), width: 1),
+      ),
+      child: Image.asset(
+        'assets/images/pimpo_logo.jpg',
+        fit: BoxFit.contain,
+        filterQuality: FilterQuality.high,
+      ),
     );
   }
-}
-
-class _PimpoLogoPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final double s = size.shortestSide / 44.0;
-    canvas.save();
-    canvas.scale(s, s);
-
-    final RRect bubbleRect = RRect.fromRectAndRadius(
-      const Rect.fromLTWH(3.0, 8.0, 30.0, 24.0),
-      const Radius.circular(8.6),
-    );
-    final Path bubble = Path()..addRRect(bubbleRect);
-    final Path tail = Path()
-      ..moveTo(8.5, 30.0)
-      ..lineTo(5.2, 38.2)
-      ..lineTo(15.8, 31.2)
-      ..close();
-    final Path shape = Path.combine(PathOperation.union, bubble, tail);
-
-    final Paint fill = Paint()..color = PimpoColors.card;
-    canvas.drawPath(shape, fill);
-
-    final Paint outline = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.2
-      ..strokeJoin = StrokeJoin.round
-      ..color = PimpoColors.lime;
-    canvas.drawPath(shape, outline);
-
-    const Offset a = Offset(12.6, 18.0);
-    const Offset b = Offset(23.4, 16.8);
-    const Offset c = Offset(17.6, 23.6);
-    final Paint edge = Paint()
-      ..color = PimpoColors.lime
-      ..strokeWidth = 1.45
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(a, b, edge);
-    canvas.drawLine(a, c, edge);
-    canvas.drawLine(b, c, edge);
-
-    final Paint nodeA = Paint()..color = PimpoColors.lime;
-    final Paint nodeB = Paint()..color = PimpoColors.coral;
-    final Paint nodeC = Paint()..color = PimpoColors.lime;
-    canvas.drawCircle(a, 2.55, nodeA);
-    canvas.drawCircle(b, 2.55, nodeB);
-    canvas.drawCircle(c, 2.55, nodeC);
-    // Flat mark: no glow/highlight dots.
-
-    final Paint smile = Paint()
-      ..color = PimpoColors.lime
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.65
-      ..strokeCap = StrokeCap.round;
-    final Path smilePath = Path()
-      ..moveTo(14.2, 26.2)
-      ..quadraticBezierTo(18.1, 29.4, 22.1, 25.9);
-    canvas.drawPath(smilePath, smile);
-
-    const Offset waveCenter = Offset(35.6, 8.8);
-    final List<double> radii = <double>[3.1, 5.7, 8.3];
-    for (int i = 0; i < radii.length; i++) {
-      final Paint wave = Paint()
-        ..color = (i.isEven ? PimpoColors.lime : PimpoColors.textMuted)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.0 - i * 0.15
-        ..strokeCap = StrokeCap.round;
-      canvas.drawArc(
-        Rect.fromCircle(center: waveCenter, radius: radii[i]),
-        -math.pi / 2,
-        math.pi / 2,
-        false,
-        wave,
-      );
-    }
-
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 // -----------------------------------------------------------------------------
