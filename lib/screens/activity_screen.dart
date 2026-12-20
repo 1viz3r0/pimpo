@@ -1,12 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/deep_link_router.dart';
 import '../core/theme.dart';
-import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
 import 'admin_console.dart';
-import 'chats_screen.dart';
 
 /// Dedicated Activity tab: feed, friend requests and admin approvals.
 class ActivityScreen extends StatefulWidget {
@@ -24,31 +25,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
   static const List<String> _filters = <String>['All', 'Social', 'Radar', 'Admin'];
 
   void _openItem(ActivityItem item) {
-    final PimpoController c = widget.controller;
-    if (item.threadId.isNotEmpty) {
-      final CircleThread? thread = c.threadById(item.threadId);
-      if (thread != null) {
-        openChatDetail(context, c, thread);
-        return;
-      }
-    }
-    if (item.type == 'approval' && c.isAdmin) {
-      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => AdminConsole(controller: c)));
-      return;
-    }
-    if (item.profileId.isNotEmpty) {
-      final UserProfile? profile = c.profiles[item.profileId];
-      if (profile != null) {
-        showUserProfileSheet(
-          context,
-          c,
-          profile,
-          onOpenChat: (CircleThread thread) => openChatDetail(context, c, thread),
-        );
-        return;
-      }
-    }
-    c.openActivity(item);
+    unawaited(openActivityItem(context, widget.controller, item));
   }
 
   bool _matches(ActivityItem item) {
@@ -326,6 +303,14 @@ class _ActivityTile extends StatelessWidget {
         return (Icons.chat_bubble_rounded, PimpoColors.jade);
       case 'wave':
         return (Icons.waving_hand_rounded, PimpoColors.vermilion);
+      case 'call':
+        return (Icons.phone_in_talk_rounded, PimpoColors.jade);
+      case 'drop':
+        return (Icons.local_fire_department_rounded, PimpoColors.vermilion);
+      case 'post':
+        return (Icons.dynamic_feed_rounded, PimpoColors.cobalt);
+      case 'admin_notice':
+        return (Icons.campaign_rounded, PimpoColors.violet);
       case 'friend_request':
       case 'friend_accepted':
         return (Icons.person_add_alt_1_rounded, PimpoColors.jade);
@@ -410,6 +395,10 @@ class _ActivityTile extends StatelessWidget {
                 padding: const EdgeInsets.all(5),
                 child: Icon(Icons.close_rounded, size: 15, color: context.pMuted),
               ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(left: 1, top: 3),
+              child: Icon(Icons.chevron_right_rounded, size: 19, color: context.pMuted),
             ),
           ],
         ),

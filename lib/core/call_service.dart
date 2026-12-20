@@ -141,6 +141,19 @@ class CallService extends ChangeNotifier {
     SupabaseService.subscribeCallSignals(userId: userId, onSignal: _onSignalRow);
   }
 
+  /// REST fallback used by the 15s background poll so calls still arrive when
+  /// Realtime sockets are suspended in the background.
+  Future<void> pollSignals() async {
+    final String me = _userId ?? '';
+    if (me.isEmpty || !_listening) return;
+    final List<Map<String, dynamic>> rows =
+        await SupabaseService.fetchCallSignalsForUser(me, limit: 40);
+    if (rows.isEmpty) return;
+    for (final Map<String, dynamic> row in rows.reversed) {
+      _onSignalRow(row);
+    }
+  }
+
   /// Stops signaling and cleans up any active call (used on sign-out).
   Future<void> stopListening() async {
     _listening = false;

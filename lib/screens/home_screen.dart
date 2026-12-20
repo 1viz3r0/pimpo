@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -11,11 +12,85 @@ import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
 import 'chats_screen.dart';
 
-/// v0.8.0 Home: Flash Stories, 60-char Vibe Notes, Hangout Drops and the feed.
-class HomeScreen extends StatelessWidget {
+/// v0.9.5 Home: public Hangout Drops, 60-char Vibe Notes, feed and deep links.
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.controller});
 
   final PimpoController controller;
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  final ScrollController _scroll = ScrollController();
+  final Map<String, GlobalKey> _postKeys = <String, GlobalKey>{};
+  final Map<String, GlobalKey> _dropKeys = <String, GlobalKey>{};
+  int _lastFocusTick = 0;
+  String? _highlightPostId;
+  String? _highlightDropId;
+  Timer? _highlightTimer;
+
+  PimpoController get controller => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _lastFocusTick = controller.homeFocusTick;
+    controller.addListener(_onController);
+    if (controller.homeFocusPostId != null || controller.homeFocusDropId != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _applyFocus());
+    }
+  }
+
+  @override
+  void dispose() {
+    controller.removeListener(_onController);
+    _highlightTimer?.cancel();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onController() {
+    if (controller.homeFocusTick == _lastFocusTick) return;
+    _lastFocusTick = controller.homeFocusTick;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _applyFocus());
+  }
+
+  void _applyFocus() {
+    if (!mounted) return;
+    final String? postId = controller.homeFocusPostId;
+    final String? dropId = controller.homeFocusDropId;
+    setState(() {
+      _highlightPostId = postId;
+      _highlightDropId = dropId;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final GlobalKey? key = postId != null
+          ? _postKeys[postId]
+          : (dropId != null ? _dropKeys[dropId] : null);
+      final BuildContext? targetContext = key?.currentContext;
+      if (targetContext != null && targetContext.mounted) {
+        unawaited(Scrollable.ensureVisible(
+          targetContext,
+          alignment: 0.15,
+          duration: const Duration(milliseconds: 320),
+          curve: Curves.easeOutCubic,
+        ));
+      }
+    });
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(seconds: 4), () {
+      if (!mounted) return;
+      setState(() {
+        _highlightPostId = null;
+        _highlightDropId = null;
+      });
+      controller.clearHomeFocus();
+    });
+  }
+
+  GlobalKey _postKey(String id) => _postKeys.putIfAbsent(id, () => GlobalKey());
 
   void _openProfile(BuildContext context, UserProfile? profile) {
     if (profile == null) return;
@@ -40,6 +115,7 @@ class HomeScreen extends StatelessWidget {
               backgroundColor: context.pCard,
               onRefresh: controller.refresh,
               child: CustomScrollView(
+                controller: _scroll,
                 physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
                 slivers: <Widget>[
                   SliverToBoxAdapter(
@@ -61,7 +137,12 @@ class HomeScreen extends StatelessWidget {
                           const SizedBox(height: 12),
                           _Greeting(controller: controller),
                           const SizedBox(height: 14),
-                          _HangoutDropsSection(controller: controller, onOpenProfile: _openProfile),
+                          _HangoutDropsSection(
+                            controller: controller,
+                            onOpenProfile: _openProfile,
+                            dropKeys: _dropKeys,
+                            highlightDropId: _highlightDropId,
+                          ),
                           const SizedBox(height: 16),
                           const V8SectionHeader(
                             title: 'NEARBY PEOPLE',
@@ -84,19 +165,24 @@ class HomeScreen extends StatelessWidget {
                       ),
                     )
                   else
-                    SliverList.builder(
-                      itemCount: posts.length,
-                      itemBuilder: (BuildContext context, int index) {
-                        final PulsePost post = posts[index];
-                        return Padding(
-                          padding: EdgeInsets.fromLTRB(14, 0, 14, index == posts.length - 1 ? 18 : 10),
-                          child: _PostCard(
-                            controller: controller,
-                            post: post,
-                            onOpenProfile: _openProfile,
-                          ),
-                        );
-                      },
+                    SliverToBoxAdapter(
+                      child: Column(
+                        children: <Widget>[
+                          for (int index = 0; index < posts.length; index++)
+                            Padding(
+                              padding: EdgeInsets.fromLTRB(14, 0, 14, index == posts.length - 1 ? 18 : 10),
+                              child: KeyedSubtree(
+                                key: _postKey(posts[index].id),
+                                child: _PostCard(
+                                  controller: controller,
+                                  post: posts[index],
+                                  onOpenProfile: _openProfile,
+                                  highlighted: _highlightPostId == posts[index].id,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   const SliverToBoxAdapter(child: SizedBox(height: 92)),
                 ],
@@ -556,10 +642,39 @@ class _Greeting extends StatelessWidget {
 }
 
 class _HangoutDropsSection extends StatelessWidget {
-  const _HangoutDropsSection({required this.controller, required this.onOpenProfile});
+  const _HangoutDropsSection({
+    required this.controller,
+    required this.onOpenProfile,
+    required this.dropKeys,
+    this.highlightDropId,
+  });
 
   final PimpoController controller;
   final void Function(BuildContext, UserProfile?) onOpenProfile;
+  final Map<String, GlobalKey> dropKeys;
+  final String? highlightDropId;
+
+  Widget _wrapDrop(HangoutDrop drop, Widget child) {
+    final GlobalKey key = dropKeys.putIfAbsent(drop.id, () => GlobalKey());
+    final bool highlighted = highlightDropId == drop.id;
+    return Container(
+      key: key,
+      decoration: highlighted
+          ? BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: PimpoColors.marigold, width: 2),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: PimpoColors.marigold.withValues(alpha: 0.35),
+                  blurRadius: 14,
+                  spreadRadius: 1,
+                ),
+              ],
+            )
+          : null,
+      child: child,
+    );
+  }
 
   Future<void> _create(BuildContext context) => _composeHangout(context, controller);
 
@@ -604,16 +719,27 @@ class _HangoutDropsSection extends StatelessWidget {
         else
           Column(
             children: <Widget>[
-              _DropHeroCard(
-                controller: controller,
-                drop: drops.first,
-                onEdit: () => _edit(context, drops.first),
-                onOpenProfile: onOpenProfile,
+              _wrapDrop(
+                drops.first,
+                _DropHeroCard(
+                  controller: controller,
+                  drop: drops.first,
+                  onEdit: () => _edit(context, drops.first),
+                  onOpenProfile: onOpenProfile,
+                ),
               ),
-              for (final HangoutDrop drop in drops.skip(1).take(2))
+              for (final HangoutDrop drop in drops.skip(1))
                 Padding(
                   padding: const EdgeInsets.only(top: 10),
-                  child: _DropCard(controller: controller, drop: drop, onEdit: () => _edit(context, drop), onOpenProfile: onOpenProfile),
+                  child: _wrapDrop(
+                    drop,
+                    _DropCard(
+                      controller: controller,
+                      drop: drop,
+                      onEdit: () => _edit(context, drop),
+                      onOpenProfile: onOpenProfile,
+                    ),
+                  ),
                 ),
             ],
           ),
@@ -1153,11 +1279,17 @@ class _ComposerState extends State<_Composer> {
 }
 
 class _PostCard extends StatelessWidget {
-  const _PostCard({required this.controller, required this.post, required this.onOpenProfile});
+  const _PostCard({
+    required this.controller,
+    required this.post,
+    required this.onOpenProfile,
+    this.highlighted = false,
+  });
 
   final PimpoController controller;
   final PulsePost post;
   final void Function(BuildContext, UserProfile?) onOpenProfile;
+  final bool highlighted;
 
   Future<void> _comments(BuildContext context) async {
     await showModalBottomSheet<void>(
@@ -1246,11 +1378,24 @@ class _PostCard extends StatelessWidget {
         (post.imageUrl ?? '').isNotEmpty ||
         (post.mediaUrl ?? '').isNotEmpty ||
         MediaStorageService.hasMedia(post.id, ext: 'jpg');
+    final BoxDecoration baseCard = context.pZineCard(radius: 4);
+    final BoxDecoration cardDecoration = highlighted
+        ? baseCard.copyWith(
+            border: Border.all(color: PimpoColors.marigold, width: 2),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: PimpoColors.marigold.withValues(alpha: 0.35),
+                blurRadius: 14,
+                spreadRadius: 1,
+              ),
+            ],
+          )
+        : baseCard;
     return GestureDetector(
       onLongPress: () => _quickReact(context),
       child: Container(
         clipBehavior: Clip.antiAlias,
-        decoration: context.pZineCard(radius: 4),
+        decoration: cardDecoration,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[

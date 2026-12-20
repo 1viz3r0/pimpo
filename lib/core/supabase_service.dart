@@ -83,6 +83,9 @@ class SupabaseService {
     // v0.8.0 (safe: missing tables fall back to local cache).
     'vibe_notes',
     'hangout_drops',
+    // v0.9.5: shared music library + admin push notifications.
+    'music_tracks',
+    'admin_notifications',
   ];
 
   static final RegExp _emailPattern = RegExp(
@@ -162,11 +165,29 @@ class SupabaseService {
   static RealtimeChannel? _wavesChannel;
   static String? _wavesUserId;
   static final List<RealtimeChannel> _signalChannels = <RealtimeChannel>[];
+  static final List<RealtimeChannel> _adminChannels = <RealtimeChannel>[];
+  static String? _adminNotifyUserId;
   static SupabaseRowHandler? onRow;
   static void Function(bool online)? onStatusChanged;
 
   static bool get isInitialized => _initialized;
   static bool get online => _initialized && _online;
+  static bool get realtimeConnected {
+    try {
+      return _client?.realtime.isConnected ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static void ensureRealtimeConnected() {
+    try {
+      final dynamic realtime = _client?.realtime;
+      if (realtime != null && realtime.isConnected != true) {
+        unawaited(realtime.connect() as Future<void>);
+      }
+    } catch (_) {}
+  }
   static SupabaseClient? get client => _client;
   static User? get currentUser => _ready ? _client!.auth.currentUser : null;
   static String? get currentUserId => currentUser?.id;
@@ -556,6 +577,7 @@ class SupabaseService {
     required String presenceMode,
     required bool realOnline,
     DateTime? realLastSeen,
+    String? appVersionValue,
   }) async {
     if (!_ready || id.isEmpty) return false;
     final DateTime now = DateTime.now().toUtc();
@@ -567,6 +589,8 @@ class SupabaseService {
             'real_online': realOnline,
             'real_last_seen': (realLastSeen ?? now.toLocal()).toUtc().toIso8601String(),
             'last_seen': now.toIso8601String(),
+            if (appVersionValue != null && appVersionValue.trim().isNotEmpty)
+              'app_version': appVersionValue.trim(),
           })
           .eq('id', id)
           .timeout(const Duration(seconds: 5));
@@ -728,6 +752,7 @@ class SupabaseService {
     if (client == null || _realtimeStarted) return;
     _realtimeStarted = true;
     for (final String table in tables) {
+      if (table == 'admin_notifications') continue;
       try {
         final RealtimeChannel channel = client.channel('pimpo-$table');
         channel.onPostgresChanges(
@@ -776,6 +801,14 @@ class SupabaseService {
       } catch (_) {}
     }
     _typingChannels.clear();
+    final List<RealtimeChannel> adminChannels = List<RealtimeChannel>.from(_adminChannels);
+    _adminChannels.clear();
+    _adminNotifyUserId = null;
+    for (final RealtimeChannel channel in adminChannels) {
+      try {
+        await _client?.removeChannel(channel);
+      } catch (_) {}
+    }
   }
 
   /// Inserts an end-to-end Wave row (best-effort, never throws).
@@ -1961,6 +1994,260 @@ class SupabaseService {
     } catch (_) {
       _setOnline(false);
       return false;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // v0.9.5 additions: admin push, music library, call polling & moderation.
+  // -------------------------------------------------------------------------
+
+  static void subscribeAdminNotifications({
+    required String userId,
+    required void Function(Map<String, dynamic> row) onInsert,
+  }) {
+    final SupabaseClient? client = _client;
+    final String clean = userId.trim().toLowerCase();
+    if (client == null || clean.isEmpty) return;
+    unawaited(unsubscribeAdminNotifications());
+    try {
+      final RealtimeChannel channel = client.channel('pimpo-admin-$clean');
+      channel.onPostgresChanges(
+        event: PostgresChangeEvent.insert,
+        schema: 'public',
+        table: 'admin_notifications',
+        callback: (PostgresChangePayload payload) {
+          if (payload.newRecord.isEmpty) return;
+          final Map<String, dynamic> row = Map<String, dynamic>.from(payload.newRecord);
+          final String target = (row['target_user_id'] ??
+                  row['user_id'] ??
+                  row['recipient_id'] ??
+                  row['target_id'] ??
+                  '')
+              .toString()
+              .trim()
+              .toLowerCase();
+          if (target.isNotEmpty && target != clean) return;
+          onInsert(row);
+        },
+      );
+      channel.subscribe();
+      _adminChannels.add(channel);
+      _adminNotifyUserId = clean;
+    } catch (_) {
+      // Realtime is best-effort; background polling still delivers notices.
+    }
+  }
+
+  static Future<void> unsubscribeAdminNotifications() async {
+    final List<RealtimeChannel> channels = List<RealtimeChannel>.from(_adminChannels);
+    _adminChannels.clear();
+    _adminNotifyUserId = null;
+    for (final RealtimeChannel channel in channels) {
+      try {
+        await _client?.removeChannel(channel);
+      } catch (_) {}
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> fetchAdminNotifications({
+    String? userId,
+    int limit = 100,
+  }) async {
+    if (!_ready) return const <Map<String, dynamic>>[];
+    try {
+      final List<dynamic> rows = await _client!
+          .from('admin_notifications')
+          .select()
+          .order('created_at', ascending: false)
+          .limit(limit)
+          .timeout(const Duration(seconds: 8));
+      _setOnline(true);
+      final String clean = (userId ?? '').trim().toLowerCase();
+      final List<Map<String, dynamic>> out = <Map<String, dynamic>>[];
+      for (final dynamic raw in rows) {
+        if (raw is! Map) continue;
+        final Map<String, dynamic> row = Map<String, dynamic>.from(raw);
+        final String target = (row['target_user_id'] ??
+                row['user_id'] ??
+                row['recipient_id'] ??
+                row['target_id'] ??
+                '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        if (clean.isNotEmpty && target.isNotEmpty && target != clean) continue;
+        out.add(row);
+      }
+      return out;
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  static Future<bool> insertAdminNotification({
+    required String id,
+    required String title,
+    required String body,
+    String? targetUserId,
+    required String createdBy,
+  }) async {
+    if (!_ready || id.isEmpty) return false;
+    final String? target =
+        (targetUserId ?? '').trim().isEmpty ? null : targetUserId!.trim().toLowerCase();
+    final Map<String, dynamic> row = <String, dynamic>{
+      'id': id,
+      'title': title.trim(),
+      'body': body.trim(),
+      'message': body.trim(),
+      'target_user_id': target,
+      'created_by': createdBy,
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+    };
+    try {
+      await _upsertWithFallback('admin_notifications', row);
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> fetchMusicTracks({int limit = 200}) async {
+    if (!_ready) return const <Map<String, dynamic>>[];
+    try {
+      final List<dynamic> rows = await _client!
+          .from('music_tracks')
+          .select()
+          .order('created_at', ascending: false)
+          .limit(limit)
+          .timeout(const Duration(seconds: 8));
+      _setOnline(true);
+      return rows
+          .whereType<Map>()
+          .map((Map row) => Map<String, dynamic>.from(row))
+          .toList(growable: false);
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  static Future<bool> upsertMusicTrack({
+    required String id,
+    required String title,
+    required String artist,
+    required String audioUrl,
+    required String uploadedBy,
+    String uploaderName = '',
+    int durationMs = 0,
+    DateTime? createdAt,
+  }) async {
+    if (!_ready || id.isEmpty || audioUrl.trim().isEmpty) return false;
+    final Map<String, dynamic> row = <String, dynamic>{
+      'id': id,
+      'title': title.trim(),
+      'artist': artist.trim(),
+      'audio_url': audioUrl.trim(),
+      'url': audioUrl.trim(),
+      'public_url': audioUrl.trim(),
+      'uploaded_by': uploadedBy,
+      'user_id': uploadedBy,
+      'uploader_name': uploaderName.trim(),
+      'duration_ms': durationMs,
+      'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
+    };
+    try {
+      await _upsertWithFallback('music_tracks', row);
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static const Set<String> _deletableTables = <String>{
+    'pulse_posts',
+    'hangout_drops',
+    'stories',
+    'vibe_notes',
+    'music_tracks',
+    'circle_messages',
+    'admin_notifications',
+    'call_signals',
+  };
+
+  static Future<bool> deleteTableRow(String table, String id) async {
+    if (!_ready || id.isEmpty || !_deletableTables.contains(table)) return false;
+    try {
+      await _client!.from(table).delete().eq('id', id).timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> fetchCallSignalsForUser(
+    String userId, {
+    int limit = 60,
+  }) async {
+    if (!_ready || userId.trim().isEmpty) return const <Map<String, dynamic>>[];
+    try {
+      final List<dynamic> rows = await _client!
+          .from('call_signals')
+          .select()
+          .eq('callee_id', userId.trim())
+          .order('created_at', ascending: false)
+          .limit(limit)
+          .timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      return rows
+          .whereType<Map>()
+          .map((Map row) => Map<String, dynamic>.from(row))
+          .toList(growable: false);
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  static Future<bool> flushStaleCallSignals() async {
+    if (!_ready) return false;
+    final String cutoff = DateTime.now()
+        .toUtc()
+        .subtract(const Duration(minutes: 15))
+        .toIso8601String();
+    try {
+      await _client!
+          .from('call_signals')
+          .delete()
+          .lt('created_at', cutoff)
+          .timeout(const Duration(seconds: 8));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> fetchRecentMessages({int limit = 120}) async {
+    if (!_ready) return const <Map<String, dynamic>>[];
+    try {
+      final List<dynamic> rows = await _client!
+          .from('circle_messages')
+          .select()
+          .order('created_at', ascending: false)
+          .limit(limit)
+          .timeout(const Duration(seconds: 8));
+      _setOnline(true);
+      return rows
+          .whereType<Map>()
+          .map((Map row) => Map<String, dynamic>.from(row))
+          .toList(growable: false);
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
     }
   }
 }

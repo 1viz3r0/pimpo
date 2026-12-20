@@ -419,7 +419,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: 10),
             Center(
               child: Text(
-                'PIMPO v$appVersion+17',
+                'PIMPO v$appVersion+18',
                 style: context.pMono(size: 8.5, color: context.pMuted),
               ),
             ),

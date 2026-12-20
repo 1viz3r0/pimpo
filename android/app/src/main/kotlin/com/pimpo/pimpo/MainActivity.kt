@@ -1,12 +1,19 @@
 package com.pimpo.pimpo
 
+import android.app.Activity
+import android.content.BroadcastReceiver
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -14,6 +21,86 @@ import java.io.File
 import java.io.FileOutputStream
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        private const val REQUEST_PICK_MP3 = 4711
+    }
+
+    private var pendingMp3Result: MethodChannel.Result? = null
+    private var keepAliveChannel: MethodChannel? = null
+    private var mediaReceiver: BroadcastReceiver? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        registerMediaReceiver()
+        maybeStartKeepAlive()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        maybeStartKeepAlive()
+    }
+
+    override fun onDestroy() {
+        val receiver = mediaReceiver
+        mediaReceiver = null
+        if (receiver != null) {
+            try {
+                unregisterReceiver(receiver)
+            } catch (_: Exception) {
+            }
+        }
+        keepAliveChannel = null
+        super.onDestroy()
+    }
+
+    private fun registerMediaReceiver() {
+        if (mediaReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                val action = intent?.getStringExtra(PimpoKeepAliveService.EXTRA_ACTION)?.trim().orEmpty()
+                if (action.isEmpty()) return
+                try {
+                    keepAliveChannel?.invokeMethod("onMediaAction", mapOf("action" to action))
+                } catch (_: Exception) {
+                }
+            }
+        }
+        mediaReceiver = receiver
+        val filter = IntentFilter(PimpoKeepAliveService.ACTION_MEDIA)
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(receiver, filter)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun maybeStartKeepAlive() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val granted = checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+        val intent = Intent(this, PimpoKeepAliveService::class.java).apply {
+            action = PimpoKeepAliveService.ACTION_START
+        }
+        startKeepAliveIntent(intent)
+    }
+
+    private fun startKeepAliveIntent(intent: Intent) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pimpo/open_url")
@@ -88,5 +175,114 @@ class MainActivity : FlutterActivity() {
                     result.error("SAVE_FAILED", error.message, null)
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.pimpo.app/mp3_picker")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "pickMp3") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                if (pendingMp3Result != null) {
+                    result.error("BUSY", "MP3 picker is already open", null)
+                    return@setMethodCallHandler
+                }
+                pendingMp3Result = result
+                try {
+                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "audio/mpeg"
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("audio/mpeg", "audio/mp3"))
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false)
+                    }
+                    startActivityForResult(intent, REQUEST_PICK_MP3)
+                } catch (error: Exception) {
+                    pendingMp3Result = null
+                    result.error("PICKER_FAILED", error.message, null)
+                }
+            }
+
+        keepAliveChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.pimpo.app/keepalive")
+        keepAliveChannel?.setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> {
+                    val intent = Intent(this, PimpoKeepAliveService::class.java).apply {
+                        action = PimpoKeepAliveService.ACTION_START
+                    }
+                    startKeepAliveIntent(intent)
+                    result.success(true)
+                }
+                "updateMedia" -> {
+                    val args = call.arguments as? Map<*, *>
+                    val intent = Intent(this, PimpoKeepAliveService::class.java).apply {
+                        action = PimpoKeepAliveService.ACTION_UPDATE_MEDIA
+                        putExtra(PimpoKeepAliveService.EXTRA_TITLE, (args?.get("title") ?: "").toString())
+                        putExtra(PimpoKeepAliveService.EXTRA_ARTIST, (args?.get("artist") ?: "").toString())
+                        putExtra(PimpoKeepAliveService.EXTRA_PLAYING, args?.get("playing") == true)
+                        putExtra(
+                            PimpoKeepAliveService.EXTRA_DURATION,
+                            (args?.get("durationMs") as? Number)?.toLong() ?: 0L
+                        )
+                    }
+                    startKeepAliveIntent(intent)
+                    result.success(true)
+                }
+                "stop" -> {
+                    try {
+                        stopService(Intent(this, PimpoKeepAliveService::class.java))
+                    } catch (_: Exception) {
+                    }
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_PICK_MP3) return
+        val result = pendingMp3Result
+        pendingMp3Result = null
+        if (result == null) return
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            result.success(null)
+            return
+        }
+        try {
+            val name = queryDisplayName(uri) ?: "track.mp3"
+            val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "track.mp3" }
+            val dir = File(cacheDir, "mp3_picker")
+            if (!dir.exists()) dir.mkdirs()
+            val file = File(dir, safeName)
+            val input = contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Could not open selected MP3")
+            input.use { source ->
+                file.outputStream().use { target -> source.copyTo(target) }
+            }
+            if (file.length() <= 0L) {
+                file.delete()
+                throw IllegalStateException("Selected MP3 is empty")
+            }
+            result.success(mapOf("path" to file.absolutePath, "name" to name))
+        } catch (error: Exception) {
+            result.error("COPY_FAILED", error.message, null)
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (index >= 0) {
+                        val value = cursor.getString(index)
+                        if (!value.isNullOrBlank()) return value
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return uri.lastPathSegment
     }
 }

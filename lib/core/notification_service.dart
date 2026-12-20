@@ -6,17 +6,26 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-/// Local notification wrapper for Pimpo v0.7.0.
+/// Local notification wrapper for Pimpo v0.9.5.
 ///
-/// Best-effort: every plugin call is guarded so a missing notification daemon
-/// (for example on a headless Linux session) can never break app startup.
+/// v2 channels use IMPORTANCE_MAX + PRIORITY_MAX with sound, vibration and
+/// lights so DMs, waves, calls, radar/drops, admin pushes and updates all
+/// arrive as audible heads-up notifications.
 class NotificationService {
   NotificationService._();
 
-  static const String activityChannelId = 'pimpo_activity';
-  static const String activityChannelName = 'Pimpo Activity';
-  static const String approvalsChannelId = 'pimpo_approvals';
-  static const String approvalsChannelName = 'Admin Approvals';
+  static const String alertsChannelId = 'pimpo_alerts_v2';
+  static const String alertsChannelName = 'Pimpo Alerts';
+  static const String callsChannelId = 'pimpo_calls_v2';
+  static const String callsChannelName = 'Pimpo Calls';
+  static const String adminChannelId = 'pimpo_admin_v2';
+  static const String adminChannelName = 'Pimpo Admin';
+
+  // Legacy constants kept for compatibility with older payload handling.
+  static const String activityChannelId = alertsChannelId;
+  static const String activityChannelName = alertsChannelName;
+  static const String approvalsChannelId = adminChannelId;
+  static const String approvalsChannelName = adminChannelName;
   static const String scanChannelId = 'pimpo_scan';
   static const String scanChannelName = 'Background Scan';
   static const int scanNotificationId = 7001;
@@ -27,12 +36,25 @@ class NotificationService {
   static final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   static bool _initialized = false;
   static int _nextId = 1000;
+  static void Function(String payload)? onTap;
+  static String? _launchPayload;
 
   /// Synced from PimpoController.presenceMode: DND silences all local alerts.
   static bool dnd = false;
 
   static void setDnd(bool value) {
     dnd = value;
+  }
+
+  static void setOnTap(void Function(String payload)? callback) {
+    onTap = callback;
+  }
+
+  /// Payload that launched the app from a notification tap, if any.
+  static String? takeLaunchPayload() {
+    final String? value = _launchPayload;
+    _launchPayload = null;
+    return value;
   }
 
   static int _id() {
@@ -48,29 +70,62 @@ class NotificationService {
         iOS: const DarwinInitializationSettings(),
         linux: const LinuxInitializationSettings(defaultActionName: 'Open'),
       );
-      await _plugin.initialize(settings: settings);
+      await _plugin.initialize(
+        settings: settings,
+        onDidReceiveNotificationResponse: (NotificationResponse response) {
+          final String payload = (response.payload ?? '').trim();
+          if (payload.isEmpty) return;
+          try {
+            onTap?.call(payload);
+          } catch (_) {}
+        },
+      );
+      try {
+        final NotificationAppLaunchDetails? launch =
+            await _plugin.getNotificationAppLaunchDetails();
+        if (launch?.didNotificationLaunchApp == true) {
+          final String payload = (launch?.notificationResponse?.payload ?? '').trim();
+          if (payload.isNotEmpty) _launchPayload = payload;
+        }
+      } catch (_) {}
       _initialized = true;
       if (!kIsWeb && Platform.isAndroid) {
         final AndroidFlutterLocalNotificationsPlugin? android =
             _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
         await android?.createNotificationChannel(
           const AndroidNotificationChannel(
-            activityChannelId,
-            activityChannelName,
-            description: 'Messages, friend requests, radar pings, comments and reactions.',
-            importance: Importance.high,
+            alertsChannelId,
+            alertsChannelName,
+            description: 'Direct messages, texts, waves, radar pings, drops and updates.',
+            importance: Importance.max,
             playSound: true,
             enableVibration: true,
+            enableLights: true,
+            ledColor: Color(0xFFF43F5E),
           ),
         );
         await android?.createNotificationChannel(
           const AndroidNotificationChannel(
-            approvalsChannelId,
-            approvalsChannelName,
-            description: 'New pending accounts waiting for admin approval.',
+            callsChannelId,
+            callsChannelName,
+            description: 'Incoming voice and video calls.',
             importance: Importance.max,
             playSound: true,
             enableVibration: true,
+            enableLights: true,
+            ledColor: Color(0xFF22C55E),
+          ),
+        );
+        await android?.createNotificationChannel(
+          const AndroidNotificationChannel(
+            adminChannelId,
+            adminChannelName,
+            description: 'Admin approvals, direct pushes and broadcasts.',
+            importance: Importance.max,
+            playSound: true,
+            enableVibration: true,
+            enableLights: true,
+            ledColor: Color(0xFF8B5CF6),
           ),
         );
         await android?.createNotificationChannel(
@@ -81,6 +136,7 @@ class NotificationService {
             importance: Importance.low,
             playSound: false,
             enableVibration: false,
+            enableLights: false,
             showBadge: false,
           ),
         );
@@ -92,6 +148,7 @@ class NotificationService {
             importance: Importance.low,
             playSound: false,
             enableVibration: false,
+            enableLights: false,
             showBadge: false,
           ),
         );
@@ -124,15 +181,16 @@ class NotificationService {
     required String channelId,
     required String channelName,
     String? description,
-    Importance importance = Importance.high,
-    Priority priority = Priority.high,
+    Importance importance = Importance.max,
+    Priority priority = Priority.max,
     bool playSound = true,
     bool enableVibration = true,
+    bool enableLights = true,
     bool ongoing = false,
     bool autoCancel = true,
     bool onlyAlertOnce = false,
     AndroidNotificationCategory? category,
-    LinuxNotificationUrgency urgency = LinuxNotificationUrgency.normal,
+    LinuxNotificationUrgency urgency = LinuxNotificationUrgency.critical,
   }) {
     return NotificationDetails(
       android: AndroidNotificationDetails(
@@ -143,6 +201,8 @@ class NotificationService {
         priority: priority,
         playSound: playSound,
         enableVibration: enableVibration,
+        enableLights: enableLights,
+        ledColor: const Color(0xFFF43F5E),
         ongoing: ongoing,
         autoCancel: autoCancel,
         onlyAlertOnce: onlyAlertOnce,
@@ -155,11 +215,16 @@ class NotificationService {
     );
   }
 
-  static Future<void> showActivity({
+  static Future<void> _showMax({
     required String title,
     required String body,
+    required String channelId,
+    required String channelName,
+    required String description,
+    required AndroidNotificationCategory category,
     String? payload,
-    bool highPriority = false,
+    bool call = false,
+    bool admin = false,
   }) async {
     if (!_initialized || dnd) return;
     try {
@@ -168,43 +233,103 @@ class NotificationService {
         title: title,
         body: body,
         notificationDetails: _details(
-          channelId: activityChannelId,
-          channelName: activityChannelName,
-          description: 'Messages, friend requests, radar pings, comments and reactions.',
-          importance: highPriority ? Importance.max : Importance.high,
-          priority: Priority.high,
-          category: AndroidNotificationCategory.message,
+          channelId: channelId,
+          channelName: channelName,
+          description: description,
+          importance: Importance.max,
+          priority: Priority.max,
+          playSound: true,
+          enableVibration: true,
+          enableLights: true,
+          category: category,
+          urgency: LinuxNotificationUrgency.critical,
         ),
         payload: payload,
       );
     } catch (_) {}
   }
 
+  /// Audible heads-up alert for DMs/texts, waves, radar/drops and updates.
+  static Future<void> showAlert({
+    required String title,
+    required String body,
+    String? payload,
+  }) =>
+      _showMax(
+        title: title,
+        body: body,
+        channelId: alertsChannelId,
+        channelName: alertsChannelName,
+        description: 'Direct messages, texts, waves, radar pings, drops and updates.',
+        category: AndroidNotificationCategory.message,
+        payload: payload,
+      );
+
+  static Future<void> showActivity({
+    required String title,
+    required String body,
+    String? payload,
+    bool highPriority = false,
+  }) =>
+      showAlert(title: title, body: body, payload: payload);
+
+  static Future<void> showCall({
+    required String title,
+    required String body,
+    String? payload,
+  }) =>
+      _showMax(
+        title: title,
+        body: body,
+        channelId: callsChannelId,
+        channelName: callsChannelName,
+        description: 'Incoming voice and video calls.',
+        category: AndroidNotificationCategory.call,
+        payload: payload,
+        call: true,
+      );
+
+  static Future<void> showAdmin({
+    required String title,
+    required String body,
+    String? payload,
+  }) =>
+      _showMax(
+        title: title,
+        body: body,
+        channelId: adminChannelId,
+        channelName: adminChannelName,
+        description: 'Admin approvals, direct pushes and broadcasts.',
+        category: AndroidNotificationCategory.event,
+        payload: payload,
+        admin: true,
+      );
+
+  static Future<void> showUpdate({
+    required String title,
+    required String body,
+    String payload = 'update',
+  }) =>
+      _showMax(
+        title: title,
+        body: body,
+        channelId: alertsChannelId,
+        channelName: alertsChannelName,
+        description: 'Direct messages, texts, waves, radar pings, drops and updates.',
+        category: AndroidNotificationCategory.event,
+        payload: payload,
+      );
+
   static Future<void> showApproval({
     required String handle,
     required String email,
     required String device,
-  }) async {
-    if (!_initialized || dnd) return;
-    try {
-      await _plugin.show(
-        id: _id(),
+  }) =>
+      showAdmin(
         title: 'APPROVAL REQUIRED • @$handle',
         body: '$email${email.isEmpty ? '' : ' • '}$device • waiting for review',
-        notificationDetails: _details(
-          channelId: approvalsChannelId,
-          channelName: approvalsChannelName,
-          description: 'New pending accounts waiting for admin approval.',
-          importance: Importance.max,
-          priority: Priority.high,
-          enableVibration: true,
-          category: AndroidNotificationCategory.event,
-          urgency: LinuxNotificationUrgency.critical,
-        ),
         payload: 'admin_approval',
       );
-    } catch (_) {}
-  }
 
   static Future<void> showSyncActive(bool active) async {
     if (!_initialized) return;
@@ -225,6 +350,7 @@ class NotificationService {
           priority: Priority.low,
           playSound: false,
           enableVibration: false,
+          enableLights: false,
           ongoing: true,
           autoCancel: false,
           onlyAlertOnce: true,
@@ -255,6 +381,7 @@ class NotificationService {
           priority: Priority.low,
           playSound: false,
           enableVibration: false,
+          enableLights: false,
           ongoing: true,
           autoCancel: false,
           onlyAlertOnce: true,

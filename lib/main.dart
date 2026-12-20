@@ -7,6 +7,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/app_state.dart';
 import 'core/call_service.dart';
+import 'core/deep_link_router.dart';
+import 'core/music_player_service.dart';
+import 'core/music_widgets.dart';
 import 'core/notification_service.dart';
 import 'core/supabase_service.dart';
 import 'core/theme.dart';
@@ -34,8 +37,11 @@ Future<void> main() async {
   final SharedPreferences prefs = await SharedPreferences.getInstance();
   final PimpoController controller = PimpoController(prefs);
   await controller.init();
+  MusicPlayerService.instance.bind(controller);
   runApp(PimpoApp(controller: controller));
 }
+
+final GlobalKey<NavigatorState> pimpoNavigatorKey = GlobalKey<NavigatorState>();
 
 final ThemeData _pimpoLight = pimpoLightTheme();
 final ThemeData _pimpoDark = pimpoDarkTheme();
@@ -57,11 +63,29 @@ class _PimpoAppState extends State<PimpoApp> {
     super.initState();
     _signature = _readSignature();
     widget.controller.addListener(_onController);
+    MusicPlayerService.instance.bind(widget.controller);
+    NotificationService.setOnTap(_handleNotificationTap);
+  }
+
+  void _handleNotificationTap(String payload) {
+    if (!widget.controller.isLoggedIn) return;
+    final BuildContext? context = pimpoNavigatorKey.currentContext;
+    if (context == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final BuildContext? next = pimpoNavigatorKey.currentContext;
+        if (next != null && next.mounted) {
+          unawaited(handleNotificationPayload(next, widget.controller, payload));
+        }
+      });
+      return;
+    }
+    unawaited(handleNotificationPayload(context, widget.controller, payload));
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_onController);
+    NotificationService.setOnTap(null);
     super.dispose();
   }
 
@@ -91,6 +115,7 @@ class _PimpoAppState extends State<PimpoApp> {
     return MaterialApp(
       title: 'pimpo — social',
       debugShowCheckedModeBanner: false,
+      navigatorKey: pimpoNavigatorKey,
       theme: _pimpoLight,
       darkTheme: _pimpoDark,
       themeMode: c.themeMode,
@@ -165,7 +190,13 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
       handle: widget.controller.handle,
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) widget.controller.startMesh();
+      if (mounted) {
+        widget.controller.startMesh();
+        final String? launchPayload = NotificationService.takeLaunchPayload();
+        if (launchPayload != null && launchPayload.isNotEmpty && widget.controller.isLoggedIn) {
+          unawaited(handleNotificationPayload(context, widget.controller, launchPayload));
+        }
+      }
     });
   }
 
@@ -193,12 +224,18 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
   void _handleIncomingCall(IncomingCall call) {
     final AppLifecycleState? life = WidgetsBinding.instance.lifecycleState;
     final bool foreground = life == null || life == AppLifecycleState.resumed;
+    widget.controller.recordIncomingCall(
+      callId: call.callId,
+      callerId: call.callerId,
+      callerName: call.callerName,
+      callerHandle: call.callerHandle,
+      video: call.video,
+    );
     if (!foreground) {
-      unawaited(NotificationService.showActivity(
+      unawaited(NotificationService.showCall(
         title: 'Incoming ${call.video ? 'video' : 'audio'} call',
         body: '${call.displayName} is calling…',
         payload: 'call:${call.callId}',
-        highPriority: true,
       ));
       return;
     }
@@ -321,6 +358,7 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
                   ),
                 ),
               Expanded(child: _pages[tab]!),
+              PimpoMiniPlayer(controller: c),
               _BottomNav(controller: c),
             ],
           ),

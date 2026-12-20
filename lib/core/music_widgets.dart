@@ -1,0 +1,540 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart' hide RepeatMode;
+
+import 'app_state.dart';
+import 'music_player_service.dart';
+import 'v8_widgets.dart';
+import 'widgets.dart';
+
+String _fmtDuration(Duration value) {
+  final int total = value.inSeconds;
+  final int minutes = total ~/ 60;
+  final int seconds = total % 60;
+  return '$minutes:${seconds.toString().padLeft(2, '0')}';
+}
+
+/// Floating Spotify-style mini-player that sits above the capsule dock.
+class PimpoMiniPlayer extends StatelessWidget {
+  const PimpoMiniPlayer({super.key, required this.controller});
+
+  final PimpoController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final MusicPlayerService player = MusicPlayerService.instance;
+    return ListenableBuilder(
+      listenable: player,
+      builder: (BuildContext context, Widget? _) {
+        final MusicTrack? track = player.current;
+        if (track == null) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: () => showNowPlayingSheet(context, controller),
+              child: Container(
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF141418),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: const Color(0xFF26262E)),
+                  boxShadow: <BoxShadow>[
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.35),
+                      blurRadius: 16,
+                      offset: const Offset(0, 6),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+                      child: Row(
+                        children: <Widget>[
+                          Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(10),
+                              gradient: const LinearGradient(
+                                colors: <Color>[Color(0xFF2563EB), Color(0xFF8B5CF6)],
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                              ),
+                            ),
+                            child: const Icon(Icons.music_note_rounded, size: 21, color: Colors.white),
+                          ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  track.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Color(0xFFEDEAE2),
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 1),
+                                Text(
+                                  track.artist,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Color(0xFFA6A29A),
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: player.playing ? 'Pause' : 'Play',
+                            visualDensity: VisualDensity.compact,
+                            iconSize: 24,
+                            color: const Color(0xFFEDEAE2),
+                            onPressed: () => unawaited(player.togglePlayPause()),
+                            icon: Icon(
+                              player.playing ? Icons.pause_circle_filled_rounded : Icons.play_circle_fill_rounded,
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Next',
+                            visualDensity: VisualDensity.compact,
+                            iconSize: 22,
+                            color: const Color(0xFFEDEAE2),
+                            onPressed: () => unawaited(player.next()),
+                            icon: const Icon(Icons.skip_next_rounded),
+                          ),
+                          IconButton(
+                            tooltip: 'Close player',
+                            visualDensity: VisualDensity.compact,
+                            iconSize: 19,
+                            color: const Color(0xFFA6A29A),
+                            onPressed: () => unawaited(player.close()),
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                        ],
+                      ),
+                    ),
+                    LinearProgressIndicator(
+                      value: player.progress,
+                      minHeight: 2.5,
+                      backgroundColor: const Color(0xFF26262E),
+                      valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF22C55E)),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+Future<void> showNowPlayingSheet(BuildContext context, PimpoController controller) async {
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (BuildContext sheetContext) => _NowPlayingSheet(controller: controller),
+  );
+}
+
+class _NowPlayingSheet extends StatelessWidget {
+  const _NowPlayingSheet({required this.controller});
+
+  final PimpoController controller;
+
+  Future<void> _addLocal(BuildContext context) async {
+    final MusicTrack? track = await MusicPlayerService.instance.pickLocalMp3(playNow: true);
+    if (!context.mounted) return;
+    if (track == null) {
+      showPimpoToast(context, MusicPlayerService.instance.error ?? 'No MP3 selected.', coral: true);
+    } else {
+      showPimpoToast(context, 'Added ${track.title} to queue.');
+    }
+  }
+
+  Future<void> _uploadMp3(BuildContext context) async {
+    final MusicPlayerService player = MusicPlayerService.instance;
+    MusicTrack? local = player.current;
+    if (local == null || !local.isLocal) {
+      local = await player.pickLocalMp3(playNow: false);
+    }
+    if (local == null) {
+      if (context.mounted) {
+        showPimpoToast(context, player.error ?? 'Pick a local MP3 to upload.', coral: true);
+      }
+      return;
+    }
+    if (context.mounted) showPimpoToast(context, 'Uploading ${local.title}…');
+    final MusicTrack? uploaded = await player.uploadTrack(local);
+    if (!context.mounted) return;
+    showPimpoToast(
+      context,
+      uploaded == null ? (player.error ?? 'Upload failed.') : 'Uploaded ${uploaded.title} to shared tracks.',
+      coral: uploaded == null,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final MusicPlayerService player = MusicPlayerService.instance;
+    const Color bg = Color(0xFF0B0B0E);
+    const Color card = Color(0xFF141418);
+    const Color line = Color(0xFF26262E);
+    const Color ink = Color(0xFFEDEAE2);
+    const Color muted = Color(0xFFA6A29A);
+    return SafeArea(
+      top: false,
+      child: Container(
+        height: MediaQuery.sizeOf(context).height * 0.84,
+        margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(26),
+          border: Border.all(color: line),
+        ),
+        child: ListenableBuilder(
+          listenable: player,
+          builder: (BuildContext context, Widget? _) {
+            final MusicTrack? track = player.current;
+            final Duration total = player.duration > Duration.zero
+                ? player.duration
+                : Duration(milliseconds: track?.durationMs ?? 0);
+            final double maxMs = total.inMilliseconds <= 0 ? 1 : total.inMilliseconds.toDouble();
+            final double valueMs = player.position.inMilliseconds.clamp(0, maxMs).toDouble();
+            return Column(
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 8, 6),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(Icons.graphic_eq_rounded, size: 18, color: Color(0xFF22C55E)),
+                      const SizedBox(width: 7),
+                      const Text(
+                        'NOW PLAYING',
+                        style: TextStyle(
+                          color: ink,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 1.1,
+                        ),
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 26, color: muted),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
+                    children: <Widget>[
+                      Center(
+                        child: Container(
+                          width: 200,
+                          height: 200,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(20),
+                            gradient: const LinearGradient(
+                              colors: <Color>[Color(0xFF2563EB), Color(0xFF8B5CF6), Color(0xFFF43F5E)],
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                            ),
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                color: const Color(0xFF8B5CF6).withValues(alpha: 0.28),
+                                blurRadius: 28,
+                                offset: const Offset(0, 12),
+                              ),
+                            ],
+                          ),
+                          child: const Icon(Icons.music_note_rounded, size: 88, color: Colors.white),
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Text(
+                        track?.title ?? 'Nothing playing',
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: ink, fontSize: 20, fontWeight: FontWeight.w900, letterSpacing: -0.3),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        track?.artist ?? 'Pick a track or add a local MP3',
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: muted, fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 16),
+                      SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                          trackHeight: 3,
+                          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                          overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                          activeTrackColor: const Color(0xFF22C55E),
+                          inactiveTrackColor: line,
+                          thumbColor: const Color(0xFF22C55E),
+                        ),
+                        child: Slider(
+                          value: valueMs,
+                          min: 0,
+                          max: maxMs,
+                          onChanged: track == null
+                              ? null
+                              : (double value) => unawaited(player.seek(Duration(milliseconds: value.round()))),
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Row(
+                          children: <Widget>[
+                            Text(_fmtDuration(player.position), style: const TextStyle(color: muted, fontSize: 9.5, fontWeight: FontWeight.w700)),
+                            const Spacer(),
+                            Text(_fmtDuration(total), style: const TextStyle(color: muted, fontSize: 9.5, fontWeight: FontWeight.w700)),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                        children: <Widget>[
+                          IconButton(
+                            tooltip: 'Shuffle',
+                            iconSize: 22,
+                            color: player.shuffle ? const Color(0xFF22C55E) : muted,
+                            onPressed: player.toggleShuffle,
+                            icon: const Icon(Icons.shuffle_rounded),
+                          ),
+                          IconButton(
+                            tooltip: 'Previous',
+                            iconSize: 30,
+                            color: ink,
+                            onPressed: () => unawaited(player.previous()),
+                            icon: const Icon(Icons.skip_previous_rounded),
+                          ),
+                          GestureDetector(
+                            onTap: () => unawaited(player.togglePlayPause()),
+                            child: Container(
+                              width: 62,
+                              height: 62,
+                              decoration: const BoxDecoration(
+                                color: Color(0xFFEDEAE2),
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                player.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                                size: 34,
+                                color: const Color(0xFF0B0B0E),
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Next',
+                            iconSize: 30,
+                            color: ink,
+                            onPressed: () => unawaited(player.next()),
+                            icon: const Icon(Icons.skip_next_rounded),
+                          ),
+                          IconButton(
+                            tooltip: 'Repeat',
+                            iconSize: 22,
+                            color: player.repeatMode == RepeatMode.off ? muted : const Color(0xFF22C55E),
+                            onPressed: player.toggleRepeat,
+                            icon: Icon(
+                              player.repeatMode == RepeatMode.one
+                                  ? Icons.repeat_one_rounded
+                                  : Icons.repeat_rounded,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (player.error != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Text(
+                          player.error!,
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: Color(0xFFF43F5E), fontSize: 10.5, fontWeight: FontWeight.w700),
+                        ),
+                      ],
+                      const SizedBox(height: 14),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: V8PillButton(
+                              label: 'Add Local MP3',
+                              icon: Icons.library_music_rounded,
+                              color: const Color(0xFF2563EB),
+                              filled: true,
+                              height: 38,
+                              fontSize: 10,
+                              expand: true,
+                              onTap: () => unawaited(_addLocal(context)),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: V8PillButton(
+                              label: 'Upload MP3',
+                              icon: Icons.cloud_upload_rounded,
+                              color: const Color(0xFF8B5CF6),
+                              height: 38,
+                              fontSize: 10,
+                              expand: true,
+                              onTap: () => unawaited(_uploadMp3(context)),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 18),
+                      Row(
+                        children: <Widget>[
+                          const Text(
+                            'QUEUE',
+                            style: TextStyle(color: ink, fontSize: 11, fontWeight: FontWeight.w900, letterSpacing: 1.0),
+                          ),
+                          const SizedBox(width: 7),
+                          Text(
+                            '${player.queue.length}',
+                            style: const TextStyle(color: muted, fontSize: 10, fontWeight: FontWeight.w700),
+                          ),
+                          const Spacer(),
+                          GestureDetector(
+                            onTap: () => unawaited(player.refreshLibrary()),
+                            child: const Icon(Icons.refresh_rounded, size: 18, color: muted),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      if (player.queue.isEmpty)
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: card,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: line),
+                          ),
+                          child: const Text(
+                            'Queue is empty. Add a local MP3 or refresh shared tracks.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: muted, fontSize: 11),
+                          ),
+                        )
+                      else
+                        for (int i = 0; i < player.queue.length; i++)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: _QueueTile(
+                              track: player.queue[i],
+                              active: track?.id == player.queue[i].id,
+                              playing: player.playing,
+                              onTap: () => unawaited(player.playTrack(player.queue[i])),
+                              onUpload: player.queue[i].isLocal
+                                  ? () => unawaited(player.uploadTrack(player.queue[i]))
+                                  : null,
+                            ),
+                          ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _QueueTile extends StatelessWidget {
+  const _QueueTile({
+    required this.track,
+    required this.active,
+    required this.playing,
+    required this.onTap,
+    this.onUpload,
+  });
+
+  final MusicTrack track;
+  final bool active;
+  final bool playing;
+  final VoidCallback onTap;
+  final VoidCallback? onUpload;
+
+  @override
+  Widget build(BuildContext context) {
+    const Color line = Color(0xFF26262E);
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+        decoration: BoxDecoration(
+          color: active ? const Color(0xFF1C1C22) : const Color(0xFF141418),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: active ? const Color(0xFF22C55E) : line),
+        ),
+        child: Row(
+          children: <Widget>[
+            Icon(
+              active && playing ? Icons.graphic_eq_rounded : Icons.music_note_rounded,
+              size: 17,
+              color: active ? const Color(0xFF22C55E) : const Color(0xFFA6A29A),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    track.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: const Color(0xFFEDEAE2),
+                      fontSize: 11.5,
+                      fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                    ),
+                  ),
+                  Text(
+                    '${track.artist}${track.isLocal ? ' · LOCAL' : ''}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: Color(0xFFA6A29A), fontSize: 9),
+                  ),
+                ],
+              ),
+            ),
+            if (onUpload != null)
+              IconButton(
+                tooltip: 'Upload to shared tracks',
+                visualDensity: VisualDensity.compact,
+                iconSize: 18,
+                color: const Color(0xFF8B5CF6),
+                onPressed: onUpload,
+                icon: const Icon(Icons.cloud_upload_rounded),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}

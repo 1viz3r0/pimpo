@@ -11,6 +11,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/app_state.dart';
 import '../core/call_service.dart';
 import '../core/media_storage_service.dart';
+import '../core/music_widgets.dart';
 import '../core/photo_picker.dart';
 import '../core/supabase_service.dart';
 import '../core/theme.dart';
@@ -22,11 +23,20 @@ import 'contacts_screen.dart';
 import 'social_sections.dart';
 
 /// Opens the keyboard-safe full-screen chat. No bottom nav, no stacked tabs.
-void openChatDetail(BuildContext context, PimpoController controller, CircleThread thread) {
+void openChatDetail(
+  BuildContext context,
+  PimpoController controller,
+  CircleThread thread, {
+  String? highlightMessageId,
+}) {
   controller.selectCircleThread(thread.id);
   Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => ChatDetailScreen(controller: controller, threadId: thread.id),
+      builder: (_) => ChatDetailScreen(
+        controller: controller,
+        threadId: thread.id,
+        highlightMessageId: highlightMessageId,
+      ),
     ),
   );
 }
@@ -51,6 +61,21 @@ class _ChatsScreenState extends State<ChatsScreen> {
       profile,
       onOpenChat: (CircleThread thread) => openChatDetail(context, widget.controller, thread),
     );
+  }
+
+  Future<void> _addVibeNote() async {
+    final String? text = await showV8TextSheet(
+      context,
+      title: 'Set a Vibe Note',
+      hint: 'Write a vibe note',
+      maxLength: 60,
+      maxLines: 2,
+      saveLabel: 'Post note',
+    );
+    if (text == null || text.trim().isEmpty || !mounted) return;
+    final VibeNote? note = await widget.controller.addVibeNote(text);
+    if (!mounted) return;
+    showPimpoToast(context, note == null ? 'Could not add note.' : 'Vibe Note posted.', coral: note == null);
   }
 
   @override
@@ -108,15 +133,35 @@ class _ChatsScreenState extends State<ChatsScreen> {
             if (_tab == 0) ...<Widget>[
               const SizedBox(height: 10),
               const V8SectionHeader(
-                title: 'FLASH STORIES',
+                title: 'VIBES, STORIES & LISTENING',
                 accent: PimpoColors.vermilion,
                 icon: Icons.auto_awesome_rounded,
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: 4),
               _FriendsVibeRail(controller: c, onOpenProfile: _openProfile),
-              const SizedBox(height: 10),
-              VibeNotesSection(controller: c, onOpenProfile: _openProfile),
               const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  V8PillButton(
+                    label: 'Vibe Note',
+                    icon: Icons.music_note_rounded,
+                    color: PimpoColors.marigold,
+                    height: 30,
+                    fontSize: 9.5,
+                    onTap: _addVibeNote,
+                  ),
+                  const SizedBox(width: 7),
+                  V8PillButton(
+                    label: 'Listening',
+                    icon: Icons.headphones_rounded,
+                    color: PimpoColors.violet,
+                    height: 30,
+                    fontSize: 9.5,
+                    onTap: () => showNowPlayingSheet(context, c),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
             ] else
               const SizedBox(height: 12),
             V8SectionHeader(
@@ -342,10 +387,16 @@ class _ThreadTile extends StatelessWidget {
 }
 
 class ChatDetailScreen extends StatefulWidget {
-  const ChatDetailScreen({super.key, required this.controller, required this.threadId});
+  const ChatDetailScreen({
+    super.key,
+    required this.controller,
+    required this.threadId,
+    this.highlightMessageId,
+  });
 
   final PimpoController controller;
   final String threadId;
+  final String? highlightMessageId;
 
   @override
   State<ChatDetailScreen> createState() => _ChatDetailScreenState();
@@ -354,8 +405,13 @@ class ChatDetailScreen extends StatefulWidget {
 class _ChatDetailScreenState extends State<ChatDetailScreen> {
   final TextEditingController _input = TextEditingController();
   final FocusNode _focus = FocusNode();
+  final ScrollController _scrollController = ScrollController();
+  final GlobalKey _highlightKey = GlobalKey();
   int _lastCount = 0;
   bool _sending = false;
+  String? _highlightedId;
+  bool _highlightScheduled = false;
+  Timer? _highlightTimer;
 
   int? _disappearSeconds;
   RealtimeChannel? _typingChannel;
@@ -379,6 +435,8 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
   void initState() {
     super.initState();
     widget.controller.addListener(_onController);
+    final String? rawHighlight = widget.highlightMessageId?.trim();
+    _highlightedId = rawHighlight == null || rawHighlight.isEmpty ? null : rawHighlight;
     final CircleThread? thread = widget.controller.threadById(widget.threadId);
     _lastCount = thread?.messages.length ?? 0;
     _playerStateSub = _player.onPlayerStateChanged.listen((PlayerState state) {
@@ -420,6 +478,8 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     _typingHideTimer?.cancel();
     _recordLimitTimer?.cancel();
     _recordUiTimer?.cancel();
+    _highlightTimer?.cancel();
+    _scrollController.dispose();
     if (_recording) {
       _recording = false;
       unawaited(
@@ -498,6 +558,34 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     _lastCount = count;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.controller.markThreadSeen(widget.threadId);
+    });
+  }
+
+  void _scheduleHighlight() {
+    final String? target = _highlightedId;
+    if (target == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _highlightedId != target) return;
+      final CircleThread? thread = widget.controller.threadById(widget.threadId);
+      final int index = thread?.messages.indexWhere((CircleMessage m) => m.id == target) ?? -1;
+      if (index >= 0 && _scrollController.hasClients) {
+        final int reverseIndex = thread!.messages.length - 1 - index;
+        final double max = _scrollController.position.maxScrollExtent;
+        final double offset = (reverseIndex * 76.0).clamp(0.0, max).toDouble();
+        _scrollController.jumpTo(offset);
+      }
+      final BuildContext? keyContext = _highlightKey.currentContext;
+      if (keyContext != null && keyContext.mounted) {
+        unawaited(Scrollable.ensureVisible(
+          keyContext,
+          alignment: 0.35,
+          duration: const Duration(milliseconds: 220),
+        ));
+      }
+      _highlightTimer?.cancel();
+      _highlightTimer = Timer(const Duration(seconds: 3), () {
+        if (mounted) setState(() => _highlightedId = null);
+      });
     });
   }
 
@@ -838,6 +926,10 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
         final String title = direct ? (peer?.displayName ?? thread.title) : thread.title;
         final bool canSend = widget.controller.canMessageThread(thread);
         final List<CircleMessage> messages = thread.messages;
+        if (_highlightedId != null && messages.isNotEmpty && !_highlightScheduled) {
+          _highlightScheduled = true;
+          _scheduleHighlight();
+        }
         return Scaffold(
           backgroundColor: context.pBg,
           resizeToAvoidBottomInset: true,
@@ -986,17 +1078,23 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                         ),
                       )
                     : ListView.builder(
+                        controller: _scrollController,
                         reverse: true,
                         padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                         itemCount: messages.length,
                         itemBuilder: (BuildContext context, int index) {
                           final CircleMessage message = messages[messages.length - 1 - index];
-                          return _MessageBubble(
-                            message: message,
-                            showSender: !direct && !message.mine,
-                            onLongPress: () => _messageActions(message),
-                            onPlayVoice: () => _toggleVoice(message),
-                            playing: _playingMessageId == message.id && _playing,
+                          final bool highlighted = message.id == _highlightedId;
+                          return KeyedSubtree(
+                            key: highlighted ? _highlightKey : ValueKey<String>(message.id),
+                            child: _MessageBubble(
+                              message: message,
+                              showSender: !direct && !message.mine,
+                              onLongPress: () => _messageActions(message),
+                              onPlayVoice: () => _toggleVoice(message),
+                              playing: _playingMessageId == message.id && _playing,
+                              highlighted: highlighted,
+                            ),
                           );
                         },
                       ),
@@ -1088,6 +1186,7 @@ class _MessageBubble extends StatelessWidget {
     required this.onLongPress,
     required this.onPlayVoice,
     required this.playing,
+    this.highlighted = false,
   });
 
   final CircleMessage message;
@@ -1095,6 +1194,7 @@ class _MessageBubble extends StatelessWidget {
   final VoidCallback onLongPress;
   final VoidCallback onPlayVoice;
   final bool playing;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
@@ -1137,9 +1237,18 @@ class _MessageBubble extends StatelessWidget {
                 color: mine ? PimpoColors.cobalt : context.pCard,
                 borderRadius: BorderRadius.all(Radius.circular(context.pDark ? 16 : 6)),
                 border: Border.all(
-                  color: mine ? PimpoColors.cobalt : context.pLine,
-                  width: mine ? 1.2 : context.pBorderWidth,
+                  color: highlighted ? PimpoColors.marigold : (mine ? PimpoColors.cobalt : context.pLine),
+                  width: highlighted ? 2.4 : (mine ? 1.2 : context.pBorderWidth),
                 ),
+                boxShadow: highlighted
+                    ? <BoxShadow>[
+                        BoxShadow(
+                          color: PimpoColors.marigold.withValues(alpha: 0.45),
+                          blurRadius: 14,
+                          spreadRadius: 1,
+                        ),
+                      ]
+                    : null,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
@@ -1302,6 +1411,7 @@ class _RailFriend {
     required this.isSelf,
     this.story,
     this.vibe,
+    this.nowPlaying = '',
   });
 
   final String id;
@@ -1310,6 +1420,7 @@ class _RailFriend {
   final bool isSelf;
   final PulseStory? story;
   final VibeNote? vibe;
+  final String nowPlaying;
 }
 
 class _FriendsVibeRail extends StatelessWidget {
@@ -1568,8 +1679,9 @@ class _FriendsVibeRail extends StatelessWidget {
         isSelf: true,
         story: _latestStory(stories, controller.selfId),
         vibe: _latestNote(notes, controller.selfId),
+        nowPlaying: own?.nowPlaying ?? '',
       ),
-      for (final UserProfile friend in controller.friends)
+      for (final UserProfile friend in controller.connectedFriends)
         _RailFriend(
           id: friend.id,
           name: friend.displayName,
@@ -1577,10 +1689,11 @@ class _FriendsVibeRail extends StatelessWidget {
           isSelf: false,
           story: _latestStory(stories, friend.id),
           vibe: _latestNote(notes, friend.id),
+          nowPlaying: friend.nowPlaying,
         ),
     ];
     return SizedBox(
-      height: 166,
+      height: 200,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
@@ -1622,117 +1735,118 @@ class _FriendVibeTile extends StatelessWidget {
   final VoidCallback onTapVibe;
   final VoidCallback? onAddStory;
 
-  Widget _storyChild(BuildContext context) {
-    final PulseStory? story = entry.story;
-    final Widget? photo = story == null
-        ? null
-        : buildPimpoPhoto(
-            photoBase64: story.photoBase64,
-            imageUrl: story.imageUrl,
-            mediaUrl: story.mediaUrl,
-            cacheId: story.id,
-          );
-    if (photo != null) {
-      return SizedBox.expand(child: ClipRRect(borderRadius: BorderRadius.circular(2), child: photo));
-    }
-    final bool dark = context.pDark;
-    return Container(
-      decoration: BoxDecoration(
-        color: dark ? const Color(0xFF1C1C22) : const Color(0xFF111111),
-        borderRadius: BorderRadius.circular(2),
-      ),
-      alignment: Alignment.center,
-      child: Container(
-        padding: const EdgeInsets.all(2.5),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: story != null
-              ? const LinearGradient(
-                  colors: <Color>[PimpoColors.cobalt, PimpoColors.highlighter, PimpoColors.vermilion],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                )
-              : null,
-          border: story == null
-              ? Border.all(color: dark ? const Color(0xFF26262E) : const Color(0xFF55524C), width: 1.2)
-              : null,
-        ),
-        child: Container(
-          padding: const EdgeInsets.all(2),
-          decoration: BoxDecoration(
-            color: dark ? const Color(0xFF141418) : const Color(0xFF111111),
-            shape: BoxShape.circle,
-          ),
-          child: AvatarCircle(
-            name: entry.name,
-            size: 40,
-            imageUrl: entry.avatarUrl,
-            cacheKey: entry.id,
-          ),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    final bool dark = context.pDark;
+    final bool hasStory = entry.story != null;
+    final String song = entry.nowPlaying.replaceFirst('🎵', '').trim();
     return SizedBox(
-      width: 88,
-      child: Stack(
-        clipBehavior: Clip.none,
+      width: 102,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              const SizedBox(height: 50),
-              GestureDetector(
-                onTap: onTapStory,
-                child: ZinePolaroid(
-                  width: 84,
-                  height: 112,
-                  padding: const EdgeInsets.fromLTRB(5, 5, 5, 6),
-                  caption: Text(
+          SizedBox(
+            height: 38,
+            child: entry.vibe == null
+                ? const SizedBox.shrink()
+                : _VibeSpeechBubble(note: entry.vibe!, onTap: onTapVibe),
+          ),
+          GestureDetector(
+            onTap: onTapStory,
+            child: Container(
+              width: 102,
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 7),
+              decoration: context.pZineCard(radius: 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Container(
+                    padding: EdgeInsets.all(hasStory ? 2.5 : 0),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      gradient: hasStory
+                          ? const LinearGradient(
+                              colors: <Color>[PimpoColors.cobalt, PimpoColors.highlighter, PimpoColors.vermilion],
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                            )
+                          : null,
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.all(2),
+                      decoration: BoxDecoration(
+                        color: context.pCard,
+                        shape: BoxShape.circle,
+                      ),
+                      child: AvatarCircle(
+                        name: entry.name,
+                        size: 42,
+                        imageUrl: entry.avatarUrl,
+                        cacheKey: entry.id,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
                     entry.isSelf ? 'You' : entry.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
-                    style: context.pStyle(
-                      size: 9,
-                      weight: FontWeight.w800,
-                      color: dark ? const Color(0xFFEDEAE2) : PimpoColors.inkShadow,
+                    style: context.pStyle(size: 9.5, weight: FontWeight.w800),
+                  ),
+                  if (song.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: PimpoColors.violet.withValues(alpha: context.pDark ? 0.2 : 0.1),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: PimpoColors.violet.withValues(alpha: 0.5)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          const Icon(Icons.music_note_rounded, size: 10, color: PimpoColors.violet),
+                          const SizedBox(width: 2),
+                          Flexible(
+                            child: Text(
+                              song.isEmpty ? 'Song' : song,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.pMono(size: 7.2, weight: FontWeight.w800, color: PimpoColors.violet),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  child: _storyChild(context),
-                ),
+                  ],
+                  if (entry.isSelf && onAddStory != null) ...<Widget>[
+                    const SizedBox(height: 4),
+                    GestureDetector(
+                      onTap: onAddStory,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: PimpoColors.cobalt.withValues(alpha: context.pDark ? 0.22 : 0.12),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            const Icon(Icons.add_rounded, size: 11, color: PimpoColors.cobalt),
+                            const SizedBox(width: 2),
+                            Text(
+                              'STORY',
+                              style: context.pMono(size: 7, weight: FontWeight.w900, color: PimpoColors.cobalt),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
-            ],
+            ),
           ),
-          if (entry.vibe != null)
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: _VibeSpeechBubble(note: entry.vibe!, onTap: onTapVibe),
-            ),
-          if (entry.isSelf && onAddStory != null)
-            Positioned(
-              right: 0,
-              bottom: 22,
-              child: GestureDetector(
-                onTap: onAddStory,
-                child: Container(
-                  width: 24,
-                  height: 24,
-                  decoration: BoxDecoration(
-                    color: PimpoColors.cobalt,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: dark ? const Color(0xFF141418) : Colors.white, width: 2),
-                  ),
-                  child: const Icon(Icons.add_rounded, size: 14, color: Colors.white),
-                ),
-              ),
-            ),
         ],
       ),
     );
