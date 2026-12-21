@@ -12,6 +12,7 @@ import '../core/music_widgets.dart';
 import '../core/playlist_service.dart';
 import '../core/theme.dart';
 import '../core/track_cover_art.dart';
+import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
 
@@ -1089,7 +1090,14 @@ class _ChillScreenState extends State<ChillScreen> {
                       return _OnlineListenerCard(
                         user: user,
                         decoration: _chillCard(context, radius: 16),
-                        onTap: () => unawaited(_listenAlong(user)),
+                        onTap: () => unawaited(
+                          showTopUserCard(
+                            context,
+                            widget.controller,
+                            user,
+                            onListenAlong: _listenAlong,
+                          ),
+                        ),
                       );
                     },
                   ),

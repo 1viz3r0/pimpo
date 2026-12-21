@@ -7,6 +7,7 @@ import '../core/app_state.dart';
 import '../core/media_storage_service.dart';
 import '../core/notification_service.dart';
 import '../core/photo_picker.dart';
+import '../core/see_more_widgets.dart';
 import '../core/theme.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
@@ -26,6 +27,7 @@ class ProfileScreen extends StatefulWidget {
 
 class _ProfileScreenState extends State<ProfileScreen> {
   bool _uploadingAvatar = false;
+  int _notifTick = 0;
 
   PimpoController get controller => widget.controller;
 
@@ -229,7 +231,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     const SizedBox(height: 10),
                     Align(
                       alignment: Alignment.centerLeft,
-                      child: Text(own!.bio, style: context.pStyle(size: 11.5, color: context.pMuted, height: 1.4)),
+                      child: ExpandableText(
+                        own!.bio,
+                        maxLines: 3,
+                        style: context.pStyle(size: 11.5, color: context.pMuted, height: 1.4),
+                      ),
                     ),
                   ],
                   const SizedBox(height: 11),
@@ -394,16 +400,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         MaterialPageRoute<void>(builder: (_) => AdminConsole(controller: c)),
                       ),
                     ),
-                  _SettingRow(
-                    icon: Icons.notifications_active_rounded,
-                    title: 'Send Test Notification',
-                    subtitle: 'Play test sound & heads-up banner',
-                    accent: PimpoColors.vermilion,
-                    onTap: () async {
-                      await NotificationService.showTest();
-                      if (context.mounted) {
-                        showPimpoToast(context, 'Test notification sent.');
-                      }
+                  FutureBuilder<bool>(
+                    key: ValueKey<int>(_notifTick),
+                    future: NotificationService.hasPermission(),
+                    builder: (BuildContext context, AsyncSnapshot<bool> snapshot) {
+                      final bool on = snapshot.data ?? false;
+                      final String status = snapshot.connectionState == ConnectionState.waiting
+                          ? 'checking…'
+                          : (on ? 'ON' : 'OFF');
+                      return _SettingRow(
+                        icon: Icons.notifications_active_rounded,
+                        title: 'Send Test Notification',
+                        subtitle: 'Play test sound · Notifications: $status',
+                        accent: PimpoColors.vermilion,
+                        onTap: () async {
+                          await NotificationService.showTest();
+                          if (!context.mounted) return;
+                          if (mounted) setState(() => _notifTick++);
+                          showPimpoToast(context, 'Test notification sent.');
+                        },
+                      );
                     },
                   ),
                   _SettingRow(
@@ -433,7 +449,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: 10),
             Center(
               child: Text(
-                'PIMPO v${c.installedVersion}+24',
+                'PIMPO v${c.installedVersion}+25',
                 style: context.pMono(size: 8.5, color: context.pMuted),
               ),
             ),

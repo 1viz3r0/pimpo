@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'keep_alive_service.dart';
 import 'notification_service.dart';
 import 'supabase_service.dart';
 
@@ -256,7 +257,8 @@ class NotificationEngine {
   }
 
   /// Starts the dual engine for [userId] and asks for Android 13-16
-  /// notification permission + fresh v3 channels.
+  /// notification permission + fresh v4 channels, then starts the native
+  /// keep-alive foreground service once permission is granted.
   Future<void> start({
     required String userId,
     String? displayName,
@@ -283,9 +285,20 @@ class NotificationEngine {
     try {
       await NotificationService.ensureChannels();
     } catch (_) {}
+    bool granted = false;
     try {
-      await NotificationService.requestPermission();
+      granted = await NotificationService.requestPermission();
     } catch (_) {}
+    if (!granted) {
+      try {
+        granted = await NotificationService.hasPermission();
+      } catch (_) {}
+    }
+    if (granted) {
+      try {
+        await PimpoKeepAliveService.start();
+      } catch (_) {}
+    }
     if (!_started || _me != norm) return;
     _subscribeRealtime();
     _startPollTimer();
@@ -409,8 +422,7 @@ class NotificationEngine {
   Future<void> pollNow() async {
     if (!_started || _polling) return;
     final String me = _me;
-    final String rawId = _userId;
-    if (me.isEmpty || rawId.isEmpty) return;
+    if (me.isEmpty || _userId.isEmpty) return;
     final SupabaseClient? client = _client;
     if (client == null) return;
     _polling = true;
@@ -422,9 +434,9 @@ class NotificationEngine {
       final DateTime pollStart = DateTime.now().toUtc();
       final List<List<Map<String, dynamic>>?> results =
           await Future.wait<List<Map<String, dynamic>>?>(<Future<List<Map<String, dynamic>>?>>[
-        _fetchSince(client, 'circle_messages', msgSince, filterColumn: 'recipient_id', filterValue: rawId),
-        _fetchSince(client, 'waves', waveSince, filterColumn: 'to_user_id', filterValue: rawId),
-        _fetchSince(client, 'call_signals', callSince, filterColumn: 'callee_id', filterValue: rawId),
+        _fetchSince(client, 'circle_messages', msgSince),
+        _fetchSince(client, 'waves', waveSince),
+        _fetchSince(client, 'call_signals', callSince),
         _fetchSince(client, 'admin_notifications', adminSince),
       ]);
       if (!_started || _me != me) return;

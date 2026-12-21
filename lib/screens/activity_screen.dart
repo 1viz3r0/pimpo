@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/deep_link_router.dart';
+import '../core/see_more_widgets.dart';
 import '../core/theme.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
@@ -158,20 +159,23 @@ class _ActivityScreenState extends State<ActivityScreen> {
                 ),
               )
             else
-              SliverList.builder(
-                itemCount: items.length,
-                itemBuilder: (BuildContext context, int index) {
-                  final ActivityItem item = items[index];
-                  return Padding(
-                    padding: EdgeInsets.fromLTRB(14, 0, 14, index == items.length - 1 ? 22 : 7),
-                    child: _ActivityTile(
-                      controller: c,
-                      item: item,
-                      onOpen: () => _openItem(item),
-                      onDismiss: () => c.dismissActivity(item.id),
-                    ),
-                  );
-                },
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 22),
+                  child: SeeMoreList(
+                    visibleCount: 5,
+                    spacing: 7,
+                    children: <Widget>[
+                      for (final ActivityItem item in items)
+                        _ActivityTile(
+                          controller: c,
+                          item: item,
+                          onOpen: () => _openItem(item),
+                          onDismiss: () => c.dismissActivity(item.id),
+                        ),
+                    ],
+                  ),
+                ),
               ),
           ],
         );

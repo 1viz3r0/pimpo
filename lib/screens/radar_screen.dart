@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/see_more_widgets.dart';
 import '../core/theme.dart';
 import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
@@ -30,6 +31,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
   )..repeat();
 
   PimpoController get controller => widget.controller;
+  bool _othersExpanded = false;
 
   @override
   void initState() {
@@ -287,46 +289,58 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                 emptyText: hasLocation
                     ? 'No one has Radar on with a valid GPS fix yet.'
                     : 'Tap Refresh GPS to get your fix and measure everyone.',
-                children: <Widget>[
-                  for (final (UserProfile profile, double? meters) in entries)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 7),
-                      child: _RadarPersonTile(
-                        controller: controller,
-                        profile: profile,
-                        distanceLabel: pimpoFormatExactMeters(meters),
-                        subtitle: _freshness(profile),
-                        onOpen: () => _openProfile(context, profile),
-                        onWave: () => unawaited(_wave(context, profile)),
-                        onDm: () => unawaited(_openDm(context, profile)),
-                      ),
-                    ),
-                ],
+                children: entries.isEmpty
+                    ? const <Widget>[]
+                    : <Widget>[
+                        SeeMoreList(
+                          visibleCount: 5,
+                          spacing: 7,
+                          children: <Widget>[
+                            for (final (UserProfile profile, double? meters) in entries)
+                              _RadarPersonTile(
+                                controller: controller,
+                                profile: profile,
+                                distanceLabel: pimpoFormatExactMeters(meters),
+                                subtitle: _freshness(profile),
+                                onOpen: () => _openProfile(context, profile),
+                                onWave: () => unawaited(_wave(context, profile)),
+                                onDm: () => unawaited(_openDm(context, profile)),
+                              ),
+                          ],
+                        ),
+                      ],
               ),
               const SizedBox(height: 12),
               _darkSectionCard(
-                title: 'OTHER USERS (LOCATION OFF / NO GPS YET)',
+                title: 'OTHERS (WAITING FOR GPS)',
                 subtitle: '${others.length} remaining · everyone is reachable',
                 icon: Icons.people_alt_rounded,
                 accent: PimpoColors.cobalt,
                 emptyText: 'Everyone in the network is located on Radar.',
-                children: <Widget>[
-                  for (final UserProfile profile in others)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 7),
-                      child: _RadarPersonTile(
-                        controller: controller,
-                        profile: profile,
-                        distanceLabel: profile.showOnRadar ? 'NO GPS' : 'RADAR OFF',
-                        subtitle: profile.showOnRadar
-                            ? 'No GPS fix yet'
-                            : 'Location off / hidden from Radar',
-                        onOpen: () => _openProfile(context, profile),
-                        onWave: () => unawaited(_wave(context, profile)),
-                        onDm: () => unawaited(_openDm(context, profile)),
-                      ),
-                    ),
-                ],
+                collapsed: !_othersExpanded,
+                onToggle: () => setState(() => _othersExpanded = !_othersExpanded),
+                children: others.isEmpty
+                    ? const <Widget>[]
+                    : <Widget>[
+                        SeeMoreList(
+                          visibleCount: 5,
+                          spacing: 7,
+                          children: <Widget>[
+                            for (final UserProfile profile in others)
+                              _RadarPersonTile(
+                                controller: controller,
+                                profile: profile,
+                                distanceLabel: profile.showOnRadar ? 'NO GPS' : 'RADAR OFF',
+                                subtitle: profile.showOnRadar
+                                    ? 'No GPS fix yet'
+                                    : 'Location off / hidden from Radar',
+                                onOpen: () => _openProfile(context, profile),
+                                onWave: () => unawaited(_wave(context, profile)),
+                                onDm: () => unawaited(_openDm(context, profile)),
+                              ),
+                          ],
+                        ),
+                      ],
               ),
             ],
           ),
@@ -342,6 +356,8 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
     required Color accent,
     required String emptyText,
     required List<Widget> children,
+    bool collapsed = false,
+    VoidCallback? onToggle,
   }) {
     return Container(
       width: double.infinity,
@@ -354,41 +370,52 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Icon(icon, size: 17, color: accent),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xFFEDEAE2),
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: 0.8,
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onToggle,
+            child: Row(
+              children: <Widget>[
+                Icon(icon, size: 17, color: accent),
+                const SizedBox(width: 7),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFFEDEAE2),
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 0.8,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Color(0xFFA6A29A),
-                        fontSize: 8.5,
-                        fontWeight: FontWeight.w700,
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFFA6A29A),
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+                if (onToggle != null)
+                  Icon(
+                    collapsed ? Icons.expand_more_rounded : Icons.expand_less_rounded,
+                    size: 18,
+                    color: const Color(0xFFA6A29A),
+                  ),
+              ],
+            ),
           ),
+          if (collapsed) const SizedBox.shrink() else ...<Widget>[
           const SizedBox(height: 10),
           if (children.isEmpty)
             Container(
@@ -407,6 +434,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
             )
           else
             ...children,
+          ],
         ],
       ),
     );

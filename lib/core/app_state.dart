@@ -16,6 +16,7 @@ import 'crypto_bridge.dart';
 import 'mesh_engine.dart';
 import 'media_storage_service.dart';
 import 'mesh_models.dart';
+import 'keep_alive_service.dart';
 import 'notification_engine.dart';
 import 'notification_service.dart';
 import 'profile_cache_service.dart';
@@ -526,6 +527,51 @@ class Contact {
 
 enum DeliveryState { queued, sent, relayed }
 
+/// v0.9.12: a single viewer recorded on a story (`stories.viewers`).
+class StoryViewer {
+  const StoryViewer({
+    required this.id,
+    this.handle = '',
+    this.name = '',
+    this.avatarUrl = '',
+    this.viewedAt,
+  });
+
+  final String id;
+  final String handle;
+  final String name;
+  final String avatarUrl;
+  final DateTime? viewedAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'handle': handle,
+        'name': name,
+        'avatar_url': avatarUrl,
+        'viewed_at': (viewedAt ?? DateTime.now()).toUtc().toIso8601String(),
+      };
+
+  static StoryViewer? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final String id = (raw['id'] ?? raw['user_id'] ?? '').toString().trim();
+    if (id.isEmpty) return null;
+    final Object? viewed = raw['viewed_at'] ?? raw['viewedAt'];
+    DateTime? at;
+    if (viewed is num) {
+      at = DateTime.fromMillisecondsSinceEpoch(viewed.toInt());
+    } else if (viewed != null) {
+      at = DateTime.tryParse(viewed.toString())?.toLocal();
+    }
+    return StoryViewer(
+      id: id,
+      handle: (raw['handle'] ?? '').toString().trim(),
+      name: (raw['name'] ?? raw['display_name'] ?? '').toString().trim(),
+      avatarUrl: (raw['avatar_url'] ?? raw['avatarUrl'] ?? '').toString().trim(),
+      viewedAt: at,
+    );
+  }
+}
+
 class PulseStory {
   const PulseStory({
     required this.id,
@@ -544,6 +590,7 @@ class PulseStory {
     this.expiresAt,
     this.mood = '',
     this.demo = false,
+    this.viewers = const <StoryViewer>[],
   });
 
   final String id;
@@ -562,6 +609,7 @@ class PulseStory {
   final DateTime? expiresAt;
   final String mood;
   final bool demo;
+  final List<StoryViewer> viewers;
 }
 
 /// v0.8.0: 60-character expiring status note.
@@ -587,6 +635,40 @@ class VibeNote {
   bool get isExpired => !expiresAt.isAfter(DateTime.now());
 }
 
+/// v0.9.12: a hangout attendee stored as an object in `hangout_drops.attendees`.
+class HangoutAttendee {
+  const HangoutAttendee({
+    required this.id,
+    this.handle = '',
+    this.name = '',
+    this.avatarUrl = '',
+  });
+
+  final String id;
+  final String handle;
+  final String name;
+  final String avatarUrl;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'handle': handle,
+        'name': name,
+        'avatar_url': avatarUrl,
+      };
+
+  static HangoutAttendee? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final String id = (raw['id'] ?? raw['user_id'] ?? '').toString().trim();
+    if (id.isEmpty) return null;
+    return HangoutAttendee(
+      id: id,
+      handle: (raw['handle'] ?? '').toString().trim(),
+      name: (raw['name'] ?? raw['display_name'] ?? '').toString().trim(),
+      avatarUrl: (raw['avatar_url'] ?? raw['avatarUrl'] ?? '').toString().trim(),
+    );
+  }
+}
+
 /// v0.8.0: Mini-IRL hangout drop with a one-tap "I'm in" counter.
 class HangoutDrop {
   HangoutDrop({
@@ -599,8 +681,8 @@ class HangoutDrop {
     this.note = '',
     required this.createdAt,
     required this.expiresAt,
-    List<String>? attendees,
-  }) : attendees = attendees ?? <String>[];
+    List<HangoutAttendee>? attendees,
+  }) : attendees = attendees ?? <HangoutAttendee>[];
 
   final String id;
   final String authorId;
@@ -611,10 +693,11 @@ class HangoutDrop {
   String note;
   final DateTime createdAt;
   DateTime expiresAt;
-  final List<String> attendees;
+  final List<HangoutAttendee> attendees;
 
   int get attendeeCount => attendees.length;
-  bool hasAttendee(String userId) => attendees.contains(userId);
+  bool hasAttendee(String userId) =>
+      attendees.any((HangoutAttendee a) => a.id == userId);
   bool get isExpired => !expiresAt.isAfter(DateTime.now());
 }
 
@@ -1129,6 +1212,8 @@ class PimpoController extends ChangeNotifier {
   Timer? _leaderboardTimer;
   Timer? _scanTimer;
   Timer? _bgPollTimer;
+  Timer? _radarSyncTimer;
+  bool _radarBgSyncInFlight = false;
   bool _bgPollRunning = false;
   int _tickCount = 0;
   final List<Timer> _sosTimers = <Timer>[];
@@ -1446,6 +1531,10 @@ class PimpoController extends ChangeNotifier {
     if (_permissionsComplete) return;
     _permissionsComplete = true;
     unawaited(prefs.setBool(_kPermissionsComplete, true));
+    if (isLoggedIn && showOnRadar) {
+      _startRadarSyncTimer(immediate: true);
+      if (_radarTabActive) unawaited(_startRadarPositionStream());
+    }
     _notify();
   }
 
@@ -1473,7 +1562,7 @@ class PimpoController extends ChangeNotifier {
       }
       unawaited(_flushOutbox());
       unawaited(checkForUpdates(silent: true));
-      if (showOnRadar) unawaited(_requestLocationAndSync());
+      if (isLoggedIn && showOnRadar) _startRadarSyncTimer(immediate: true);
       if (_radarTabActive && showOnRadar) unawaited(_startRadarPositionStream());
       _notify();
       return;
@@ -1673,7 +1762,6 @@ class PimpoController extends ChangeNotifier {
   List<UserProfile> get radarProfiles {
     final List<UserProfile> list = profiles.values.where((UserProfile p) {
       if (p.id == selfId || p.id == identity.id) return false;
-      if (!p.showOnRadar) return false;
       if (!_validRadarCoord(p.lat, p.lng)) return false;
       return true;
     }).toList();
@@ -1792,7 +1880,7 @@ class PimpoController extends ChangeNotifier {
     _permissionsComplete = prefs.getBool(_kPermissionsComplete) ?? false;
     showDemo = false;
     offlineMeshMode = prefs.getBool(_kOfflineMesh) ?? false;
-    showOnRadar = prefs.getBool(_kShowOnRadar) ?? false;
+    showOnRadar = prefs.getBool(_kShowOnRadar) ?? true;
     radarRadiusKm = (prefs.getDouble(_kRadarRadius) ?? 0).clamp(0.0, 50.0).toDouble();
     awaitingVerification = prefs.getBool(_kAwaitingVerification) ?? false;
     pendingVerificationEmail = prefs.getString(_kPendingEmail) ?? '';
@@ -1896,6 +1984,7 @@ class PimpoController extends ChangeNotifier {
     });
     _startPresenceTimer();
     _startLeaderboardTimer();
+    _startRadarSyncTimer();
     if (backgroundScanEnabled) _startBackgroundScan();
     unawaited(SupabaseService.pingHealth());
 
@@ -1954,6 +2043,7 @@ class PimpoController extends ChangeNotifier {
     }
     unawaited(_flushPendingSignupLog());
     unawaited(_heartbeatPresence());
+    _startRadarSyncTimer();
     _syncRadarPingSeen();
     _applyScanNotification();
     if (isAdmin) unawaited(refreshAdminUsers());
@@ -2664,6 +2754,36 @@ class PimpoController extends ChangeNotifier {
     return true;
   }
 
+  List<StoryViewer> _parseStoryViewers(Object? raw) {
+    final List<StoryViewer> out = <StoryViewer>[];
+    void add(Object? item) {
+      final StoryViewer? viewer = StoryViewer.fromJson(item);
+      if (viewer == null) return;
+      final int existing = out.indexWhere((StoryViewer v) => v.id == viewer.id);
+      if (existing >= 0) {
+        out[existing] = viewer;
+      } else {
+        out.add(viewer);
+      }
+    }
+
+    if (raw is List) {
+      for (final Object? item in raw) {
+        add(item);
+      }
+    } else if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        final Object? decoded = jsonDecode(raw);
+        if (decoded is List) {
+          for (final Object? item in decoded) {
+            add(item);
+          }
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
   bool _upsertCloudStory(Map<String, dynamic> row) {
     final String id = _str(row['id']).trim();
     if (id.isEmpty) return false;
@@ -2690,6 +2810,7 @@ class PimpoController extends ChangeNotifier {
       if (photoBytes != null) MediaStorageService.saveMediaBytes(id, photoBytes, ext: 'jpg');
     }
     final int views = _intOrNull(row['views_count']) ?? 0;
+    final List<StoryViewer> parsedViewers = _parseStoryViewers(row['viewers']);
     final String authorName = _str(row['author_name'], 'Neighbour');
     final String authorHandle = _sanitizeHandle(_str(row['author_handle']));
     final DateTime createdAt = row['created_at'] == null ? now : _cloudDate(row['created_at']);
@@ -2702,12 +2823,22 @@ class PimpoController extends ChangeNotifier {
           : (nextText.length > 42 ? '${nextText.substring(0, 42)}…' : nextText);
       final String? nextMedia = storedMedia.isEmpty ? old.mediaUrl : storedMedia;
       final String nextTag = mood.isEmpty ? old.tag : mood;
+      final List<StoryViewer> nextViewers =
+          parsedViewers.isNotEmpty ? parsedViewers : old.viewers;
+      final bool viewersChanged = nextViewers.length != old.viewers.length ||
+          List<bool>.generate(
+            nextViewers.length,
+            (int i) =>
+                nextViewers[i].id != old.viewers[i].id ||
+                nextViewers[i].viewedAt != old.viewers[i].viewedAt,
+          ).any((bool e) => e);
       if (old.views != views ||
           old.text != nextText ||
           old.title != nextTitle ||
           old.mediaUrl != nextMedia ||
           (expiresAt != null && old.expiresAt != expiresAt) ||
-          old.tag != nextTag) {
+          old.tag != nextTag ||
+          viewersChanged) {
         stories[index] = PulseStory(
           id: old.id,
           name: old.name,
@@ -2722,6 +2853,7 @@ class PimpoController extends ChangeNotifier {
           views: views,
           expiresAt: expiresAt ?? old.expiresAt,
           mood: mood.isEmpty ? old.mood : mood,
+          viewers: nextViewers,
         );
         return true;
       }
@@ -2746,16 +2878,58 @@ class PimpoController extends ChangeNotifier {
         views: views,
         expiresAt: expiresAt ?? createdAt.add(const Duration(hours: 24)),
         mood: mood,
+        viewers: parsedViewers,
       ),
     );
     return true;
   }
 
-  List<String> _parseAttendees(Object? raw) {
-    final List<String> out = <String>[];
+  HangoutAttendee _attendeeFromId(
+    String rawId, {
+    String? handleFallback,
+    String? nameFallback,
+    String? avatarFallback,
+  }) {
+    final String id = rawId.trim();
+    final UserProfile? p = profiles[id];
+    final String handleValue = (p?.handle ?? handleFallback ?? '').trim();
+    final String nameValue = (p?.displayName ?? nameFallback ?? '').trim();
+    final String avatarValue = (p?.avatarUrl ?? avatarFallback ?? '').trim();
+    return HangoutAttendee(
+      id: id,
+      handle: handleValue,
+      name: nameValue,
+      avatarUrl: avatarValue,
+    );
+  }
+
+  List<HangoutAttendee> _parseAttendees(Object? raw) {
+    final List<HangoutAttendee> out = <HangoutAttendee>[];
     void add(Object? item) {
-      final String id = _str(item).trim();
-      if (id.isNotEmpty && !out.contains(id)) out.add(id);
+      HangoutAttendee? attendee;
+      if (item is Map) {
+        final String id = _str(item['id'] ?? item['user_id']).trim();
+        if (id.isEmpty) return;
+        final HangoutAttendee? parsed = HangoutAttendee.fromJson(item);
+        final UserProfile? p = profiles[id];
+        attendee = HangoutAttendee(
+          id: id,
+          handle: (parsed?.handle.isNotEmpty == true ? parsed!.handle : (p?.handle ?? '')).trim(),
+          name: (parsed?.name.isNotEmpty == true ? parsed!.name : (p?.displayName ?? '')).trim(),
+          avatarUrl:
+              (parsed?.avatarUrl.isNotEmpty == true ? parsed!.avatarUrl : (p?.avatarUrl ?? '')).trim(),
+        );
+      } else {
+        final String id = _str(item).trim();
+        if (id.isEmpty) return;
+        attendee = _attendeeFromId(id);
+      }
+      final int existing = out.indexWhere((HangoutAttendee a) => a.id == attendee!.id);
+      if (existing >= 0) {
+        out[existing] = attendee;
+      } else {
+        out.add(attendee);
+      }
     }
 
     if (raw is List) {
@@ -2774,6 +2948,9 @@ class PimpoController extends ChangeNotifier {
     }
     return out;
   }
+
+  List<Map<String, dynamic>> _attendeeMapsFromRaw(Object? raw) =>
+      _parseAttendees(raw).map((HangoutAttendee a) => a.toJson()).toList(growable: false);
 
   bool _upsertCloudVibeNote(Map<String, dynamic> row) {
     final String id = _str(row['id']).trim();
@@ -2845,7 +3022,7 @@ class PimpoController extends ChangeNotifier {
     final String title = _str(row['title']).trim();
     final String place = _str(row['place']).trim();
     if (title.isEmpty || place.isEmpty) return false;
-    final List<String> attendees = _parseAttendees(row['attendees']);
+    final List<HangoutAttendee> attendees = _parseAttendees(row['attendees']);
     final int index = hangoutDrops.indexWhere((HangoutDrop d) => d.id == id);
     if (expiresAt.isAfter(now)) {
       final String authorId = _str(row['author_id']);
@@ -2855,8 +3032,14 @@ class PimpoController extends ChangeNotifier {
       if (index >= 0) {
         final HangoutDrop old = hangoutDrops[index];
         final bool sameAttendees = old.attendees.length == attendees.length &&
-            List<bool>.generate(attendees.length, (int i) => old.attendees[i] == attendees[i])
-                .every((bool e) => e);
+            List<bool>.generate(
+              attendees.length,
+              (int i) =>
+                  old.attendees[i].id == attendees[i].id &&
+                  old.attendees[i].handle == attendees[i].handle &&
+                  old.attendees[i].name == attendees[i].name &&
+                  old.attendees[i].avatarUrl == attendees[i].avatarUrl,
+            ).every((bool e) => e);
         final bool changed = old.title != title ||
             old.place != place ||
             old.note != note ||
@@ -3842,6 +4025,66 @@ class PimpoController extends ChangeNotifier {
     }
   }
 
+  void _startRadarSyncTimer({bool immediate = false}) {
+    if (_disposed) return;
+    _radarSyncTimer?.cancel();
+    _radarSyncTimer = Timer.periodic(const Duration(minutes: 2), (_) {
+      if (!_disposed) unawaited(_syncRadarInBackground());
+    });
+    if (immediate) unawaited(_syncRadarInBackground());
+  }
+
+  void _stopRadarSyncTimer() {
+    _radarSyncTimer?.cancel();
+    _radarSyncTimer = null;
+  }
+
+  /// v0.9.12: background Radar heartbeat. Runs on launch and every 2 minutes
+  /// for any logged-in user who granted Location and has Visible on Radar ON.
+  Future<void> _syncRadarInBackground() async {
+    if (_disposed || Platform.isLinux || _radarBgSyncInFlight) return;
+    if (!isLoggedIn || !showOnRadar) return;
+    _radarBgSyncInFlight = true;
+    try {
+      final LocationPermission permission = await Geolocator.checkPermission();
+      final bool granted = permission == LocationPermission.whileInUse ||
+          permission == LocationPermission.always;
+      if (!granted) return;
+      final bool serviceOn = await Geolocator.isLocationServiceEnabled();
+      if (!serviceOn) return;
+      Position? position;
+      try {
+        position = await Geolocator.getCurrentPosition(
+          locationSettings: _radarCurrentSettings(),
+        ).timeout(const Duration(seconds: 8));
+      } catch (_) {
+        position = await Geolocator.getLastKnownPosition(forceAndroidLocationManager: true);
+      }
+      if (position == null || _disposed || !showOnRadar || !isLoggedIn) return;
+      await _applyRadarPosition(position);
+      final double? lat = myLat;
+      final double? lng = myLng;
+      if (lat == null || lng == null) return;
+      final String stamp = DateTime.now().toUtc().toIso8601String();
+      final Map<String, dynamic> fields = <String, dynamic>{
+        'lat': lat,
+        'lng': lng,
+        'area': myArea,
+        'location_updated_at': stamp,
+        'last_seen': stamp,
+        'radar_visible': true,
+      };
+      final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
+      if (!ok) {
+        _enqueueOutbox('profile_update', <String, dynamic>{'id': selfId, 'fields': fields});
+      }
+    } catch (_) {
+      // Best-effort; next timer tick or manual refresh retries.
+    } finally {
+      _radarBgSyncInFlight = false;
+    }
+  }
+
   void setRadarTabActive(bool active) {
     if (_radarTabActive == active) return;
     _radarTabActive = active;
@@ -3866,6 +4109,7 @@ class PimpoController extends ChangeNotifier {
     _notify();
     if (value) {
       await _requestLocationAndSync();
+      _startRadarSyncTimer();
       if (_radarTabActive) unawaited(_startRadarPositionStream());
       if (isLoggedIn) await _updateDeviceInfoInCloud();
     } else {
@@ -4748,6 +4992,7 @@ class PimpoController extends ChangeNotifier {
       if (isLoggedIn) {
         unawaited(_startNotificationEngine());
         unawaited(_heartbeatPresence());
+        _startRadarSyncTimer(immediate: true);
         if (isAdmin) unawaited(refreshAdminUsers());
       }
     } catch (_) {}
@@ -5071,6 +5316,10 @@ class PimpoController extends ChangeNotifier {
     try {
       await NotificationEngine.instance.stop();
     } catch (_) {}
+    try {
+      await PimpoKeepAliveService.stop();
+    } catch (_) {}
+    _stopRadarSyncTimer();
     await SupabaseService.signOut();
     _presenceTimer?.cancel();
     _presenceTimer = null;
@@ -5960,6 +6209,7 @@ class PimpoController extends ChangeNotifier {
                 'views': s.views,
                 'expiresAt': s.expiresAt?.millisecondsSinceEpoch,
                 'mood': s.mood,
+                'viewers': s.viewers.map((StoryViewer v) => v.toJson()).toList(growable: false),
               })
           .toList(),
       'swaps': swapListings.map((SwapListing l) {
@@ -6591,9 +6841,7 @@ class PimpoController extends ChangeNotifier {
           title: _str(payload['title']),
           place: _str(payload['place']),
           note: _str(payload['note']),
-          attendees: rawAttendees is List
-              ? rawAttendees.map((Object? e) => e.toString()).toList(growable: false)
-              : const <String>[],
+          attendees: _attendeeMapsFromRaw(rawAttendees),
           createdAt: DateTime.tryParse(_str(payload['created_at'])) ?? DateTime.now(),
           expiresAt: DateTime.tryParse(_str(payload['expires_at'])) ??
               DateTime.now().add(const Duration(hours: 6)),
@@ -6602,9 +6850,7 @@ class PimpoController extends ChangeNotifier {
         final Object? rawAttendees = payload['attendees'];
         return SupabaseService.updateHangoutDropAttendees(
           _str(payload['id']),
-          rawAttendees is List
-              ? rawAttendees.map((Object? e) => e.toString()).toList(growable: false)
-              : const <String>[],
+          _attendeeMapsFromRaw(rawAttendees),
         );
       case 'update_hangout_drop':
         return SupabaseService.updateHangoutDropContent(
@@ -6776,6 +7022,7 @@ class PimpoController extends ChangeNotifier {
                 'views': s.views,
                 'expiresAt': s.expiresAt?.millisecondsSinceEpoch,
                 'mood': s.mood,
+                'viewers': s.viewers.map((StoryViewer v) => v.toJson()).toList(growable: false),
               })
           .toList();
       MediaStorageService.setFeedSection('stories', data);
@@ -6817,6 +7064,7 @@ class PimpoController extends ChangeNotifier {
             views: _intOrNull(map['views']) ?? 0,
             expiresAt: expiresMs == null ? null : DateTime.fromMillisecondsSinceEpoch(expiresMs),
             mood: _str(map['mood']),
+            viewers: _parseStoryViewers(map['viewers']),
           ),
         );
       }
@@ -6863,7 +7111,7 @@ class PimpoController extends ChangeNotifier {
                 'title': d.title,
                 'place': d.place,
                 'note': d.note,
-                'attendees': d.attendees,
+                'attendees': d.attendees.map((HangoutAttendee a) => a.toJson()).toList(growable: false),
                 'created_at': d.createdAt.toUtc().toIso8601String(),
                 'expires_at': d.expiresAt.toUtc().toIso8601String(),
               })
@@ -7208,6 +7456,7 @@ class PimpoController extends ChangeNotifier {
     _updateTimer?.cancel();
     _presenceTimer?.cancel();
     _leaderboardTimer?.cancel();
+    _stopRadarSyncTimer();
     _stopBackgroundPoll();
     _scanTimer?.cancel();
     unawaited(NotificationService.showScanning(false));
@@ -8313,6 +8562,7 @@ class PimpoController extends ChangeNotifier {
       expiresAt: old.expiresAt,
       mood: old.mood,
       demo: old.demo,
+      viewers: old.viewers,
     );
     _persistStories();
     _notify();
@@ -8440,7 +8690,14 @@ class PimpoController extends ChangeNotifier {
       note: note.trim(),
       createdAt: now,
       expiresAt: now.add(Duration(hours: hours)),
-      attendees: <String>[selfId],
+      attendees: <HangoutAttendee>[
+        _attendeeFromId(
+          selfId,
+          handleFallback: handle,
+          nameFallback: identity.name,
+          avatarFallback: myProfile?.avatarUrl ?? '',
+        ),
+      ],
     );
     hangoutDrops.removeWhere((HangoutDrop d) => d.isExpired);
     hangoutDrops.insert(0, drop);
@@ -8455,7 +8712,7 @@ class PimpoController extends ChangeNotifier {
       'title': drop.title,
       'place': drop.place,
       'note': drop.note,
-      'attendees': drop.attendees,
+      'attendees': drop.attendees.map((HangoutAttendee a) => a.toJson()).toList(growable: false),
       'created_at': now.toUtc().toIso8601String(),
       'expires_at': drop.expiresAt.toUtc().toIso8601String(),
     };
@@ -8470,7 +8727,7 @@ class PimpoController extends ChangeNotifier {
         title: drop.title,
         place: drop.place,
         note: drop.note,
-        attendees: drop.attendees,
+        attendees: drop.attendees.map((HangoutAttendee a) => a.toJson()).toList(growable: false),
         createdAt: now,
         expiresAt: drop.expiresAt,
       ),
@@ -8482,20 +8739,29 @@ class PimpoController extends ChangeNotifier {
     final int index = hangoutDrops.indexWhere((HangoutDrop d) => d.id == dropId);
     if (index < 0) return false;
     final HangoutDrop drop = hangoutDrops[index];
-    final bool joined = drop.attendees.contains(selfId);
+    final bool joined = drop.hasAttendee(selfId);
     if (joined) {
-      drop.attendees.remove(selfId);
+      drop.attendees.removeWhere((HangoutAttendee a) => a.id == selfId);
     } else {
-      drop.attendees.add(selfId);
+      drop.attendees.add(
+        _attendeeFromId(
+          selfId,
+          handleFallback: handle,
+          nameFallback: identity.name,
+          avatarFallback: myProfile?.avatarUrl ?? '',
+        ),
+      );
     }
     _persistHangoutDrops();
     _notify();
     _logEvent('hangout_join', 'social', joined ? 'Left hangout: ${drop.title}' : "I'm in: ${drop.title}");
-    final bool ok = await SupabaseService.updateHangoutDropAttendees(drop.id, List<String>.from(drop.attendees));
+    final List<Map<String, dynamic>> attendeeMaps =
+        drop.attendees.map((HangoutAttendee a) => a.toJson()).toList(growable: false);
+    final bool ok = await SupabaseService.updateHangoutDropAttendees(drop.id, attendeeMaps);
     if (!ok) {
       _enqueueOutbox('update_hangout_attendees', <String, dynamic>{
         'id': drop.id,
-        'attendees': List<String>.from(drop.attendees),
+        'attendees': attendeeMaps,
       });
     }
     return true;
@@ -8701,12 +8967,14 @@ class PimpoController extends ChangeNotifier {
     }
     final DateTime now = DateTime.now();
     final List<String> ids = <String>[];
-    for (final CircleMessage message in thread.messages) {
-      if (message.mine || message.senderId == selfId) continue;
-      if (message.seenAt != null) continue;
-      message.seenAt = now;
-      ids.add(message.id);
-      changed = true;
+    if (thread.kind == CircleKind.direct) {
+      for (final CircleMessage message in thread.messages) {
+        if (message.mine || message.senderId == selfId) continue;
+        if (message.seenAt != null) continue;
+        message.seenAt = now;
+        ids.add(message.id);
+        changed = true;
+      }
     }
     if (!changed) return;
     _persistCircles();
@@ -8726,6 +8994,22 @@ class PimpoController extends ChangeNotifier {
     if (index < 0) return;
     final PulseStory old = stories[index];
     if (old.authorId == selfId) return;
+    final String viewerId = selfId;
+    final StoryViewer viewer = StoryViewer(
+      id: viewerId,
+      handle: handle,
+      name: identity.name,
+      avatarUrl: myProfile?.avatarUrl ?? '',
+      viewedAt: DateTime.now(),
+    );
+    final List<StoryViewer> viewers = List<StoryViewer>.from(old.viewers);
+    final int existing = viewers.indexWhere((StoryViewer v) => v.id == viewerId);
+    final bool isNewViewer = existing < 0;
+    if (existing >= 0) {
+      viewers[existing] = viewer;
+    } else {
+      viewers.add(viewer);
+    }
     stories[index] = PulseStory(
       id: old.id,
       name: old.name,
@@ -8737,14 +9021,23 @@ class PimpoController extends ChangeNotifier {
       authorId: old.authorId,
       authorHandle: old.authorHandle,
       mediaUrl: old.mediaUrl,
-      views: old.views + 1,
+      views: isNewViewer ? old.views + 1 : old.views,
       expiresAt: old.expiresAt,
       mood: old.mood,
       demo: old.demo,
+      viewers: viewers,
     );
     _persistStories();
     _notify();
-    if (!old.demo) unawaited(SupabaseService.incrementStoryViews(old.id));
+    if (!old.demo) {
+      if (isNewViewer) unawaited(SupabaseService.incrementStoryViews(old.id));
+      unawaited(
+        SupabaseService.updateStoryViewers(
+          old.id,
+          viewers.map((StoryViewer v) => v.toJson()).toList(growable: false),
+        ),
+      );
+    }
   }
 
   bool isNearbyPost(PulsePost post) {

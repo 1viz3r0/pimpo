@@ -300,7 +300,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
 
   void _openProfile(BuildContext context, UserProfile? profile) {
     if (profile == null) return;
-    showUserProfileSheet(
+    showTopUserCard(
       context,
       widget.controller,
       profile,
@@ -645,7 +645,7 @@ class _ThreadTile extends StatelessWidget {
                             style: context.pMono(
                               size: 9,
                               weight: FontWeight.w800,
-                              color: last.seenAt != null ? PimpoColors.mint : context.pMuted,
+                              color: last.seenAt != null ? PimpoColors.cobalt : context.pMuted,
                             ),
                           ),
                         ),
@@ -1056,7 +1056,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     if (peerId == null) return;
     final UserProfile? peer = widget.controller.profiles[peerId];
     if (peer == null) return;
-    showUserProfileSheet(
+    showTopUserCard(
       context,
       widget.controller,
       peer,
@@ -1498,7 +1498,9 @@ class _MessageBubble extends StatelessWidget {
     final bool hasText = message.text.trim().isNotEmpty &&
         message.text.trim() != 'Photo' &&
         !(hasAudio && message.text.trim().startsWith('Voice note'));
-    final String receipt = seen ? '✓✓ Seen' : (queued ? '… Queued' : '✓ Sent');
+    final String receipt = seen
+        ? '✓✓ Seen ${pimpoClock((message.seenAt ?? message.createdAt).toLocal())}'
+        : (queued ? '… Queued' : '✓ Sent');
     final Color onMineMuted = Colors.white.withValues(alpha: 0.78);
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
@@ -1644,12 +1646,19 @@ class _MessageBubble extends StatelessWidget {
                         ),
                         if (mine) ...<Widget>[
                           const SizedBox(width: 5),
-                          Text(
-                            receipt,
-                            style: context.pMono(
-                              size: 7.5,
-                              weight: FontWeight.w800,
-                              color: seen ? PimpoColors.mint : onMineMuted,
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.92),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              receipt,
+                              style: context.pMono(
+                                size: 7.2,
+                                weight: FontWeight.w900,
+                                color: seen ? PimpoColors.cobalt : const Color(0xFF55524C),
+                              ),
                             ),
                           ),
                         ],
@@ -1886,68 +1895,102 @@ class _FriendsVibeRail extends StatelessWidget {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (BuildContext sheetContext) {
-        return SafeArea(
-          top: false,
-          child: Container(
-            height: MediaQuery.sizeOf(sheetContext).height * 0.68,
-            margin: const EdgeInsets.all(12),
-            clipBehavior: Clip.antiAlias,
-            decoration: BoxDecoration(
-              color: sheetContext.pCard,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: sheetContext.pLine, width: sheetContext.pBorderWidth),
-            ),
-            child: Column(
-              children: <Widget>[
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 10, 8, 8),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              story.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: sheetContext.pStyle(size: 13, weight: FontWeight.w800),
+        return ListenableBuilder(
+          listenable: controller,
+          builder: (BuildContext context, Widget? _) {
+            PulseStory live = story;
+            for (final PulseStory s in controller.stories) {
+              if (s.id == story.id) {
+                live = s;
+                break;
+              }
+            }
+            return SafeArea(
+              top: false,
+              child: Container(
+                height: MediaQuery.sizeOf(sheetContext).height * 0.68,
+                margin: const EdgeInsets.all(12),
+                clipBehavior: Clip.antiAlias,
+                decoration: BoxDecoration(
+                  color: sheetContext.pCard,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: sheetContext.pLine, width: sheetContext.pBorderWidth),
+                ),
+                child: Column(
+                  children: <Widget>[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 10, 8, 8),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  live.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: sheetContext.pStyle(size: 13, weight: FontWeight.w800),
+                                ),
+                                Text(
+                                  live.expiresAt == null
+                                      ? '${live.timeLabel} · ${live.views} views'
+                                      : 'ends ${pimpoClock(live.expiresAt!.toLocal())} · ${live.views} views',
+                                  style: sheetContext.pMono(size: 8.5, color: sheetContext.pMuted),
+                                ),
+                              ],
                             ),
-                            Text(
-                              story.expiresAt == null
-                                  ? story.timeLabel
-                                  : 'ends ${pimpoClock(story.expiresAt!.toLocal())} · ${story.views} views',
-                              style: sheetContext.pMono(size: 8.5, color: sheetContext.pMuted),
+                          ),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(999),
+                            onTap: () => showStoryViewersSheet(sheetContext, controller, live.id),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  const Icon(Icons.visibility_rounded, size: 13, color: PimpoColors.cobalt),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    'Viewed by',
+                                    style: sheetContext.pMono(
+                                      size: 8.5,
+                                      weight: FontWeight.w800,
+                                      color: PimpoColors.cobalt,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ],
+                          ),
+                          IconButton(
+                            onPressed: () => Navigator.of(sheetContext).pop(),
+                            icon: Icon(Icons.close_rounded, size: 20, color: sheetContext.pMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(18),
+                          child: StoryArt(story: live),
                         ),
                       ),
-                      IconButton(
-                        onPressed: () => Navigator.of(sheetContext).pop(),
-                        icon: Icon(Icons.close_rounded, size: 20, color: sheetContext.pMuted),
-                      ),
-                    ],
-                  ),
-                ),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(18),
-                      child: StoryArt(story: story),
                     ),
-                  ),
+                    if (live.text.trim().isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                        child: Text(live.text, style: sheetContext.pStyle(size: 12.5, height: 1.35)),
+                      )
+                    else
+                      const SizedBox(height: 12),
+                  ],
                 ),
-                if (story.text.trim().isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-                    child: Text(story.text, style: sheetContext.pStyle(size: 12.5, height: 1.35)),
-                  )
-                else
-                  const SizedBox(height: 12),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
     );

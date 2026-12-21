@@ -14,11 +14,11 @@ import 'package:permission_handler/permission_handler.dart';
 class NotificationService {
   NotificationService._();
 
-  static const String alertsChannelId = 'pimpo_alerts_v3';
+  static const String alertsChannelId = 'pimpo_alerts_v4';
   static const String alertsChannelName = 'Pimpo Alerts';
-  static const String callsChannelId = 'pimpo_calls_v3';
+  static const String callsChannelId = 'pimpo_calls_v4';
   static const String callsChannelName = 'Pimpo Calls';
-  static const String adminChannelId = 'pimpo_admin_v3';
+  static const String adminChannelId = 'pimpo_admin_v4';
   static const String adminChannelName = 'Pimpo Admin';
 
   // Legacy constants kept for compatibility with older payload handling.
@@ -95,7 +95,7 @@ class NotificationService {
     }
   }
 
-  /// Creates the fresh v3 noisy channels (idempotent). Called on init and on
+  /// Creates the fresh v4 noisy channels (idempotent). Called on init and on
   /// every login/engine start so Android 13-16 always has max-importance
   /// channels with sound, vibration and lights.
   static Future<void> ensureChannels() async {
@@ -167,6 +167,39 @@ class NotificationService {
     } catch (_) {}
   }
 
+  /// Live Android notification permission state (true when enabled).
+  static Future<bool> hasPermission() async {
+    try {
+      if (kIsWeb) return false;
+      if (Platform.isAndroid) {
+        try {
+          final AndroidFlutterLocalNotificationsPlugin? android =
+              _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+          final bool? enabled = await android?.areNotificationsEnabled();
+          if (enabled != null) return enabled;
+        } catch (_) {}
+        final PermissionStatus status = await Permission.notification.status;
+        return status.isGranted || status.isLimited;
+      }
+      if (Platform.isIOS) {
+        final dynamic ios = _plugin
+            .resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>();
+        if (ios == null) return false;
+        final dynamic perms = await ios.checkPermissions();
+        return perms?.isEnabled == true;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Human-readable permission badge for System & Sync / Admin Console.
+  static Future<String> permissionStatusLabel() async {
+    final bool ok = await hasPermission();
+    return ok ? 'Notifications: ON' : 'Notifications: OFF';
+  }
+
   static Future<bool> requestPermission() async {
     try {
       if (kIsWeb) return false;
@@ -212,6 +245,7 @@ class NotificationService {
     bool onlyAlertOnce = false,
     AndroidNotificationCategory? category,
     LinuxNotificationUrgency urgency = LinuxNotificationUrgency.critical,
+    bool fullScreenIntent = false,
   }) {
     return NotificationDetails(
       android: AndroidNotificationDetails(
@@ -228,6 +262,7 @@ class NotificationService {
         autoCancel: autoCancel,
         onlyAlertOnce: onlyAlertOnce,
         category: category,
+        fullScreenIntent: fullScreenIntent,
         visibility: NotificationVisibility.public,
         color: const Color(0xFFF05D3B),
         icon: '@mipmap/ic_launcher',
@@ -265,6 +300,7 @@ class NotificationService {
           enableLights: true,
           category: category,
           urgency: LinuxNotificationUrgency.critical,
+          fullScreenIntent: call,
         ),
         payload: payload,
       );
@@ -332,6 +368,10 @@ class NotificationService {
   /// and the heads-up banner immediately.
   static Future<void> showTest() async {
     await ensureChannels();
+    try {
+      final bool ok = await hasPermission();
+      if (!ok) await requestPermission();
+    } catch (_) {}
     await _showMax(
       title: 'Pimpo notifications are ON',
       body: 'DMs, waves, admin notices and calls will alert you like this.',

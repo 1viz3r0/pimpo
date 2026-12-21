@@ -4,9 +4,163 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/photo_picker.dart';
+import '../core/see_more_widgets.dart';
 import '../core/theme.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
+
+/// v0.9.12: "Viewed by" sheet listing every viewer with avatar, @handle and
+/// timestamp. Live-updates from the controller.
+Future<void> showStoryViewersSheet(
+  BuildContext context,
+  PimpoController controller,
+  String storyId,
+) async {
+  await showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: Colors.transparent,
+    isScrollControlled: true,
+    builder: (BuildContext sheetContext) {
+      return SafeArea(
+        top: false,
+        child: Container(
+          margin: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.72),
+          decoration: BoxDecoration(
+            color: sheetContext.pCard,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: sheetContext.pLine),
+          ),
+          child: ListenableBuilder(
+            listenable: controller,
+            builder: (BuildContext context, Widget? _) {
+              PulseStory? live;
+              for (final PulseStory s in controller.stories) {
+                if (s.id == storyId) {
+                  live = s;
+                  break;
+                }
+              }
+              final List<StoryViewer> viewers =
+                  live?.viewers ?? const <StoryViewer>[];
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      const Icon(Icons.visibility_rounded, size: 17, color: PimpoColors.cobalt),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          'VIEWED BY (${viewers.length})',
+                          style: context.pMono(
+                            size: 11,
+                            weight: FontWeight.w900,
+                            color: context.pInk,
+                            letterSpacing: 0.8,
+                          ),
+                        ),
+                      ),
+                      PimpoIconButton(
+                        icon: Icons.close_rounded,
+                        tooltip: 'Close viewers',
+                        size: 30,
+                        onTap: () => Navigator.of(sheetContext).pop(),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (viewers.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 16),
+                      child: Center(
+                        child: Text(
+                          'No views yet.',
+                          style: context.pStyle(size: 11.5, color: context.pMuted),
+                        ),
+                      ),
+                    )
+                  else
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: SeeMoreList(
+                          visibleCount: 5,
+                          spacing: 7,
+                          children: <Widget>[
+                            for (final StoryViewer viewer in viewers)
+                              Builder(
+                                builder: (BuildContext context) {
+                                  final UserProfile? p = controller.profiles[viewer.id];
+                                  final String handleValue = viewer.handle.isNotEmpty
+                                      ? viewer.handle
+                                      : (p?.handle ?? '');
+                                  final String nameValue = viewer.name.isNotEmpty
+                                      ? viewer.name
+                                      : (p?.displayName ?? 'Neighbour');
+                                  final String avatarValue = viewer.avatarUrl.isNotEmpty
+                                      ? viewer.avatarUrl
+                                      : (p?.avatarUrl ?? '');
+                                  final DateTime? at = viewer.viewedAt;
+                                  return Container(
+                                    padding: const EdgeInsets.fromLTRB(8, 7, 10, 7),
+                                    decoration: BoxDecoration(
+                                      color: context.pField,
+                                      borderRadius: BorderRadius.circular(13),
+                                      border: Border.all(color: context.pLine.withValues(alpha: 0.7)),
+                                    ),
+                                    child: Row(
+                                      children: <Widget>[
+                                        AvatarCircle(
+                                          name: nameValue,
+                                          size: 32,
+                                          imageUrl: avatarValue,
+                                          cacheKey: viewer.id,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: <Widget>[
+                                              Text(
+                                                nameValue,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: context.pStyle(size: 11.5, weight: FontWeight.w800),
+                                              ),
+                                              Text(
+                                                handleValue.isEmpty ? '@unknown' : '@$handleValue',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: context.pMono(size: 8.5, color: PimpoColors.cobalt),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 6),
+                                        Text(
+                                          at == null ? 'just now' : pimpoAgo(at),
+                                          style: context.pMono(size: 8, color: context.pMuted),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+    },
+  );
+}
 
 class StoriesRail extends StatelessWidget {
   const StoriesRail({super.key, required this.controller, required this.onOpenProfile});
@@ -158,101 +312,125 @@ class StoriesRail extends StatelessWidget {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (BuildContext sheetContext) {
-        return SafeArea(
-          top: false,
-          child: Container(
-            height: MediaQuery.sizeOf(sheetContext).height * 0.72,
-            margin: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: sheetContext.pCard,
-              borderRadius: BorderRadius.circular(26),
-              border: Border.all(color: sheetContext.pLine),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Column(
-              children: <Widget>[
-                Expanded(child: StoryArt(story: story)),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: Text(
-                              story.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: context.pStyle(size: 14.5, weight: FontWeight.w800),
-                            ),
-                          ),
-                          Text(
-                            story.expiresAt == null ? story.timeLabel : 'ends ${pimpoClock(story.expiresAt!.toLocal())}',
-                            style: context.pMono(size: 9.5, color: context.pMuted),
-                          ),
-                        ],
-                      ),
-                      if (story.text.trim().isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 6),
-                        Text(story.text, style: context.pStyle(size: 13, color: context.pInk, height: 1.4)),
-                      ],
-                      const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 7,
-                        runSpacing: 7,
-                        children: <Widget>[
-                          PimpoBadge(label: story.tag.isEmpty ? 'STORY' : story.tag.toUpperCase(), color: PimpoColors.marigold),
-                          PimpoBadge(label: '${story.views} VIEWS', color: PimpoColors.jade),
-                          if ((controller.adminMode && story.authorId != controller.selfId) || story.authorId == controller.selfId)
-                            ZineStamp(
-                              label: 'EDIT',
-                              color: PimpoColors.violet,
-                              fontSize: 8.5,
-                              onTap: () async {
-                                final String? next = await showV8TextSheet(
-                                  sheetContext,
-                                  title: 'Edit story caption',
-                                  initial: story.text,
-                                  maxLength: 180,
-                                  maxLines: 3,
-                                );
-                                if (next == null) return;
-                                final bool ok = await controller.editStory(story.id, next);
-                                if (sheetContext.mounted) {
-                                  showPimpoToast(sheetContext, ok ? 'Story updated.' : 'Could not update story.', coral: !ok);
-                                }
-                              },
-                            ),
-                          if ((controller.adminMode && story.authorId != controller.selfId) || story.authorId == controller.selfId)
-                            ZineStamp(
-                              label: 'DEL',
-                              color: PimpoColors.vermilion,
-                              fontSize: 8.5,
-                              onTap: () async {
-                                final bool confirm = await showV8Confirm(
-                                  sheetContext,
-                                  title: 'Delete story?',
-                                  message: 'This story disappears for everyone.',
-                                  confirmLabel: 'Delete',
-                                );
-                                if (!confirm) return;
-                                final bool ok = await controller.deleteStory(story.id);
-                                if (!sheetContext.mounted) return;
-                                if (ok) Navigator.of(sheetContext).pop();
-                                if (sheetContext.mounted) {
-                                  showPimpoToast(sheetContext, ok ? 'Story deleted.' : 'Could not delete story.', coral: !ok);
-                                }
-                              },
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
+        return ListenableBuilder(
+          listenable: controller,
+          builder: (BuildContext context, Widget? _) {
+            PulseStory live = story;
+            for (final PulseStory s in controller.stories) {
+              if (s.id == story.id) {
+                live = s;
+                break;
+              }
+            }
+            return SafeArea(
+              top: false,
+              child: Container(
+                height: MediaQuery.sizeOf(sheetContext).height * 0.72,
+                margin: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: sheetContext.pCard,
+                  borderRadius: BorderRadius.circular(26),
+                  border: Border.all(color: sheetContext.pLine),
                 ),
-              ],
-            ),
-          ),
+                clipBehavior: Clip.antiAlias,
+                child: Column(
+                  children: <Widget>[
+                    Expanded(child: StoryArt(story: live)),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  live.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: context.pStyle(size: 14.5, weight: FontWeight.w800),
+                                ),
+                              ),
+                              Text(
+                                live.expiresAt == null
+                                    ? live.timeLabel
+                                    : 'ends ${pimpoClock(live.expiresAt!.toLocal())}',
+                                style: context.pMono(size: 9.5, color: context.pMuted),
+                              ),
+                            ],
+                          ),
+                          if (live.text.trim().isNotEmpty) ...<Widget>[
+                            const SizedBox(height: 6),
+                            Text(live.text, style: context.pStyle(size: 13, color: context.pInk, height: 1.4)),
+                          ],
+                          const SizedBox(height: 10),
+                          Wrap(
+                            spacing: 7,
+                            runSpacing: 7,
+                            children: <Widget>[
+                              PimpoBadge(label: live.tag.isEmpty ? 'STORY' : live.tag.toUpperCase(), color: PimpoColors.marigold),
+                              InkWell(
+                                borderRadius: BorderRadius.circular(999),
+                                onTap: () => showStoryViewersSheet(sheetContext, controller, live.id),
+                                child: PimpoBadge(label: '${live.views} VIEWS', color: PimpoColors.jade),
+                              ),
+                              ZineStamp(
+                                label: 'VIEWED BY',
+                                color: PimpoColors.cobalt,
+                                fontSize: 8.5,
+                                onTap: () => showStoryViewersSheet(sheetContext, controller, live.id),
+                              ),
+                              if ((controller.adminMode && live.authorId != controller.selfId) || live.authorId == controller.selfId)
+                                ZineStamp(
+                                  label: 'EDIT',
+                                  color: PimpoColors.violet,
+                                  fontSize: 8.5,
+                                  onTap: () async {
+                                    final String? next = await showV8TextSheet(
+                                      sheetContext,
+                                      title: 'Edit story caption',
+                                      initial: live.text,
+                                      maxLength: 180,
+                                      maxLines: 3,
+                                    );
+                                    if (next == null) return;
+                                    final bool ok = await controller.editStory(live.id, next);
+                                    if (sheetContext.mounted) {
+                                      showPimpoToast(sheetContext, ok ? 'Story updated.' : 'Could not update story.', coral: !ok);
+                                    }
+                                  },
+                                ),
+                              if ((controller.adminMode && live.authorId != controller.selfId) || live.authorId == controller.selfId)
+                                ZineStamp(
+                                  label: 'DEL',
+                                  color: PimpoColors.vermilion,
+                                  fontSize: 8.5,
+                                  onTap: () async {
+                                    final bool confirm = await showV8Confirm(
+                                      sheetContext,
+                                      title: 'Delete story?',
+                                      message: 'This story disappears for everyone.',
+                                      confirmLabel: 'Delete',
+                                    );
+                                    if (!confirm) return;
+                                    final bool ok = await controller.deleteStory(live.id);
+                                    if (!sheetContext.mounted) return;
+                                    if (ok) Navigator.of(sheetContext).pop();
+                                    if (sheetContext.mounted) {
+                                      showPimpoToast(sheetContext, ok ? 'Story deleted.' : 'Could not delete story.', coral: !ok);
+                                    }
+                                  },
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
         );
       },
     );
@@ -325,7 +503,7 @@ class StoriesRail extends StatelessWidget {
                       style: context.pStyle(size: 9.5, weight: FontWeight.w800, color: PimpoColors.inkShadow),
                     ),
                     Text(
-                      story.expiresAt == null ? story.timeLabel : 'ends ${pimpoClock(story.expiresAt!.toLocal())}',
+                      '${story.expiresAt == null ? story.timeLabel : 'ends ${pimpoClock(story.expiresAt!.toLocal())}'} · ${story.views} views',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: context.pMono(size: 7.2, weight: FontWeight.w700, color: const Color(0xFF55524C)),
@@ -460,7 +638,7 @@ class VibeNotesSection extends StatelessWidget {
           )
         else
           SizedBox(
-            height: 112,
+            height: 140,
             child: ListView.builder(
               scrollDirection: Axis.horizontal,
               physics: const BouncingScrollPhysics(),
@@ -476,7 +654,7 @@ class VibeNotesSection extends StatelessWidget {
                   padding: EdgeInsets.only(right: index == notes.length - 1 ? 0 : 10, bottom: 3),
                   child: ZineHighlighterCard(
                     width: 176,
-                    height: 104,
+                    height: 132,
                     padding: const EdgeInsets.fromLTRB(10, 7, 8, 7),
                     onTap: () => onOpenProfile(context, author),
                     onLongPress: own
@@ -519,11 +697,11 @@ class VibeNotesSection extends StatelessWidget {
                         ),
                         const SizedBox(height: 5),
                         Expanded(
-                          child: Text(
+                          child: ExpandableText(
                             note.text,
                             maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
                             style: context.pStyle(size: 11.5, weight: FontWeight.w800, color: noteInk, height: 1.2),
+                            linkColor: noteInk,
                           ),
                         ),
                         Text(

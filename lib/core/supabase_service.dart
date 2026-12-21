@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -1491,6 +1492,79 @@ class SupabaseService {
     }
   }
 
+  /// v0.9.12: persists the full viewers array (`{id, handle, name, avatar_url,
+  /// viewed_at}`) on a story row.
+  static Future<bool> updateStoryViewers(String id, List<Map<String, dynamic>> viewers) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('stories').update(<String, dynamic>{
+        'viewers': viewers,
+      }).eq('id', id).timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
+  /// v0.9.12: reads a JSON value from `public.app_config` by key.
+  static Future<Map<String, dynamic>?> fetchAppConfig(String key) async {
+    final String clean = key.trim();
+    if (!_ready || clean.isEmpty) return null;
+    try {
+      final List<dynamic> rows = await _client!
+          .from('app_config')
+          .select()
+          .eq('key', clean)
+          .limit(1)
+          .timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      for (final dynamic row in rows) {
+        if (row is! Map) continue;
+        final Map<String, dynamic> map = Map<String, dynamic>.from(row);
+        final Object? value = map['value'];
+        if (value is Map) return Map<String, dynamic>.from(value);
+        if (value is String && value.trim().isNotEmpty) {
+          try {
+            final Object? decoded = jsonDecode(value);
+            if (decoded is Map) return Map<String, dynamic>.from(decoded);
+          } catch (_) {}
+        }
+        return map;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// v0.9.12: upserts a JSON value into `public.app_config` by key.
+  static Future<bool> upsertAppConfig(String key, Map<String, dynamic> value) async {
+    final String clean = key.trim();
+    if (!_ready || clean.isEmpty) return false;
+    try {
+      await _client!.from('app_config').upsert(<String, dynamic>{
+        'key': clean,
+        'value': value,
+      }, onConflict: 'key').timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      try {
+        await _client!.from('app_config').upsert(<String, dynamic>{
+          'key': clean,
+          'value': jsonEncode(value),
+        }, onConflict: 'key').timeout(const Duration(seconds: 6));
+        _setOnline(true);
+        return true;
+      } catch (_) {
+        _setOnline(false);
+        return false;
+      }
+    }
+  }
+
   static Future<bool> upsertRoom({
     required String id,
     required String name,
@@ -1948,7 +2022,7 @@ class SupabaseService {
     required String title,
     required String place,
     String note = '',
-    required List<String> attendees,
+    required List<Map<String, dynamic>> attendees,
     required DateTime createdAt,
     required DateTime expiresAt,
   }) async {
@@ -1974,7 +2048,7 @@ class SupabaseService {
     }
   }
 
-  static Future<bool> updateHangoutDropAttendees(String id, List<String> attendees) async {
+  static Future<bool> updateHangoutDropAttendees(String id, List<Map<String, dynamic>> attendees) async {
     if (!_ready || id.isEmpty) return false;
     try {
       await _client!.from('hangout_drops').update(<String, dynamic>{

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../core/app_state.dart';
 import '../core/media_storage_service.dart';
 import '../core/photo_picker.dart';
+import '../core/see_more_widgets.dart';
 import '../core/theme.dart';
 import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
@@ -854,10 +855,9 @@ class _DropHeroCard extends StatelessWidget {
           ),
           if (drop.note.trim().isNotEmpty) ...<Widget>[
             const SizedBox(height: 8),
-            Text(
+            ExpandableText(
               drop.note,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+              maxLines: 3,
               style: context.pStyle(size: 12.5, color: context.pInk, height: 1.35),
             ),
           ],
@@ -866,7 +866,7 @@ class _DropHeroCard extends StatelessWidget {
           const SizedBox(height: 10),
           Row(
             children: <Widget>[
-              PimpoBadge(label: '${drop.attendeeCount} IN', color: PimpoColors.mint, icon: Icons.groups_rounded),
+              PimpoBadge(label: '${drop.attendeeCount} going', color: PimpoColors.mint, icon: Icons.groups_rounded),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -888,6 +888,12 @@ class _DropHeroCard extends StatelessWidget {
                 },
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          _HangoutAttendees(
+            controller: controller,
+            drop: drop,
+            onOpenProfile: onOpenProfile,
           ),
         ],
       ),
@@ -979,14 +985,18 @@ class _DropCard extends StatelessWidget {
           ),
           if (drop.note.trim().isNotEmpty) ...<Widget>[
             const SizedBox(height: 7),
-            Text(drop.note, style: context.pStyle(size: 11.5, color: context.pMuted, height: 1.3)),
+            ExpandableText(
+              drop.note,
+              maxLines: 3,
+              style: context.pStyle(size: 11.5, color: context.pMuted, height: 1.3),
+            ),
           ],
           const SizedBox(height: 8),
           Container(height: 1, color: context.pLine.withValues(alpha: 0.35)),
           const SizedBox(height: 7),
           Row(
             children: <Widget>[
-              PimpoBadge(label: '${drop.attendeeCount} IN', color: PimpoColors.mint, icon: Icons.groups_rounded),
+              PimpoBadge(label: '${drop.attendeeCount} going', color: PimpoColors.mint, icon: Icons.groups_rounded),
               const SizedBox(width: 6),
               Text('ends ${pimpoClock(drop.expiresAt.toLocal())}', style: context.pMono(size: 8.5, color: context.pMuted)),
               const Spacer(),
@@ -1004,6 +1014,12 @@ class _DropCard extends StatelessWidget {
                 },
               ),
             ],
+          ),
+          const SizedBox(height: 7),
+          _HangoutAttendees(
+            controller: controller,
+            drop: drop,
+            onOpenProfile: onOpenProfile,
           ),
         ],
       ),
@@ -1458,7 +1474,11 @@ class _PostCard extends StatelessWidget {
             if (post.text.trim().isNotEmpty) ...<Widget>[
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 9, 12, 0),
-                child: Text(post.text, style: context.pStyle(size: 13, height: 1.4)),
+                child: ExpandableText(
+                  post.text,
+                  maxLines: 3,
+                  style: context.pStyle(size: 13, height: 1.4),
+                ),
               ),
             ],
             if (hasPhoto) ...<Widget>[
@@ -1816,6 +1836,164 @@ class _CommentsSheetState extends State<_CommentsSheet> {
           ),
         ),
       ),
+    );
+  }
+}
+
+
+/// v0.9.12: Hangout attendee avatar stack + expandable "Who's In" list built
+/// from attendee objects (`{id, handle, name, avatar_url}`) with profile
+/// fallbacks for legacy rows.
+class _HangoutAttendees extends StatefulWidget {
+  const _HangoutAttendees({
+    required this.controller,
+    required this.drop,
+    required this.onOpenProfile,
+  });
+
+  final PimpoController controller;
+  final HangoutDrop drop;
+  final void Function(BuildContext, UserProfile?) onOpenProfile;
+
+  @override
+  State<_HangoutAttendees> createState() => _HangoutAttendeesState();
+}
+
+class _HangoutAttendeesState extends State<_HangoutAttendees> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final List<HangoutAttendee> attendees = widget.drop.attendees;
+    if (attendees.isEmpty) return const SizedBox.shrink();
+    final int stackCount = attendees.length > 5 ? 5 : attendees.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            SizedBox(
+              width: 22.0 + (stackCount - 1) * 17.0,
+              height: 26,
+              child: Stack(
+                children: <Widget>[
+                  for (int i = 0; i < stackCount; i++)
+                    Positioned(
+                      left: i * 17.0,
+                      child: Builder(
+                        builder: (BuildContext context) {
+                          final HangoutAttendee a = attendees[i];
+                          final UserProfile? p = widget.controller.profiles[a.id];
+                          final String name = a.name.isNotEmpty
+                              ? a.name
+                              : (p?.displayName ?? 'Neighbour');
+                          final String avatar = a.avatarUrl.isNotEmpty
+                              ? a.avatarUrl
+                              : (p?.avatarUrl ?? '');
+                          return Container(
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(color: context.pCard, width: 1.5),
+                            ),
+                            child: AvatarCircle(
+                              name: name,
+                              size: 24,
+                              imageUrl: avatar,
+                              cacheKey: a.id,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 7),
+            InkWell(
+              borderRadius: BorderRadius.circular(999),
+              onTap: () => setState(() => _open = !_open),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(
+                      "Who's In",
+                      style: context.pMono(
+                        size: 8.5,
+                        weight: FontWeight.w900,
+                        color: PimpoColors.cobalt,
+                      ),
+                    ),
+                    Icon(
+                      _open
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 14,
+                      color: PimpoColors.cobalt,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (_open) ...<Widget>[
+          const SizedBox(height: 6),
+          SeeMoreList(
+            visibleCount: 5,
+            spacing: 6,
+            children: <Widget>[
+              for (final HangoutAttendee a in attendees)
+                Builder(
+                  builder: (BuildContext context) {
+                    final UserProfile? p = widget.controller.profiles[a.id];
+                    final String name = a.name.isNotEmpty
+                        ? a.name
+                        : (p?.displayName ?? 'Neighbour');
+                    final String handle =
+                        a.handle.isNotEmpty ? a.handle : (p?.handle ?? '');
+                    final String avatar = a.avatarUrl.isNotEmpty
+                        ? a.avatarUrl
+                        : (p?.avatarUrl ?? '');
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => widget.onOpenProfile(context, p),
+                      child: Row(
+                        children: <Widget>[
+                          AvatarCircle(
+                            name: name,
+                            size: 26,
+                            imageUrl: avatar,
+                            cacheKey: a.id,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.pStyle(size: 10.5, weight: FontWeight.w700),
+                            ),
+                          ),
+                          if (handle.isNotEmpty) ...<Widget>[
+                            const SizedBox(width: 6),
+                            Text(
+                              '@$handle',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: context.pMono(size: 8, color: context.pMuted),
+                            ),
+                          ],
+                        ],
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ],
+      ],
     );
   }
 }

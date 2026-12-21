@@ -1,7 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
+import '../screens/call_screen.dart';
 import '../screens/profile_screen.dart';
 import 'app_state.dart';
+import 'call_service.dart';
+import 'music_player_service.dart';
+import 'see_more_widgets.dart';
 import 'theme.dart';
 import 'v8_widgets.dart';
 import 'widgets.dart';
@@ -339,8 +345,9 @@ class _UserProfileSheet extends StatelessWidget {
                     ),
                     if (bio.isNotEmpty) ...<Widget>[
                       const SizedBox(height: 10),
-                      Text(
+                      ExpandableText(
                         bio,
+                        maxLines: 3,
                         style: context.pStyle(size: 12.5, color: context.pMuted, height: 1.45),
                       ),
                     ],
@@ -422,6 +429,502 @@ class _UserProfileSheet extends StatelessWidget {
             },
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// v0.9.12: sleek top-anchored user info card. Slides down from the top of
+/// the screen (not a bottom sheet) with live presence, now playing with
+/// Listen Along, recent activity and quick DM / Call / Wave actions.
+Future<void> showTopUserCard(
+  BuildContext context,
+  PimpoController controller,
+  UserProfile profile, {
+  ValueChanged<CircleThread>? onOpenChat,
+  Future<void> Function(UserProfile)? onListenAlong,
+}) async {
+  await showGeneralDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: 'Close user card',
+    barrierColor: Colors.black.withValues(alpha: 0.45),
+    transitionDuration: const Duration(milliseconds: 240),
+    pageBuilder: (BuildContext dialogContext, Animation<double> animation, Animation<double> secondaryAnimation) {
+      return Align(
+        alignment: Alignment.topCenter,
+        child: SafeArea(
+          bottom: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.78,
+              ),
+              child: Material(
+                color: Colors.transparent,
+                child: _TopUserCard(
+                  controller: controller,
+                  profile: profile,
+                  onOpenChat: onOpenChat,
+                  onListenAlong: onListenAlong,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+    transitionBuilder: (BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
+      final Animation<Offset> offset = Tween<Offset>(
+        begin: const Offset(0, -0.35),
+        end: Offset.zero,
+      ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic));
+      return FadeTransition(
+        opacity: animation,
+        child: SlideTransition(position: offset, child: child),
+      );
+    },
+  );
+}
+
+class _TopUserCard extends StatelessWidget {
+  const _TopUserCard({
+    required this.controller,
+    required this.profile,
+    this.onOpenChat,
+    this.onListenAlong,
+  });
+
+  final PimpoController controller;
+  final UserProfile profile;
+  final ValueChanged<CircleThread>? onOpenChat;
+  final Future<void> Function(UserProfile)? onListenAlong;
+
+  Future<void> _listenAlong(BuildContext context, UserProfile user) async {
+    if (onListenAlong != null) {
+      await onListenAlong!(user);
+      return;
+    }
+    final String url = user.nowPlayingUrl.trim();
+    if (url.isEmpty) {
+      if (context.mounted) {
+        showPimpoToast(context, '${user.displayName} is not sharing a playable track right now.');
+      }
+      return;
+    }
+    String raw = user.nowPlaying.trim();
+    raw = raw
+        .replaceFirst(RegExp(r'^[🎵📻]\s*'), '')
+        .replaceFirst(RegExp(r'^LIVE\s*'), '')
+        .trim();
+    String title = raw;
+    String artist = user.handle.trim().isEmpty ? user.displayName : '@${user.handle.trim()}';
+    final int split = raw.indexOf(' · ');
+    if (split > 0) {
+      title = raw.substring(0, split).trim();
+      artist = raw.substring(split + 3).trim();
+    }
+    if (title.isEmpty) title = 'Live track';
+    final MusicTrack track = MusicTrack(
+      id: 'listen_${user.id}_${url.hashCode}',
+      title: title,
+      artist: artist.isEmpty ? user.displayName : artist,
+      audioUrl: url,
+      uploadedBy: user.id,
+      uploaderName: user.displayName,
+      artworkUrl: user.avatarUrl,
+    );
+    await MusicPlayerService.instance.playTrack(track);
+    if (context.mounted) {
+      final String? err = MusicPlayerService.instance.error;
+      showPimpoToast(context, err ?? 'Playing $title', coral: err != null);
+    }
+  }
+
+  Future<void> _message(BuildContext dialogContext, UserProfile current) async {
+    final NavigatorState nav = Navigator.of(dialogContext, rootNavigator: true);
+    final BuildContext rootContext = nav.context;
+    Navigator.of(dialogContext).pop();
+    final CircleThread? thread = controller.openDirectWithProfile(current);
+    if (thread == null) {
+      if (rootContext.mounted) {
+        showPimpoToast(rootContext, 'Add ${current.displayName} as a friend to chat.', coral: true);
+      }
+      return;
+    }
+    if (onOpenChat != null) {
+      onOpenChat!(thread);
+    } else {
+      controller.selectTab(1);
+    }
+  }
+
+  Future<void> _call(BuildContext dialogContext, UserProfile current) async {
+    final NavigatorState nav = Navigator.of(dialogContext, rootNavigator: true);
+    final BuildContext rootContext = nav.context;
+    Navigator.of(dialogContext).pop();
+    final CallService calls = CallService.instance;
+    calls.startListening(
+      userId: controller.selfId,
+      displayName: controller.identity.name,
+      handle: controller.handle,
+    );
+    final String label = current.displayName.trim().isNotEmpty
+        ? current.displayName.trim()
+        : (current.handle.isNotEmpty ? '@${current.handle}' : 'Pimpo user');
+    final bool ok = await calls.startCall(
+      peerId: current.id,
+      peerName: label,
+      video: false,
+      selfName: controller.identity.name,
+      selfHandle: controller.handle,
+    );
+    if (!rootContext.mounted) return;
+    if (!ok) {
+      showPimpoToast(rootContext, calls.lastError ?? 'Could not start the call.', coral: true);
+      return;
+    }
+    await nav.push(
+      MaterialPageRoute<void>(builder: (_) => CallScreen(controller: controller)),
+    );
+  }
+
+  Future<void> _wave(BuildContext dialogContext, UserProfile current) async {
+    final bool ok = await controller.waveUser(current);
+    if (!dialogContext.mounted) return;
+    final String handleText = current.handle.isEmpty ? current.displayName : '@${current.handle}';
+    showPimpoToast(
+      dialogContext,
+      ok
+          ? '👋 Wave sent to $handleText'
+          : (controller.hasWaved(current.id) ? 'Wave cooldown active. Try again soon.' : 'Could not send wave.'),
+      coral: !ok,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return PimpoCard(
+      radius: 24,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+      child: ListenableBuilder(
+        listenable: controller,
+        builder: (BuildContext context, Widget? _) {
+          final UserProfile current = controller.profiles[profile.id] ?? profile;
+          final String handle = current.handle.trim();
+          final String bio = current.bio.trim();
+          final String nowPlaying = current.nowPlaying.trim();
+          final DateTime? seen = current.realLastSeen ?? current.lastSeen;
+
+          VibeNote? latestVibe;
+          for (final VibeNote note in controller.activeVibeNotes) {
+            if (note.authorId != current.id) continue;
+            if (latestVibe == null || note.createdAt.isAfter(latestVibe.createdAt)) {
+              latestVibe = note;
+            }
+          }
+          PulseStory? latestStory;
+          for (final PulseStory story in controller.activeStories) {
+            if (story.authorId != current.id) continue;
+            latestStory ??= story;
+          }
+          HangoutDrop? latestDrop;
+          for (final HangoutDrop drop in controller.activeHangoutDrops) {
+            if (drop.authorId == current.id || drop.hasAttendee(current.id)) {
+              if (latestDrop == null || drop.createdAt.isAfter(latestDrop.createdAt)) {
+                latestDrop = drop;
+              }
+            }
+          }
+
+          final List<Widget> activity = <Widget>[
+            if (latestVibe != null)
+              _TopActivityRow(
+                icon: Icons.music_note_rounded,
+                color: PimpoColors.marigold,
+                title: 'Vibe · ${latestVibe.text}',
+                time: pimpoAgo(latestVibe.createdAt),
+              ),
+            if (latestStory != null)
+              _TopActivityRow(
+                icon: Icons.auto_awesome_rounded,
+                color: PimpoColors.cobalt,
+                title: 'Story · ${latestStory.title}',
+                time: latestStory.timeLabel,
+              ),
+            if (latestDrop != null)
+              _TopActivityRow(
+                icon: Icons.local_fire_department_rounded,
+                color: PimpoColors.vermilion,
+                title: 'Hangout · ${latestDrop.title} · ${latestDrop.place}',
+                time: 'ends ${pimpoClock(latestDrop.expiresAt.toLocal())}',
+              ),
+          ];
+
+          return SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 42,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: context.pLine,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Stack(
+                      clipBehavior: Clip.none,
+                      children: <Widget>[
+                        AvatarCircle(
+                          name: current.displayName,
+                          size: 50,
+                          imageUrl: current.avatarUrl,
+                          cacheKey: current.id,
+                        ),
+                        Positioned(
+                          right: -1,
+                          bottom: -1,
+                          child: Container(
+                            padding: const EdgeInsets.all(2.5),
+                            decoration: BoxDecoration(color: context.pCard, shape: BoxShape.circle),
+                            child: PresenceDot(state: pimpoPresenceInfo(current).state, size: 10),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 11),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              Flexible(
+                                child: Text(
+                                  current.displayName.trim().isEmpty ? 'Neighbour' : current.displayName.trim(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: context.pStyle(size: 16, weight: FontWeight.w800),
+                                ),
+                              ),
+                              if (current.isAdmin) ...<Widget>[
+                                const SizedBox(width: 5),
+                                const PimpoBadge(label: 'Admin', color: PimpoColors.violet),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            handle.isEmpty ? '@unknown' : '@$handle',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.pMono(size: 11, weight: FontWeight.w700, color: context.pPersimmon),
+                          ),
+                          const SizedBox(height: 4),
+                          PresenceBadge(profile: current),
+                          const SizedBox(height: 2),
+                          Text(
+                            pimpoLastSeenLabel(seen),
+                            style: context.pMono(size: 8.5, color: context.pMuted),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    PimpoIconButton(
+                      icon: Icons.close_rounded,
+                      tooltip: 'Close user card',
+                      size: 30,
+                      onTap: () => Navigator.of(context).pop(),
+                    ),
+                  ],
+                ),
+                if (bio.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 10),
+                  ExpandableText(
+                    bio,
+                    maxLines: 3,
+                    style: context.pStyle(size: 11.5, color: context.pMuted, height: 1.4),
+                  ),
+                ],
+                const SizedBox(height: 12),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: V8PillButton(
+                        label: 'DM',
+                        icon: Icons.chat_bubble_rounded,
+                        color: PimpoColors.cobalt,
+                        filled: true,
+                        height: 34,
+                        fontSize: 10.5,
+                        expand: true,
+                        onTap: () => unawaited(_message(context, current)),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: V8PillButton(
+                        label: 'Call',
+                        icon: Icons.call_rounded,
+                        color: PimpoColors.jade,
+                        filled: true,
+                        height: 34,
+                        fontSize: 10.5,
+                        expand: true,
+                        onTap: () => unawaited(_call(context, current)),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: V8PillButton(
+                        label: 'Wave',
+                        icon: Icons.waving_hand_rounded,
+                        color: PimpoColors.marigold,
+                        height: 34,
+                        fontSize: 10.5,
+                        expand: true,
+                        onTap: () => unawaited(_wave(context, current)),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                  decoration: BoxDecoration(
+                    color: context.pField,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: context.pLine.withValues(alpha: 0.75)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          const Icon(Icons.graphic_eq_rounded, size: 14, color: PimpoColors.cobalt),
+                          const SizedBox(width: 5),
+                          Text(
+                            'NOW PLAYING',
+                            style: context.pMono(size: 8.5, weight: FontWeight.w900, color: PimpoColors.cobalt, letterSpacing: 0.6),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      if (nowPlaying.isEmpty)
+                        Text(
+                          'Not playing anything right now.',
+                          style: context.pStyle(size: 10.5, color: context.pMuted),
+                        )
+                      else
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Text(
+                                nowPlaying,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: context.pStyle(size: 11.5, weight: FontWeight.w700, height: 1.3),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            V8PillButton(
+                              label: 'Listen Along',
+                              icon: Icons.headphones_rounded,
+                              color: PimpoColors.cobalt,
+                              filled: true,
+                              height: 30,
+                              fontSize: 9.5,
+                              onTap: () => unawaited(_listenAlong(context, current)),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: <Widget>[
+                    const Icon(Icons.history_rounded, size: 14, color: PimpoColors.violet),
+                    const SizedBox(width: 5),
+                    Text(
+                      'RECENT ACTIVITY',
+                      style: context.pMono(size: 8.5, weight: FontWeight.w900, color: PimpoColors.violet, letterSpacing: 0.6),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                if (activity.isEmpty)
+                  Text(
+                    'No recent activity yet.',
+                    style: context.pStyle(size: 10.5, color: context.pMuted),
+                  )
+                else
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      for (int i = 0; i < activity.length; i++) ...<Widget>[
+                        if (i > 0) const SizedBox(height: 5),
+                        activity[i],
+                      ],
+                    ],
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _TopActivityRow extends StatelessWidget {
+  const _TopActivityRow({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.time,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String time;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+      decoration: BoxDecoration(
+        color: context.pField,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: context.pLine.withValues(alpha: 0.6)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(icon, size: 13, color: color),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: context.pStyle(size: 10.5, weight: FontWeight.w600),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(time, style: context.pMono(size: 8, color: context.pMuted)),
+        ],
       ),
     );
   }

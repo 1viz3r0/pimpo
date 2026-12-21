@@ -1,6 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
+import '../core/call_service.dart';
+import '../core/notification_service.dart';
+import '../core/see_more_widgets.dart';
+import '../core/supabase_service.dart';
 import '../core/theme.dart';
 import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
@@ -21,6 +27,7 @@ class AdminConsole extends StatefulWidget {
 class _AdminConsoleState extends State<AdminConsole> {
   final TextEditingController _search = TextEditingController();
   String _presenceFilter = 'all';
+  int _notifTick = 0;
 
   @override
   void initState() {
@@ -292,6 +299,8 @@ class _AdminConsoleState extends State<AdminConsole> {
                 const SizedBox(height: 12),
                 _systemCard(context, c),
                 const SizedBox(height: 12),
+                const _TurnSetupCard(),
+                const SizedBox(height: 12),
                 _approvalsCard(context, c),
                 const SizedBox(height: 12),
                 _reportsCard(context, c),
@@ -430,51 +439,53 @@ class _AdminConsoleState extends State<AdminConsole> {
         if (users.isEmpty)
           const V8EmptyHint(icon: Icons.people_outline_rounded, title: 'No users found', message: 'Try a different search or filter.')
         else
-          for (final UserProfile user in users)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: _AdminUserCard(
-                controller: c,
-                user: user,
-                onOpen: () => _openUser(user),
-                onPush: () => _showPushDialog(target: user),
-                onHideRadar: () async {
-                  final bool ok = await c.hideUserFromRadar(user.id);
-                  if (context.mounted) {
-                    showPimpoToast(
-                      context,
-                      ok
-                          ? '${user.displayName} hidden from Radar.'
-                          : (c.adminActionError ?? 'Could not hide user from Radar.'),
-                      coral: !ok,
-                    );
-                  }
-                },
-                onRequestLocation: () async {
-                  final bool ok = await c.requestRadarLocation(user.id);
-                  if (context.mounted) {
-                    showPimpoToast(
-                      context,
-                      ok
-                          ? 'Radar location requested from @${user.handle.isEmpty ? user.id : user.handle}.'
-                          : (c.adminActionError ?? 'Could not request location.'),
-                      coral: !ok,
-                    );
-                  }
-                },
-                onToggleStatus: () async {
-                  final bool ok = await c.toggleUserSuspended(user.id);
-                  if (context.mounted) {
-                    showPimpoToast(
-                      context,
-                      ok ? '${user.displayName} is now ${user.isApproved ? 'active' : 'suspended'}.' : (c.adminActionError ?? 'Could not update status.'),
-                      coral: !ok,
-                    );
-                  }
-                },
-                onDm: () => _openDm(user),
-              ),
-            ),
+          SeeMoreList(
+            visibleCount: 5,
+            children: <Widget>[
+              for (final UserProfile user in users)
+                _AdminUserCard(
+                  controller: c,
+                  user: user,
+                  onOpen: () => _openUser(user),
+                  onPush: () => _showPushDialog(target: user),
+                  onHideRadar: () async {
+                    final bool ok = await c.hideUserFromRadar(user.id);
+                    if (context.mounted) {
+                      showPimpoToast(
+                        context,
+                        ok
+                            ? '${user.displayName} hidden from Radar.'
+                            : (c.adminActionError ?? 'Could not hide user from Radar.'),
+                        coral: !ok,
+                      );
+                    }
+                  },
+                  onRequestLocation: () async {
+                    final bool ok = await c.requestRadarLocation(user.id);
+                    if (context.mounted) {
+                      showPimpoToast(
+                        context,
+                        ok
+                            ? 'Radar location requested from @${user.handle.isEmpty ? user.id : user.handle}.'
+                            : (c.adminActionError ?? 'Could not request location.'),
+                        coral: !ok,
+                      );
+                    }
+                  },
+                  onToggleStatus: () async {
+                    final bool ok = await c.toggleUserSuspended(user.id);
+                    if (context.mounted) {
+                      showPimpoToast(
+                        context,
+                        ok ? '${user.displayName} is now ${user.isApproved ? 'active' : 'suspended'}.' : (c.adminActionError ?? 'Could not update status.'),
+                        coral: !ok,
+                      );
+                    }
+                  },
+                  onDm: () => _openDm(user),
+                ),
+            ],
+          ),
       ],
     );
   }
@@ -673,6 +684,20 @@ class _AdminConsoleState extends State<AdminConsole> {
               color: c.realtimeConnected ? PimpoColors.mint : PimpoColors.vermilion,
               icon: c.realtimeConnected ? Icons.wifi_tethering_rounded : Icons.wifi_tethering_off_rounded,
             ),
+            FutureBuilder<bool>(
+              key: ValueKey<int>(_notifTick),
+              future: NotificationService.hasPermission(),
+              builder: (BuildContext context, AsyncSnapshot<bool> snapshot) {
+                final bool on = snapshot.data ?? false;
+                return PimpoBadge(
+                  label: snapshot.connectionState == ConnectionState.waiting
+                      ? 'NOTIFICATIONS …'
+                      : (on ? 'NOTIFICATIONS ON' : 'NOTIFICATIONS OFF'),
+                  color: on ? PimpoColors.mint : PimpoColors.persimmon,
+                  icon: on ? Icons.notifications_active_rounded : Icons.notifications_off_rounded,
+                );
+              },
+            ),
           ],
         ),
         if (c.lastMaintenanceMessage != null) ...<Widget>[
@@ -684,6 +709,22 @@ class _AdminConsoleState extends State<AdminConsole> {
           Text(c.adminActionError!, style: context.pStyle(size: 9.5, color: PimpoColors.persimmon, weight: FontWeight.w700)),
         ],
         const SizedBox(height: 10),
+        V8PillButton(
+          label: 'Send Test Notification',
+          icon: Icons.notifications_active_rounded,
+          color: PimpoColors.violet,
+          filled: true,
+          height: 34,
+          fontSize: 10,
+          expand: true,
+          onTap: () async {
+            await NotificationService.showTest();
+            if (!context.mounted) return;
+            if (mounted) setState(() => _notifTick++);
+            showPimpoToast(context, 'Test notification sent.');
+          },
+        ),
+        const SizedBox(height: 8),
         Row(
           children: <Widget>[
             Expanded(
@@ -1082,6 +1123,151 @@ class _AdminUserCard extends StatelessWidget {
         const SizedBox(width: 3),
         Text(text, style: context.pMono(size: 7.6, weight: FontWeight.w700, color: context.pMuted)),
       ],
+    );
+  }
+}
+
+class _TurnSetupCard extends StatefulWidget {
+  const _TurnSetupCard();
+
+  @override
+  State<_TurnSetupCard> createState() => _TurnSetupCardState();
+}
+
+class _TurnSetupCardState extends State<_TurnSetupCard> {
+  final TextEditingController _urls = TextEditingController();
+  final TextEditingController _username = TextEditingController();
+  final TextEditingController _password = TextEditingController();
+  bool _loading = true;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _urls.dispose();
+    _username.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final Map<String, dynamic>? cfg = await SupabaseService.fetchAppConfig('webrtc_turn');
+    if (!mounted) return;
+    if (cfg != null) {
+      final Object? rawUrls = cfg['urls'] ?? cfg['url'];
+      if (rawUrls is List) {
+        _urls.text = rawUrls.map((Object? e) => e.toString().trim()).where((String e) => e.isNotEmpty).join(', ');
+      } else if (rawUrls != null) {
+        _urls.text = rawUrls.toString().trim();
+      }
+      _username.text = (cfg['username'] ?? cfg['user'] ?? '').toString().trim();
+      _password.text = (cfg['credential'] ?? cfg['password'] ?? cfg['pass'] ?? '').toString().trim();
+    }
+    setState(() => _loading = false);
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final List<String> urls = _urls.text
+        .split(RegExp(r'[\s,]+'))
+        .map((String e) => e.trim())
+        .where((String e) => e.isNotEmpty)
+        .toSet()
+        .toList(growable: false);
+    final String username = _username.text.trim();
+    final String password = _password.text.trim();
+    final Map<String, dynamic> value = <String, dynamic>{
+      'urls': urls.length == 1 ? urls.first : urls,
+      'username': username,
+      'credential': password,
+    };
+    final bool ok = await SupabaseService.upsertAppConfig('webrtc_turn', value);
+    if (ok) {
+      await CallService.instance.refreshIceServers();
+    }
+    if (!mounted) return;
+    setState(() => _saving = false);
+    showPimpoToast(
+      context,
+      ok ? 'Call relay saved. Calls now use your TURN relay.' : 'Could not save call relay.',
+      coral: !ok,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 11, 12, 12),
+      decoration: context.pZineCard(radius: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(Icons.swap_horiz_rounded, size: 17, color: PimpoColors.mint),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  'CALL RELAY (TURN) SETUP',
+                  style: context.pMono(size: 10, weight: FontWeight.w900, color: context.pInk, letterSpacing: 0.8),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Optional TURN relay for calls behind strict networks. Free STUN stays enabled.',
+            style: context.pStyle(size: 9.5, color: context.pMuted, height: 1.3),
+          ),
+          const SizedBox(height: 10),
+          if (_loading)
+            Text('Loading relay config…', style: context.pMono(size: 9, color: context.pMuted))
+          else ...<Widget>[
+            TextField(
+              controller: _urls,
+              decoration: const InputDecoration(
+                labelText: 'TURN URL(s)',
+                hintText: 'turn:relay.example.com:3478?transport=udp',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _username,
+              decoration: const InputDecoration(
+                labelText: 'Username',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _password,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Password',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            V8PillButton(
+              label: _saving ? 'Saving…' : 'Save Relay',
+              icon: Icons.save_rounded,
+              color: PimpoColors.cobalt,
+              filled: true,
+              height: 34,
+              fontSize: 10,
+              expand: true,
+              onTap: _saving ? null : _save,
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

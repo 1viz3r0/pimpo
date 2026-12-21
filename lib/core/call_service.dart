@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
+import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -65,8 +68,14 @@ class CallService extends ChangeNotifier {
     <String, dynamic>{'urls': 'stun:stun.cloudflare.com:3478'},
   ];
 
+  List<Map<String, dynamic>> _iceServers =
+      List<Map<String, dynamic>>.from(iceServers);
+
   RTCVideoRenderer? _localRenderer;
   bool _renderersInitialized = false;
+  AudioPlayer? _ringtonePlayer;
+  int _ringtoneToken = 0;
+  bool _ringing = false;
   final Map<String, RTCVideoRenderer> _remoteRenderers = <String, RTCVideoRenderer>{};
 
   String? _userId;
@@ -106,6 +115,130 @@ class CallService extends ChangeNotifier {
 
   void Function(IncomingCall call)? onIncomingCall;
   void Function(String callId)? onIncomingCancelled;
+
+  /// v0.9.12: loads optional TURN relay config from `public.app_config`
+  /// (`key = 'webrtc_turn'`) and merges it with the free STUN servers.
+  Future<void> refreshIceServers() async {
+    final List<Map<String, dynamic>> merged =
+        List<Map<String, dynamic>>.from(iceServers);
+    try {
+      final Map<String, dynamic>? cfg =
+          await SupabaseService.fetchAppConfig('webrtc_turn');
+      if (cfg != null) {
+        final List<String> urls = <String>[];
+        final Object? rawUrls = cfg['urls'] ?? cfg['url'];
+        if (rawUrls is String) {
+          for (final String part in rawUrls.split(',')) {
+            final String u = part.trim();
+            if (u.isNotEmpty && !urls.contains(u)) urls.add(u);
+          }
+        } else if (rawUrls is List) {
+          for (final Object? item in rawUrls) {
+            final String u = (item ?? '').toString().trim();
+            if (u.isNotEmpty && !urls.contains(u)) urls.add(u);
+          }
+        }
+        final String username =
+            (cfg['username'] ?? cfg['user'] ?? '').toString().trim();
+        final String credential = (cfg['credential'] ??
+                cfg['password'] ??
+                cfg['pass'] ??
+                '')
+            .toString()
+            .trim();
+        if (urls.isNotEmpty) {
+          merged.add(<String, dynamic>{
+            'urls': urls.length == 1 ? urls.first : urls,
+            if (username.isNotEmpty) 'username': username,
+            if (credential.isNotEmpty) 'credential': credential,
+          });
+        }
+      }
+    } catch (_) {}
+    _iceServers = merged;
+  }
+
+  static Uint8List _ringtoneWavBytes() {
+    const int sampleRate = 8000;
+    const int totalMs = 1600;
+    final int samples = sampleRate * totalMs ~/ 1000;
+    final ByteData data = ByteData(44 + samples * 2);
+    void ascii(int offset, String s) {
+      for (int i = 0; i < s.length; i++) {
+        data.setUint8(offset + i, s.codeUnitAt(i));
+      }
+    }
+
+    ascii(0, 'RIFF');
+    data.setUint32(4, 36 + samples * 2, Endian.little);
+    ascii(8, 'WAVE');
+    ascii(12, 'fmt ');
+    data.setUint32(16, 16, Endian.little);
+    data.setUint16(20, 1, Endian.little);
+    data.setUint16(22, 1, Endian.little);
+    data.setUint32(24, sampleRate, Endian.little);
+    data.setUint32(28, sampleRate * 2, Endian.little);
+    data.setUint16(32, 2, Endian.little);
+    data.setUint16(34, 16, Endian.little);
+    ascii(36, 'data');
+    data.setUint32(40, samples * 2, Endian.little);
+    for (int i = 0; i < samples; i++) {
+      final double t = i / sampleRate;
+      double freq = 0;
+      double local = 0;
+      if (t < 0.45) {
+        freq = 880;
+        local = t;
+      } else if (t >= 0.60 && t < 1.05) {
+        freq = 660;
+        local = t - 0.60;
+      } else if (t >= 1.20 && t < 1.60) {
+        freq = 880;
+        local = t - 1.20;
+      }
+      double amp = 0;
+      if (freq > 0) {
+        final double fadeIn = (local / 0.02).clamp(0.0, 1.0);
+        final double fadeOut = ((0.45 - local) / 0.03).clamp(0.0, 1.0);
+        amp = 0.55 * math.sin(2 * math.pi * freq * t) * fadeIn * fadeOut;
+      }
+      data.setInt16(44 + i * 2, (amp * 32767).round(), Endian.little);
+    }
+    return data.buffer.asUint8List();
+  }
+
+  Future<void> _startRingtone() async {
+    await _stopRingtone();
+    final int token = _ringtoneToken;
+    _ringing = true;
+    try {
+      final AudioPlayer player = AudioPlayer();
+      _ringtonePlayer = player;
+      await player.setReleaseMode(ReleaseMode.loop);
+      if (!_ringing || token != _ringtoneToken) return;
+      await player.play(BytesSource(_ringtoneWavBytes()));
+      if (!_ringing || token != _ringtoneToken) {
+        try {
+          await player.stop();
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _stopRingtone() async {
+    _ringtoneToken++;
+    _ringing = false;
+    final AudioPlayer? player = _ringtonePlayer;
+    _ringtonePlayer = null;
+    if (player != null) {
+      try {
+        await player.stop();
+      } catch (_) {}
+      try {
+        await player.dispose();
+      } catch (_) {}
+    }
+  }
 
   RTCVideoRenderer? get localRenderer => _localRenderer;
 
@@ -195,6 +328,7 @@ class CallService extends ChangeNotifier {
 
   /// Stops signaling and cleans up any active call (used on sign-out).
   Future<void> stopListening() async {
+    unawaited(_stopRingtone());
     _listening = false;
     _userId = null;
     pendingIncoming = null;
@@ -382,6 +516,7 @@ class CallService extends ChangeNotifier {
       participants: participants,
     ));
     phase = CallPhase.incoming;
+    unawaited(_startRingtone());
     notifyListeners();
     onIncomingCall?.call(call);
   }
@@ -442,6 +577,7 @@ class CallService extends ChangeNotifier {
   void _handleRemoteEnd(String rowCallId, String from, {required bool declined}) {
     if (callId != rowCallId) return;
     if (phase == CallPhase.incoming) {
+      unawaited(_stopRingtone());
       pendingIncoming = null;
       onIncomingCancelled?.call(rowCallId);
       if (_logCallId == rowCallId) {
@@ -586,6 +722,7 @@ class CallService extends ChangeNotifier {
     pc.onConnectionState = (RTCPeerConnectionState state) {
       if (!_peers.containsKey(remotePeerId)) return;
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
+        unawaited(_stopRingtone());
         if (phase != CallPhase.active) {
           phase = CallPhase.active;
           connectedAt ??= DateTime.now();
@@ -616,6 +753,7 @@ class CallService extends ChangeNotifier {
     }
     if (!_peers.containsKey(remotePeerId)) return;
     _remoteDescSet[remotePeerId] = true;
+    unawaited(_stopRingtone());
     if (phase != CallPhase.active) {
       phase = CallPhase.active;
       connectedAt ??= DateTime.now();
@@ -706,7 +844,7 @@ class CallService extends ChangeNotifier {
 
   Future<RTCPeerConnection> _createPeer(String remotePeerId) async {
     final RTCPeerConnection pc = await createPeerConnection(<String, dynamic>{
-      'iceServers': iceServers,
+      'iceServers': _iceServers,
       'sdpSemantics': 'unified-plan',
       'iceCandidatePoolSize': 4,
     });
@@ -761,6 +899,7 @@ class CallService extends ChangeNotifier {
     _startCallTimer();
     notifyListeners();
     try {
+      await refreshIceServers();
       if (video && !await _ensureRenderers()) {
         await _cleanup(ended: true);
         notifyListeners();
@@ -872,6 +1011,7 @@ class CallService extends ChangeNotifier {
     _startCallTimer();
     notifyListeners();
     try {
+      await refreshIceServers();
       if (video && !await _ensureRenderers()) {
         await _cleanup(ended: true);
         notifyListeners();
@@ -978,8 +1118,10 @@ class CallService extends ChangeNotifier {
     _peerNames[call.callerId] = call.displayName;
     _peerMuted[call.callerId] = false;
     _startCallTimer();
+    unawaited(_stopRingtone());
     notifyListeners();
     try {
+      await refreshIceServers();
       if (call.video && !await _ensureRenderers()) {
         await _cleanup(ended: true);
         notifyListeners();
@@ -1035,6 +1177,7 @@ class CallService extends ChangeNotifier {
     _peerMuted[target] = false;
     _peerOrder.add(target);
     try {
+      await refreshIceServers();
       final RTCPeerConnection pc = await _createPeer(target);
       await _addLocalTracks(pc);
       final RTCSessionDescription offer = await pc.createOffer();
@@ -1070,6 +1213,7 @@ class CallService extends ChangeNotifier {
 
   Future<void> declineCall(IncomingCall call) async {
     if (_isEnding) return;
+    unawaited(_stopRingtone());
     final String me = _userId ?? '';
     if (me.isNotEmpty) {
       unawaited(_insertSignal(
@@ -1097,6 +1241,7 @@ class CallService extends ChangeNotifier {
   Future<void> endCall() async {
     if (_isEnding) return;
     _isEnding = true;
+    unawaited(_stopRingtone());
     try {
       final String? activeCallId = callId;
       final String me = _userId ?? '';
@@ -1143,6 +1288,7 @@ class CallService extends ChangeNotifier {
   Future<void> forceCleanup() async {
     if (_isEnding) return;
     _isEnding = true;
+    unawaited(_stopRingtone());
     try {
       final bool answered = _logAnswered || connectedAt != null;
       _finalizeCallLog(status: answered ? 'completed' : 'missed');
@@ -1198,6 +1344,7 @@ class CallService extends ChangeNotifier {
   }
 
   Future<void> _teardown({bool ended = true}) async {
+    unawaited(_stopRingtone());
     try {
       _callTimer?.cancel();
     } catch (_) {}
@@ -1367,6 +1514,7 @@ class CallService extends ChangeNotifier {
   }
 
   Future<void> _cleanup({bool resetPhase = true, bool ended = false}) async {
+    unawaited(_stopRingtone());
     try {
       _callTimer?.cancel();
     } catch (_) {}
