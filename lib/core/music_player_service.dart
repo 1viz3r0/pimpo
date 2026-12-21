@@ -74,6 +74,7 @@ class MusicPlayerService extends ChangeNotifier {
       if (state == PlayerState.playing) {
         if (!playing) {
           playing = true;
+          _publishNowPlaying();
           notifyListeners();
         }
       } else if (state == PlayerState.paused) {
@@ -146,6 +147,7 @@ class MusicPlayerService extends ChangeNotifier {
     if (identical(_controller, controller)) return;
     _controller?.removeListener(_onControllerChanged);
     _controller = controller;
+    _controller?.setChillAudioPlaying(playing);
     controller.addListener(_onControllerChanged);
     _syncSharedTracks();
   }
@@ -298,6 +300,7 @@ class MusicPlayerService extends ChangeNotifier {
       error = 'Could not play this track.';
     } finally {
       loading = false;
+      _controller?.setChillAudioPlaying(playing);
       notifyListeners();
     }
   }
@@ -387,6 +390,7 @@ class MusicPlayerService extends ChangeNotifier {
         playing = true;
       } catch (_) {}
       _updateNativeMedia();
+      _controller?.setChillAudioPlaying(playing);
       notifyListeners();
       return;
     }
@@ -397,6 +401,7 @@ class MusicPlayerService extends ChangeNotifier {
         playing = true;
       } catch (_) {}
       _updateNativeMedia();
+      _controller?.setChillAudioPlaying(playing);
       notifyListeners();
       return;
     }
@@ -471,6 +476,7 @@ class MusicPlayerService extends ChangeNotifier {
   }
 
   void _publishNowPlaying({bool forceClear = false}) {
+    _controller?.setChillAudioPlaying(playing);
     final MusicTrack? track = current;
     final String next = forceClear || track == null
         ? ''

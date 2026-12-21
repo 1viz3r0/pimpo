@@ -7,7 +7,6 @@ import '../core/app_state.dart';
 import '../core/media_storage_service.dart';
 import '../core/photo_picker.dart';
 import '../core/theme.dart';
-import '../core/update_checker.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
 import 'admin_console.dart';
@@ -397,7 +396,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   _SettingRow(
                     icon: Icons.system_update_alt_rounded,
                     title: 'Check for updates',
-                    subtitle: c.availableUpdate == null ? 'v$appVersion' : 'v${c.availableUpdate!.tagName}',
+                    subtitle: c.availableUpdate == null
+                        ? 'Up to date (v${c.installedVersion})'
+                        : 'v${c.availableUpdate!.tagName} available',
                     onTap: () async {
                       await c.checkForUpdates();
                       if (context.mounted) {
@@ -419,7 +420,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: 10),
             Center(
               child: Text(
-                'PIMPO v$appVersion+18',
+                'PIMPO v${c.installedVersion}+22',
                 style: context.pMono(size: 8.5, color: context.pMuted),
               ),
             ),

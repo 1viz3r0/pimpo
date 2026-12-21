@@ -640,6 +640,45 @@ class SupabaseService {
     }
   }
 
+  /// Best-effort daily leaderboard heartbeat. Tolerates missing columns until
+  /// the SQL migration is applied, and never touches profile error state.
+  static Future<bool> syncDailyStats({
+    required String id,
+    required int dailyActiveSec,
+    required int dailyListenSec,
+    required int streakDays,
+    DateTime? lastSeen,
+  }) async {
+    if (!_ready || id.isEmpty) return false;
+    final Map<String, dynamic> row = <String, dynamic>{
+      'daily_active_sec': dailyActiveSec,
+      'daily_listen_sec': dailyListenSec,
+      'streak_days': streakDays,
+      'last_seen': (lastSeen ?? DateTime.now()).toUtc().toIso8601String(),
+    };
+    for (int attempt = 0; attempt < 8; attempt++) {
+      try {
+        await _client!
+            .from('profiles')
+            .update(row)
+            .eq('id', id)
+            .timeout(const Duration(seconds: 5));
+        _setOnline(true);
+        return true;
+      } catch (error) {
+        final RegExpMatch? missing =
+            RegExp(r"Could not find the '([^']+)' column").firstMatch(error.toString());
+        final String? column = missing?.group(1);
+        if (column != null && row.containsKey(column) && row.length > 1) {
+          row.remove(column);
+          continue;
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
   /// Appends an admin-visible activity log row. Best-effort: failures (for
   /// example before the activity_logs SQL is applied) are silently ignored.
   static Future<void> logActivity({

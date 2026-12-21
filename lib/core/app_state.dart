@@ -113,6 +113,9 @@ class UserProfile {
     this.nowPlaying = '',
     this.nowPlayingUrl = '',
     this.locationUpdatedAt,
+    this.dailyActiveSec = 0,
+    this.dailyListenSec = 0,
+    this.streakDays = 0,
   });
 
   final String id;
@@ -143,6 +146,9 @@ class UserProfile {
   String nowPlaying;
   String nowPlayingUrl;
   DateTime? locationUpdatedAt;
+  int dailyActiveSec;
+  int dailyListenSec;
+  int streakDays;
 
   static UserProfile? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -180,6 +186,10 @@ class UserProfile {
       }
       return out;
     }
+    int parseInt(Object? value) {
+      if (value is num) return value.toInt();
+      return int.tryParse(value?.toString() ?? '') ?? 0;
+    }
     final String rawStatus = (m['status'] ?? '').toString().trim().toLowerCase();
     final String displayName = (m['display_name'] ?? m['displayName'] ?? 'Neighbour').toString().trim();
     final String presence = pimpoNormalizePresenceMode(m['presence_mode'] ?? m['presenceMode']);
@@ -212,6 +222,9 @@ class UserProfile {
       nowPlaying: (m['now_playing'] ?? m['nowPlaying'] ?? '').toString().trim(),
       nowPlayingUrl: _pimpoCleanMediaUrl(m['now_playing_url'] ?? m['nowPlayingUrl']),
       locationUpdatedAt: parseDate(m['location_updated_at'] ?? m['locationUpdatedAt']),
+      dailyActiveSec: parseInt(m['daily_active_sec'] ?? m['dailyActiveSec']),
+      dailyListenSec: parseInt(m['daily_listen_sec'] ?? m['dailyListenSec']),
+      streakDays: parseInt(m['streak_days'] ?? m['streakDays']),
     );
   }
 
@@ -617,6 +630,8 @@ class MusicTrack {
     this.localPath = '',
     this.isRadio = false,
     this.artworkUrl = '',
+    this.badge = '',
+    this.downloadable = false,
   }) : createdAt = createdAt ?? DateTime.now();
 
   final String id;
@@ -630,6 +645,8 @@ class MusicTrack {
   String localPath;
   bool isRadio;
   String artworkUrl;
+  String badge;
+  bool downloadable;
 
   bool get isLocal => localPath.trim().isNotEmpty;
   bool get isPlayable => isLocal || audioUrl.trim().isNotEmpty;
@@ -646,6 +663,8 @@ class MusicTrack {
         'local_path': localPath,
         'is_radio': isRadio,
         'artwork_url': artworkUrl,
+        'badge': badge,
+        'downloadable': downloadable,
       };
 
   static MusicTrack? fromJson(Object? raw) {
@@ -673,6 +692,8 @@ class MusicTrack {
       localPath: (raw['local_path'] ?? raw['localPath'] ?? '').toString(),
       isRadio: raw['is_radio'] == true || raw['isRadio'] == true,
       artworkUrl: (raw['artwork_url'] ?? raw['artworkUrl'] ?? '').toString(),
+      badge: (raw['badge'] ?? '').toString(),
+      downloadable: raw['downloadable'] == true || raw['downloadable'] == 'true',
     );
   }
 }
@@ -1087,6 +1108,10 @@ class PimpoController extends ChangeNotifier {
   static const String _kAdminMode = 'pimpo_admin_mode_v1';
   static const String _kPermissionsComplete = 'pimpo_permissions_complete_v1';
   static const String _kAutoSaveMedia = 'pimpo_auto_save_media_v1';
+  static const String _kDailyDate = 'pimpo_daily_date_v1';
+  static const String _kDailyActive = 'pimpo_daily_active_v1';
+  static const String _kDailyListen = 'pimpo_daily_listen_v1';
+  static const String _kStreakDays = 'pimpo_streak_days_v1';
 
   final SharedPreferences prefs;
   late MeshIdentity identity;
@@ -1099,6 +1124,7 @@ class PimpoController extends ChangeNotifier {
   Timer? _healthTimer;
   Timer? _updateTimer;
   Timer? _presenceTimer;
+  Timer? _leaderboardTimer;
   Timer? _scanTimer;
   Timer? _bgPollTimer;
   bool _bgPollRunning = false;
@@ -1205,6 +1231,7 @@ class PimpoController extends ChangeNotifier {
   String? lastSyncError;
   double fontScale = 1.0;
   static const String _kFontScale = 'pimpo_font_scale_v1';
+  String installedVersion = appVersion;
   UpdateInfo? availableUpdate;
   bool updateChecking = false;
   bool updateChecked = false;
@@ -1214,6 +1241,14 @@ class PimpoController extends ChangeNotifier {
   double updateDownloadProgress = 0;
   String? updateDownloadMessage;
   DateTime? _updateSnoozeUntil;
+
+  // Daily time-spent tracker (leaderboard).
+  String _dailyDate = '';
+  int dailyActiveSec = 0;
+  int dailyListenSec = 0;
+  int streakDays = 0;
+  bool _chillAudioPlaying = false;
+  bool _appForeground = true;
 
   // Radar
   bool showOnRadar = false;
@@ -1416,6 +1451,8 @@ class PimpoController extends ChangeNotifier {
   void onAppLifecycleChanged(AppLifecycleState state) {
     if (_disposed) return;
     if (state == AppLifecycleState.resumed) {
+      _appForeground = true;
+      _rollDailyDateIfNeeded();
       _stopBackgroundPoll();
       unawaited(NotificationService.showSyncActive(false));
       SupabaseService.ensureRealtimeConnected();
@@ -1439,6 +1476,8 @@ class PimpoController extends ChangeNotifier {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
+      _appForeground = false;
+      _rollDailyDateIfNeeded();
       unawaited(_stopRadarPositionStream());
       unawaited(NotificationService.showSyncActive(true));
       final UserProfile? own = profiles[selfId];
@@ -1740,6 +1779,8 @@ class PimpoController extends ChangeNotifier {
     NotificationService.setDnd(notificationsMuted);
     backgroundScanEnabled = prefs.getBool(_kBackgroundScan) ?? false;
     autoSaveMedia = prefs.getBool(_kAutoSaveMedia) ?? false;
+    _loadDailyStats();
+    installedVersion = await UpdateChecker.installedVersion();
     _loadActivity();
     _loadWaveCooldowns();
     await BackupService.ensureFirstRun(prefs);
@@ -1814,6 +1855,9 @@ class PimpoController extends ChangeNotifier {
       email: loadedOwn?.email ?? (isLoggedIn ? accountEmail : ''),
       nowPlaying: loadedOwn?.nowPlaying ?? '',
       nowPlayingUrl: loadedOwn?.nowPlayingUrl ?? '',
+      dailyActiveSec: dailyActiveSec,
+      dailyListenSec: dailyListenSec,
+      streakDays: streakDays,
     );
     if (selfId != identity.id) profiles.remove(identity.id);
     SupabaseService.onStatusChanged = (bool online) {
@@ -1830,6 +1874,7 @@ class PimpoController extends ChangeNotifier {
       if (!_disposed) unawaited(checkForUpdates(silent: true));
     });
     _startPresenceTimer();
+    _startLeaderboardTimer();
     if (backgroundScanEnabled) _startBackgroundScan();
     unawaited(SupabaseService.pingHealth());
     await _syncFromCloud();
@@ -2283,6 +2328,10 @@ class PimpoController extends ChangeNotifier {
         ? (_bool(row['real_online']) || _str(row['real_online']).toLowerCase() == 'true')
         : (own ? true : false);
     final DateTime? realLastSeen = row['real_last_seen'] == null ? null : _cloudDate(row['real_last_seen']);
+    int parseInt(Object? value) {
+      if (value is num) return value.toInt();
+      return int.tryParse(value?.toString() ?? '') ?? 0;
+    }
     final String legacyAvatar = _str(row['avatar_base64']).trim();
     if (legacyAvatar.isNotEmpty) {
       final Uint8List? avatarBytes = _pimpoDecodeBase64(legacyAvatar);
@@ -2317,6 +2366,9 @@ class PimpoController extends ChangeNotifier {
       nowPlaying: _str(row['now_playing']).trim(),
       nowPlayingUrl: _pimpoCleanMediaUrl(row['now_playing_url']),
       locationUpdatedAt: row['location_updated_at'] == null ? null : _cloudDate(row['location_updated_at']),
+      dailyActiveSec: own ? dailyActiveSec : parseInt(row['daily_active_sec'] ?? row['dailyActiveSec']),
+      dailyListenSec: own ? dailyListenSec : parseInt(row['daily_listen_sec'] ?? row['dailyListenSec']),
+      streakDays: own ? streakDays : parseInt(row['streak_days'] ?? row['streakDays']),
     );
     profiles[id] = profile;
     if (id == selfId) {
@@ -3378,6 +3430,9 @@ class PimpoController extends ChangeNotifier {
       'device_name': deviceName,
       'device_os': deviceOs,
       'app_version': appVersion,
+      'daily_active_sec': dailyActiveSec,
+      'daily_listen_sec': dailyListenSec,
+      'streak_days': streakDays,
       'show_on_radar': showOnRadar,
       'radar_visible': showOnRadar,
       'last_seen': DateTime.now().toUtc().toIso8601String(),
@@ -5122,6 +5177,117 @@ class PimpoController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
+  // Daily time-spent tracker + leaderboard
+  // ---------------------------------------------------------------------------
+
+  static String _localDateKey([DateTime? now]) {
+    final DateTime d = now ?? DateTime.now();
+    final String m = d.month.toString().padLeft(2, '0');
+    final String day = d.day.toString().padLeft(2, '0');
+    return '${d.year}-$m-$day';
+  }
+
+  static String _previousDateKey(String dateKey) {
+    final DateTime? parsed = DateTime.tryParse(dateKey);
+    if (parsed == null) return '';
+    return _localDateKey(parsed.subtract(const Duration(days: 1)));
+  }
+
+  void _loadDailyStats() {
+    final String today = _localDateKey();
+    final String storedDate = prefs.getString(_kDailyDate) ?? '';
+    final int storedStreak = prefs.getInt(_kStreakDays) ?? 0;
+    if (storedDate == today) {
+      _dailyDate = today;
+      dailyActiveSec = prefs.getInt(_kDailyActive) ?? 0;
+      dailyListenSec = prefs.getInt(_kDailyListen) ?? 0;
+      streakDays = storedStreak > 0 ? storedStreak : 1;
+    } else {
+      final bool consecutive = storedDate.isNotEmpty && storedDate == _previousDateKey(today);
+      _dailyDate = today;
+      dailyActiveSec = 0;
+      dailyListenSec = 0;
+      streakDays = consecutive ? (storedStreak > 0 ? storedStreak + 1 : 2) : 1;
+      _persistDailyStats();
+    }
+  }
+
+  void _rollDailyDateIfNeeded() {
+    final String today = _localDateKey();
+    if (_dailyDate == today) return;
+    final bool consecutive = _dailyDate.isNotEmpty && _dailyDate == _previousDateKey(today);
+    _dailyDate = today;
+    dailyActiveSec = 0;
+    dailyListenSec = 0;
+    streakDays = consecutive ? (streakDays > 0 ? streakDays + 1 : 2) : 1;
+    _persistDailyStats();
+    _applyOwnDailyStats();
+    _notify();
+  }
+
+  void _persistDailyStats() {
+    unawaited(prefs.setString(_kDailyDate, _dailyDate));
+    unawaited(prefs.setInt(_kDailyActive, dailyActiveSec));
+    unawaited(prefs.setInt(_kDailyListen, dailyListenSec));
+    unawaited(prefs.setInt(_kStreakDays, streakDays));
+  }
+
+  void _applyOwnDailyStats() {
+    final UserProfile? own = profiles[selfId];
+    if (own == null) return;
+    own.dailyActiveSec = dailyActiveSec;
+    own.dailyListenSec = dailyListenSec;
+    own.streakDays = streakDays;
+  }
+
+  void _startLeaderboardTimer() {
+    _leaderboardTimer?.cancel();
+    _leaderboardTimer = Timer.periodic(const Duration(seconds: 60), (_) {
+      if (!_disposed) unawaited(_leaderboardHeartbeat());
+    });
+  }
+
+  void setChillAudioPlaying(bool playing) {
+    _chillAudioPlaying = playing;
+  }
+
+  Future<void> _leaderboardHeartbeat() async {
+    if (_disposed) return;
+    _rollDailyDateIfNeeded();
+    if (_appForeground) dailyActiveSec += 60;
+    if (_chillAudioPlaying) dailyListenSec += 60;
+    if (!_appForeground && !_chillAudioPlaying) return;
+    _persistDailyStats();
+    _applyOwnDailyStats();
+    final UserProfile? own = profiles[selfId];
+    if (own != null) own.lastSeen = DateTime.now();
+    if (isLoggedIn && selfId.isNotEmpty) {
+      await SupabaseService.syncDailyStats(
+        id: selfId,
+        dailyActiveSec: dailyActiveSec,
+        dailyListenSec: dailyListenSec,
+        streakDays: streakDays,
+      );
+    }
+    if (!_disposed) _notify();
+  }
+
+  Future<void> refreshLeaderboard() async {
+    if (!isLoggedIn) return;
+    final List<Map<String, dynamic>> rows = await SupabaseService.fetchProfiles();
+    if (_disposed) return;
+    bool changed = false;
+    for (final Map<String, dynamic> row in rows) {
+      if (_mergeProfileRow(row)) changed = true;
+    }
+    if (changed && !_disposed) _notify();
+  }
+
+  int get todayActiveSec => dailyActiveSec;
+  int get todayListenSec => dailyListenSec;
+  int get todayStreakDays => streakDays;
+
+  // ---------------------------------------------------------------------------
   // Update checker
   // ---------------------------------------------------------------------------
 
@@ -5132,13 +5298,16 @@ class PimpoController extends ChangeNotifier {
       updateMessage = null;
       _notify();
     }
+    final String local = await UpdateChecker.installedVersion();
+    if (_disposed) return;
+    installedVersion = local;
     final UpdateInfo? info = await UpdateChecker.fetchLatest();
     if (_disposed) return;
     updateChecking = false;
     updateChecked = true;
     if (info == null) {
       if (!silent) updateMessage = 'Could not check for updates. Try again.';
-    } else if (UpdateChecker.isNewer(info.tagName, appVersion)) {
+    } else if (UpdateChecker.isRemoteNewer(info.tagName, local)) {
       final bool isSame = availableUpdate?.tagName == info.tagName;
       availableUpdate = info;
       updateMessage = 'Update ${info.tagName} is available.';
@@ -5165,7 +5334,7 @@ class PimpoController extends ChangeNotifier {
     } else {
       availableUpdate = null;
       updateDialogPending = false;
-      updateMessage = "You're on the latest version (v$appVersion).";
+      updateMessage = 'Up to date (v$local)';
     }
     _notify();
   }
@@ -6952,6 +7121,7 @@ class PimpoController extends ChangeNotifier {
     _agentTimer?.cancel();
     _updateTimer?.cancel();
     _presenceTimer?.cancel();
+    _leaderboardTimer?.cancel();
     _stopBackgroundPoll();
     _scanTimer?.cancel();
     unawaited(NotificationService.showScanning(false));

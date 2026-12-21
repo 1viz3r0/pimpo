@@ -7,7 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-const String appVersion = '0.9.7';
+const String appVersion = '0.9.9';
 
 class UpdateInfo {
   const UpdateInfo({
@@ -70,6 +70,16 @@ class UpdateChecker {
     try {
       WidgetsBinding.instance.addObserver(_resumeObserver);
     } catch (_) {}
+  }
+
+  /// Always reads the live installed version from Android's package manager.
+  static Future<String> installedVersion() async {
+    try {
+      final String? value = await _installer.invokeMethod<String>('getInstalledVersion');
+      final String clean = (value ?? '').trim();
+      if (clean.isNotEmpty && clean != '0.0.0') return clean;
+    } catch (_) {}
+    return '0.9.9';
   }
 
   /// Returns the device's primary ABI from the native channel (arm64-v8a,
@@ -493,23 +503,30 @@ class UpdateChecker {
     } catch (_) {}
   }
 
-  static bool isNewer(String tagName, String current) {
-    final List<int> latest = _parts(tagName);
-    final List<int> mine = _parts(current);
-    final int length = latest.length > mine.length ? latest.length : mine.length;
-    for (int i = 0; i < length; i++) {
-      final int a = i < latest.length ? latest[i] : 0;
-      final int b = i < mine.length ? mine[i] : 0;
-      if (a != b) return a > b;
+  /// Strict integer SemVer comparison: returns true ONLY when remote > local.
+  /// Strips leading v/V and trailing +build/-pre release metadata, compares
+  /// [major, minor, patch] as integers.
+  static bool isRemoteNewer(String remoteTag, String localVer) {
+    final List<int> remote = _semverParts(remoteTag);
+    final List<int> local = _semverParts(localVer);
+    for (int i = 0; i < 3; i++) {
+      if (remote[i] != local[i]) return remote[i] > local[i];
     }
     return false;
   }
 
-  static List<int> _parts(String raw) {
-    final String clean = raw.trim().replaceAll(RegExp(r'^[vV]'), '');
-    return clean
-        .split('.')
-        .map((String part) => int.tryParse(part.replaceAll(RegExp(r'[^0-9].*$'), '')) ?? 0)
-        .toList();
+  static bool isNewer(String tagName, String current) => isRemoteNewer(tagName, current);
+
+  static List<int> _semverParts(String raw) {
+    String clean = raw.trim();
+    clean = clean.replaceFirst(RegExp(r'^[vV]'), '');
+    clean = clean.replaceFirst(RegExp(r'[+\-].*$'), '');
+    final List<String> segments = clean.split('.');
+    final List<int> parts = <int>[0, 0, 0];
+    for (int i = 0; i < 3 && i < segments.length; i++) {
+      final String digits = segments[i].replaceAll(RegExp(r'[^0-9]'), '');
+      parts[i] = int.tryParse(digits) ?? 0;
+    }
+    return parts;
   }
 }

@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'core/app_state.dart';
 import 'core/call_service.dart';
 import 'core/deep_link_router.dart';
+import 'core/download_service.dart';
 import 'core/music_player_service.dart';
 import 'core/music_widgets.dart';
 import 'core/notification_service.dart';
@@ -23,6 +24,7 @@ import 'screens/call_screen.dart';
 import 'screens/chats_screen.dart';
 import 'screens/chill_screen.dart';
 import 'screens/home_screen.dart';
+import 'screens/leaderboard_screen.dart';
 import 'screens/permissions_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/radar_screen.dart';
@@ -219,6 +221,7 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
     );
     unawaited(MusicPlayerService.instance.ensureKeepAlive());
     unawaited(PlaylistService.instance.load());
+    unawaited(DownloadService.instance.load());
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         widget.controller.startMesh();
@@ -438,6 +441,14 @@ class _TopBar extends StatelessWidget {
     );
   }
 
+  void _openLeaderboard(BuildContext context) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext routeContext) => LeaderboardScreen(controller: controller),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final UserProfile? me = controller.myProfile;
@@ -466,8 +477,11 @@ class _TopBar extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Center(
-              child: ListenableBuilder(
-                listenable: MusicPlayerService.instance,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  ListenableBuilder(
+                    listenable: MusicPlayerService.instance,
                 builder: (BuildContext context, Widget? _) {
                   final bool playing = MusicPlayerService.instance.playing;
                   return Material(
@@ -526,7 +540,23 @@ class _TopBar extends StatelessWidget {
                       ),
                     ),
                   );
-                },
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () => _openLeaderboard(context),
+                    child: Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: context.pCard,
+                        border: Border.all(color: context.pLine),
+                      ),
+                      child: const Icon(Icons.emoji_events_rounded, size: 16, color: PimpoColors.cobalt),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),

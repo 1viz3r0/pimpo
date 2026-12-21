@@ -201,6 +201,14 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 try {
                     when (call.method) {
+                        "getInstalledVersion" -> {
+                            val version = try {
+                                packageManager.getPackageInfo(packageName, 0).versionName ?: "0.0.0"
+                            } catch (_: Exception) {
+                                "0.0.0"
+                            }
+                            result.success(version)
+                        }
                         "getPrimaryAbi" -> {
                             val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
                             result.success(abi)
@@ -282,6 +290,66 @@ class MainActivity : FlutterActivity() {
                         )
                     } catch (_: Exception) {
                     }
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.pimpo.app/device_music")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "scanDeviceAudio") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                try {
+                    val tracks = ArrayList<Map<String, Any>>()
+                    val projection = arrayOf(
+                        MediaStore.Audio.Media._ID,
+                        MediaStore.Audio.Media.TITLE,
+                        MediaStore.Audio.Media.ARTIST,
+                        MediaStore.Audio.Media.DATA,
+                        MediaStore.Audio.Media.DURATION
+                    )
+                    val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+                    val sortOrder = "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC"
+                    contentResolver.query(
+                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        projection,
+                        selection,
+                        null,
+                        sortOrder
+                    )?.use { cursor ->
+                        val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                        val titleIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                        val artistIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+                        val dataIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
+                        val durationIdx = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                        while (cursor.moveToNext() && tracks.size < 1500) {
+                            val path = cursor.getString(dataIdx) ?: continue
+                            val lower = path.lowercase()
+                            if (!(lower.endsWith(".mp3") || lower.endsWith(".m4a") ||
+                                        lower.endsWith(".flac") || lower.endsWith(".wav"))) {
+                                continue
+                            }
+                            val title = (cursor.getString(titleIdx) ?: "").trim().ifEmpty {
+                                File(path).nameWithoutExtension
+                            }
+                            val artist = (cursor.getString(artistIdx) ?: "").trim().ifEmpty { "My Phone" }
+                            val duration = cursor.getLong(durationIdx).coerceAtLeast(0L)
+                            tracks.add(
+                                mapOf(
+                                    "id" to cursor.getLong(idIdx).toString(),
+                                    "title" to title,
+                                    "artist" to artist,
+                                    "path" to path,
+                                    "durationMs" to duration
+                                )
+                            )
+                        }
+                    }
+                    result.success(tracks)
+                } catch (_: SecurityException) {
+                    result.success(emptyList<Map<String, Any>>())
+                } catch (_: Exception) {
+                    result.success(emptyList<Map<String, Any>>())
                 }
             }
 
