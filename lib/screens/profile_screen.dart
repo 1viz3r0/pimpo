@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/media_storage_service.dart';
+import '../core/notification_service.dart';
 import '../core/photo_picker.dart';
 import '../core/theme.dart';
 import '../core/v8_widgets.dart';
@@ -394,6 +395,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     ),
                   _SettingRow(
+                    icon: Icons.notifications_active_rounded,
+                    title: 'Send Test Notification',
+                    subtitle: 'Play test sound & heads-up banner',
+                    accent: PimpoColors.vermilion,
+                    onTap: () async {
+                      await NotificationService.showTest();
+                      if (context.mounted) {
+                        showPimpoToast(context, 'Test notification sent.');
+                      }
+                    },
+                  ),
+                  _SettingRow(
                     icon: Icons.system_update_alt_rounded,
                     title: 'Check for updates',
                     subtitle: c.availableUpdate == null
@@ -420,7 +433,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: 10),
             Center(
               child: Text(
-                'PIMPO v${c.installedVersion}+23',
+                'PIMPO v${c.installedVersion}+24',
                 style: context.pMono(size: 8.5, color: context.pMuted),
               ),
             ),

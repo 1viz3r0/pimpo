@@ -18,6 +18,7 @@ import '../core/theme.dart';
 import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
+import 'call_history_screen.dart';
 import 'call_screen.dart';
 import 'chill_screen.dart';
 import 'contacts_screen.dart';
@@ -362,6 +363,17 @@ class _ChatsScreenState extends State<ChatsScreen> {
                     ],
                   ),
                 ),
+                PimpoIconButton(
+                  icon: Icons.history_rounded,
+                  tooltip: 'Call History',
+                  size: 38,
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => CallHistoryScreen(controller: c),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
                 PimpoIconButton(
                   icon: Icons.group_add_rounded,
                   tooltip: 'Group Call',

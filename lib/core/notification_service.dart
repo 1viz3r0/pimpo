@@ -14,11 +14,11 @@ import 'package:permission_handler/permission_handler.dart';
 class NotificationService {
   NotificationService._();
 
-  static const String alertsChannelId = 'pimpo_alerts_v2';
+  static const String alertsChannelId = 'pimpo_alerts_v3';
   static const String alertsChannelName = 'Pimpo Alerts';
-  static const String callsChannelId = 'pimpo_calls_v2';
+  static const String callsChannelId = 'pimpo_calls_v3';
   static const String callsChannelName = 'Pimpo Calls';
-  static const String adminChannelId = 'pimpo_admin_v2';
+  static const String adminChannelId = 'pimpo_admin_v3';
   static const String adminChannelName = 'Pimpo Admin';
 
   // Legacy constants kept for compatibility with older payload handling.
@@ -89,81 +89,102 @@ class NotificationService {
         }
       } catch (_) {}
       _initialized = true;
-      if (!kIsWeb && Platform.isAndroid) {
-        final AndroidFlutterLocalNotificationsPlugin? android =
-            _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-        await android?.createNotificationChannel(
-          const AndroidNotificationChannel(
-            alertsChannelId,
-            alertsChannelName,
-            description: 'Direct messages, texts, waves, radar pings, drops and updates.',
-            importance: Importance.max,
-            playSound: true,
-            enableVibration: true,
-            enableLights: true,
-            ledColor: Color(0xFFF43F5E),
-          ),
-        );
-        await android?.createNotificationChannel(
-          const AndroidNotificationChannel(
-            callsChannelId,
-            callsChannelName,
-            description: 'Incoming voice and video calls.',
-            importance: Importance.max,
-            playSound: true,
-            enableVibration: true,
-            enableLights: true,
-            ledColor: Color(0xFF22C55E),
-          ),
-        );
-        await android?.createNotificationChannel(
-          const AndroidNotificationChannel(
-            adminChannelId,
-            adminChannelName,
-            description: 'Admin approvals, direct pushes and broadcasts.',
-            importance: Importance.max,
-            playSound: true,
-            enableVibration: true,
-            enableLights: true,
-            ledColor: Color(0xFF8B5CF6),
-          ),
-        );
-        await android?.createNotificationChannel(
-          const AndroidNotificationChannel(
-            syncChannelId,
-            syncChannelName,
-            description: 'Ongoing background sync, presence heartbeat and updates.',
-            importance: Importance.low,
-            playSound: false,
-            enableVibration: false,
-            enableLights: false,
-            showBadge: false,
-          ),
-        );
-        await android?.createNotificationChannel(
-          const AndroidNotificationChannel(
-            scanChannelId,
-            scanChannelName,
-            description: 'Ongoing radar background scan status.',
-            importance: Importance.low,
-            playSound: false,
-            enableVibration: false,
-            enableLights: false,
-            showBadge: false,
-          ),
-        );
-      }
+      await ensureChannels();
     } catch (_) {
       // Notifications are optional; the in-app Activity feed still works.
     }
+  }
+
+  /// Creates the fresh v3 noisy channels (idempotent). Called on init and on
+  /// every login/engine start so Android 13-16 always has max-importance
+  /// channels with sound, vibration and lights.
+  static Future<void> ensureChannels() async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      final AndroidFlutterLocalNotificationsPlugin? android =
+          _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+      if (android == null) return;
+      await android.createNotificationChannel(
+        const AndroidNotificationChannel(
+          alertsChannelId,
+          alertsChannelName,
+          description: 'Direct messages, texts, waves, radar pings, drops and updates.',
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+          enableLights: true,
+          ledColor: Color(0xFFF43F5E),
+        ),
+      );
+      await android.createNotificationChannel(
+        const AndroidNotificationChannel(
+          callsChannelId,
+          callsChannelName,
+          description: 'Incoming voice and video calls.',
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+          enableLights: true,
+          ledColor: Color(0xFF22C55E),
+        ),
+      );
+      await android.createNotificationChannel(
+        const AndroidNotificationChannel(
+          adminChannelId,
+          adminChannelName,
+          description: 'Admin approvals, direct pushes and broadcasts.',
+          importance: Importance.max,
+          playSound: true,
+          enableVibration: true,
+          enableLights: true,
+          ledColor: Color(0xFF8B5CF6),
+        ),
+      );
+      await android.createNotificationChannel(
+        const AndroidNotificationChannel(
+          syncChannelId,
+          syncChannelName,
+          description: 'Ongoing background sync, presence heartbeat and updates.',
+          importance: Importance.low,
+          playSound: false,
+          enableVibration: false,
+          enableLights: false,
+          showBadge: false,
+        ),
+      );
+      await android.createNotificationChannel(
+        const AndroidNotificationChannel(
+          scanChannelId,
+          scanChannelName,
+          description: 'Ongoing radar background scan status.',
+          importance: Importance.low,
+          playSound: false,
+          enableVibration: false,
+          enableLights: false,
+          showBadge: false,
+        ),
+      );
+    } catch (_) {}
   }
 
   static Future<bool> requestPermission() async {
     try {
       if (kIsWeb) return false;
       if (Platform.isAndroid) {
-        final PermissionStatus status = await Permission.notification.request();
-        return status.isGranted || status.isLimited;
+        await ensureChannels();
+        bool granted = false;
+        try {
+          final AndroidFlutterLocalNotificationsPlugin? android =
+              _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+          granted = await android?.requestNotificationsPermission() ?? false;
+        } catch (_) {}
+        if (!granted) {
+          try {
+            final PermissionStatus status = await Permission.notification.request();
+            granted = status.isGranted || status.isLimited;
+          } catch (_) {}
+        }
+        return granted;
       }
       if (Platform.isIOS) {
         final bool? granted = await _plugin
@@ -225,8 +246,9 @@ class NotificationService {
     String? payload,
     bool call = false,
     bool admin = false,
+    bool force = false,
   }) async {
-    if (!_initialized || dnd) return;
+    if (!_initialized || (dnd && !force)) return;
     try {
       await _plugin.show(
         id: _id(),
@@ -304,6 +326,23 @@ class NotificationService {
         payload: payload,
         admin: true,
       );
+
+  /// One-tap test alert from System & Sync Settings. Bypasses DND and always
+  /// uses the fresh max-importance alerts channel so users can verify sound
+  /// and the heads-up banner immediately.
+  static Future<void> showTest() async {
+    await ensureChannels();
+    await _showMax(
+      title: 'Pimpo notifications are ON',
+      body: 'DMs, waves, admin notices and calls will alert you like this.',
+      channelId: alertsChannelId,
+      channelName: alertsChannelName,
+      description: 'Direct messages, texts, waves, radar pings, drops and updates.',
+      category: AndroidNotificationCategory.message,
+      payload: 'test',
+      force: true,
+    );
+  }
 
   static Future<void> showUpdate({
     required String title,

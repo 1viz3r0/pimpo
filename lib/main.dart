@@ -11,6 +11,8 @@ import 'core/deep_link_router.dart';
 import 'core/download_service.dart';
 import 'core/music_player_service.dart';
 import 'core/music_widgets.dart';
+import 'core/notification_banner.dart';
+import 'core/notification_engine.dart';
 import 'core/notification_service.dart';
 import 'core/playlist_service.dart';
 import 'core/supabase_service.dart';
@@ -155,7 +157,15 @@ class _PimpoAppState extends State<PimpoApp> {
           data: MediaQuery.of(context).copyWith(
             textScaler: TextScaler.linear(c.fontScale),
           ),
-          child: child ?? const SizedBox.shrink(),
+          child: NotificationBannerHost(
+            onOpen: (NotificationBannerData data) {
+              final BuildContext? ctx = pimpoNavigatorKey.currentContext;
+              if (ctx != null && ctx.mounted && c.isLoggedIn) {
+                unawaited(handleNotificationPayload(ctx, c, data.payload));
+              }
+            },
+            child: child ?? const SizedBox.shrink(),
+          ),
         );
       },
       home: _homeFor(c),
@@ -265,14 +275,10 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
       callerHandle: call.callerHandle,
       video: call.video,
     );
-    if (!foreground) {
-      unawaited(NotificationService.showCall(
-        title: 'Incoming ${call.video ? 'video' : 'audio'} call',
-        body: '${call.displayName} is calling…',
-        payload: 'call:${call.callId}',
-      ));
-      return;
-    }
+    // NotificationEngine already fires the loud incoming-call notification
+    // (dual-engine realtime + delta poller), so only the foreground dialog is
+    // handled here.
+    if (!foreground) return;
     _showIncomingCallDialog(call);
   }
 

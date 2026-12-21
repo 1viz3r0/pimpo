@@ -2330,6 +2330,116 @@ class SupabaseService {
     }
   }
 
+  /// Inserts a call lifecycle row into `call_logs` (tolerates missing columns
+  /// and missing table so calling is never blocked by logging).
+  static Future<bool> insertCallLog({
+    required String id,
+    required String callId,
+    required String callerId,
+    required String callerName,
+    required String calleeId,
+    required String calleeName,
+    required String callType,
+    required String status,
+    required int durationSec,
+    required List<String> participants,
+    required DateTime startedAt,
+  }) async {
+    if (!_ready || id.isEmpty || callId.isEmpty) return false;
+    final Map<String, dynamic> row = <String, dynamic>{
+      'id': id,
+      'call_id': callId,
+      'caller_id': callerId,
+      'caller_name': callerName,
+      'callee_id': calleeId,
+      'callee_name': calleeName,
+      'call_type': callType,
+      'status': status,
+      'duration_sec': durationSec,
+      'participants': participants,
+      'started_at': startedAt.toUtc().toIso8601String(),
+    };
+    for (int attempt = 0; attempt < 5; attempt++) {
+      try {
+        await _client!.from('call_logs').insert(row).timeout(const Duration(seconds: 6));
+        _setOnline(true);
+        return true;
+      } catch (error) {
+        final RegExpMatch? missing =
+            RegExp(r"Could not find the '([^']+)' column").firstMatch(error.toString());
+        final String? column = missing?.group(1);
+        if (column != null && row.length > 4 && row.containsKey(column)) {
+          row.remove(column);
+          continue;
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /// Updates call lifecycle fields on every `call_logs` row matching [callId].
+  static Future<bool> updateCallLog({
+    required String callId,
+    String? status,
+    int? durationSec,
+    DateTime? endedAt,
+  }) async {
+    if (!_ready || callId.trim().isEmpty) return false;
+    final Map<String, dynamic> row = <String, dynamic>{
+      if (status != null) 'status': status,
+      if (durationSec != null) 'duration_sec': durationSec < 0 ? 0 : durationSec,
+      if (endedAt != null) 'ended_at': endedAt.toUtc().toIso8601String(),
+    };
+    if (row.isEmpty) return false;
+    for (int attempt = 0; attempt < 5; attempt++) {
+      try {
+        await _client!
+            .from('call_logs')
+            .update(row)
+            .eq('call_id', callId.trim())
+            .timeout(const Duration(seconds: 6));
+        _setOnline(true);
+        return true;
+      } catch (error) {
+        final RegExpMatch? missing =
+            RegExp(r"Could not find the '([^']+)' column").firstMatch(error.toString());
+        final String? column = missing?.group(1);
+        if (column != null && row.length > 1 && row.containsKey(column)) {
+          row.remove(column);
+          continue;
+        }
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /// Fetches incoming + outgoing call logs for [userId], newest first.
+  static Future<List<Map<String, dynamic>>> fetchCallLogsForUser(
+    String userId, {
+    int limit = 100,
+  }) async {
+    final String clean = userId.trim();
+    if (!_ready || clean.isEmpty) return const <Map<String, dynamic>>[];
+    try {
+      final List<dynamic> rows = await _client!
+          .from('call_logs')
+          .select()
+          .or('caller_id.eq.$clean,callee_id.eq.$clean')
+          .order('started_at', ascending: false)
+          .limit(limit)
+          .timeout(const Duration(seconds: 8));
+      _setOnline(true);
+      return rows
+          .whereType<Map>()
+          .map((Map row) => Map<String, dynamic>.from(row))
+          .toList(growable: false);
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
   static Future<List<Map<String, dynamic>>> fetchRecentMessages({int limit = 120}) async {
     if (!_ready) return const <Map<String, dynamic>>[];
     try {

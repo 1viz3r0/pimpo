@@ -8,6 +8,7 @@ import '../core/theme.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
 import 'admin_console.dart';
+import 'call_history_screen.dart';
 
 /// Dedicated Activity tab: feed, friend requests and admin approvals.
 class ActivityScreen extends StatefulWidget {
@@ -22,7 +23,7 @@ class ActivityScreen extends StatefulWidget {
 class _ActivityScreenState extends State<ActivityScreen> {
   int _filter = 0;
 
-  static const List<String> _filters = <String>['All', 'Social', 'Radar', 'Admin'];
+  static const List<String> _filters = <String>['All', 'Social', 'Radar', 'Admin', 'Calls'];
 
   void _openItem(ActivityItem item) {
     unawaited(openActivityItem(context, widget.controller, item));
@@ -36,6 +37,8 @@ class _ActivityScreenState extends State<ActivityScreen> {
         return item.category == 'radar';
       case 3:
         return item.category == 'admin';
+      case 4:
+        return false;
       default:
         return true;
     }
@@ -123,19 +126,28 @@ class _ActivityScreenState extends State<ActivityScreen> {
                         const SizedBox(height: 7),
                       ],
                     ],
-                    const SizedBox(height: 14),
-                    V8SectionHeader(
-                      title: 'Timeline',
-                      subtitle: _filter == 0 ? null : _filters[_filter],
-                      accent: PimpoColors.vermilion,
-                      icon: Icons.bolt_rounded,
-                    ),
-                    const SizedBox(height: 7),
+                    if (_filter != 4) ...<Widget>[
+                      const SizedBox(height: 14),
+                      V8SectionHeader(
+                        title: 'Timeline',
+                        subtitle: _filter == 0 ? null : _filters[_filter],
+                        accent: PimpoColors.vermilion,
+                        icon: Icons.bolt_rounded,
+                      ),
+                      const SizedBox(height: 7),
+                    ],
                   ],
                 ),
               ),
             ),
-            if (items.isEmpty)
+            if (_filter == 4)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 22),
+                  child: CallHistoryList(controller: c),
+                ),
+              )
+            else if (items.isEmpty)
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(14, 0, 14, 22),

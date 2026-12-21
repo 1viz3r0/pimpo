@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'call_log.dart';
 import 'mesh_models.dart' show newMeshId;
 import 'supabase_service.dart';
 
@@ -60,6 +61,8 @@ class CallService extends ChangeNotifier {
   static const List<Map<String, dynamic>> iceServers = <Map<String, dynamic>>[
     <String, dynamic>{'urls': 'stun:stun.l.google.com:19302'},
     <String, dynamic>{'urls': 'stun:stun1.l.google.com:19302'},
+    <String, dynamic>{'urls': 'stun:stun2.l.google.com:19302'},
+    <String, dynamic>{'urls': 'stun:stun.cloudflare.com:3478'},
   ];
 
   RTCVideoRenderer? _localRenderer;
@@ -83,6 +86,10 @@ class CallService extends ChangeNotifier {
   final Set<String> _handledOfferIds = <String>{};
   Timer? _callTimer;
   bool _isEnding = false;
+  String? _logCallId;
+  DateTime? _logStartedAt;
+  bool _logAnswered = false;
+  bool _logFinalized = false;
 
   CallPhase phase = CallPhase.idle;
   String? callId;
@@ -361,6 +368,19 @@ class CallService extends ChangeNotifier {
     usingFrontCamera = true;
     connectedAt = null;
     lastError = null;
+    _logCallId = rowCallId;
+    _logStartedAt = DateTime.now();
+    _logAnswered = false;
+    _logFinalized = false;
+    unawaited(CallLogService.instance.recordIncoming(
+      callId: rowCallId,
+      callerId: from,
+      callerName: callerName,
+      calleeId: me,
+      calleeName: _selfName ?? '',
+      callType: video ? 'video' : 'audio',
+      participants: participants,
+    ));
     phase = CallPhase.incoming;
     notifyListeners();
     onIncomingCall?.call(call);
@@ -378,6 +398,7 @@ class CallService extends ChangeNotifier {
       try {
         await pc.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
         _remoteDescSet[from] = true;
+        _logAnswered = true;
         await _flushPendingIce(from);
         if (phase == CallPhase.outgoing || phase == CallPhase.connecting) {
           phase = CallPhase.connecting;
@@ -423,6 +444,9 @@ class CallService extends ChangeNotifier {
     if (phase == CallPhase.incoming) {
       pendingIncoming = null;
       onIncomingCancelled?.call(rowCallId);
+      if (_logCallId == rowCallId) {
+        _finalizeCallLog(status: declined ? 'declined' : 'missed');
+      }
       unawaited(_cleanup(resetPhase: true, ended: true));
       notifyListeners();
       return;
@@ -430,6 +454,8 @@ class CallService extends ChangeNotifier {
     if (!_peerOrder.contains(from) && !_peers.containsKey(from)) {
       if (phase == CallPhase.outgoing || phase == CallPhase.connecting) {
         lastError = declined ? 'Call declined.' : 'Call ended.';
+        final bool answered = _logAnswered || connectedAt != null;
+        _finalizeCallLog(status: answered ? 'completed' : (declined ? 'declined' : 'missed'));
         unawaited(_cleanup(ended: true));
         notifyListeners();
       }
@@ -459,13 +485,13 @@ class CallService extends ChangeNotifier {
     try {
       if (!kIsWeb && Platform.isAndroid) {
         final PermissionStatus mic = await Permission.microphone.request();
-        if (!mic.isGranted) {
+        if (!mic.isGranted && !mic.isLimited) {
           lastError = 'Microphone permission denied.';
           return false;
         }
         if (video) {
           final PermissionStatus cam = await Permission.camera.request();
-          if (!cam.isGranted) {
+          if (!cam.isGranted && !cam.isLimited) {
             lastError = 'Camera permission denied.';
             return false;
           }
@@ -473,21 +499,28 @@ class CallService extends ChangeNotifier {
       }
       final Map<String, dynamic> constraints = <String, dynamic>{
         'audio': true,
-        'video': video
-            ? <String, dynamic>{
-                'facingMode': 'user',
-                'width': 1280,
-                'height': 720,
-              }
-            : false,
+        'video': video ? <String, dynamic>{'facingMode': 'user'} : false,
       };
-      _localStream = await navigator.mediaDevices.getUserMedia(constraints);
+      _localStream = await navigator.mediaDevices
+          .getUserMedia(constraints)
+          .timeout(const Duration(seconds: 15));
       if (_localStream == null) {
         lastError = 'Could not access camera or microphone.';
         return false;
       }
-      if (video && _renderersInitialized && _localRenderer != null) {
+      try {
+        if (_localRenderer == null || !_renderersInitialized) {
+          final RTCVideoRenderer renderer = RTCVideoRenderer();
+          await renderer.initialize();
+          _localRenderer = renderer;
+          _renderersInitialized = true;
+        }
         _localRenderer!.srcObject = _localStream;
+      } catch (_) {
+        if (video) {
+          lastError = 'Video engine unavailable.';
+          return false;
+        }
       }
       return true;
     } catch (_) {
@@ -547,24 +580,8 @@ class CallService extends ChangeNotifier {
       ));
     };
     pc.onTrack = (RTCTrackEvent event) {
-      if (event.streams.isNotEmpty) {
-        _remoteStreams[remotePeerId] = event.streams.first;
-      }
       final MediaStream? stream = event.streams.isNotEmpty ? event.streams.first : null;
-      final bool hasVideoTrack =
-          event.track.kind == 'video' || (stream?.getVideoTracks().isNotEmpty ?? false);
-      if (hasVideoTrack && stream != null) {
-        unawaited(_attachRemoteVideo(remotePeerId, stream));
-      }
-      _remoteDescSet[remotePeerId] = true;
-      if (phase != CallPhase.active) {
-        phase = CallPhase.active;
-        connectedAt ??= DateTime.now();
-        _callTimer?.cancel();
-        _callTimer = null;
-      }
-      unawaited(Helper.setSpeakerphoneOn(speakerOn));
-      notifyListeners();
+      unawaited(_handleRemoteTrack(remotePeerId, event, stream));
     };
     pc.onConnectionState = (RTCPeerConnectionState state) {
       if (!_peers.containsKey(remotePeerId)) return;
@@ -572,6 +589,7 @@ class CallService extends ChangeNotifier {
         if (phase != CallPhase.active) {
           phase = CallPhase.active;
           connectedAt ??= DateTime.now();
+          _logAnswered = true;
           _callTimer?.cancel();
           _callTimer = null;
         }
@@ -582,6 +600,33 @@ class CallService extends ChangeNotifier {
         unawaited(_removePeer(remotePeerId, reason: 'Call disconnected.'));
       }
     };
+  }
+
+  Future<void> _handleRemoteTrack(
+    String remotePeerId,
+    RTCTrackEvent event,
+    MediaStream? stream,
+  ) async {
+    if (stream != null) _remoteStreams[remotePeerId] = stream;
+    final bool hasVideoTrack =
+        event.track.kind == 'video' || (stream?.getVideoTracks().isNotEmpty ?? false);
+    if (stream != null && hasVideoTrack) {
+      // Initializes the remote renderer BEFORE assigning srcObject.
+      await _attachRemoteVideo(remotePeerId, stream);
+    }
+    if (!_peers.containsKey(remotePeerId)) return;
+    _remoteDescSet[remotePeerId] = true;
+    if (phase != CallPhase.active) {
+      phase = CallPhase.active;
+      connectedAt ??= DateTime.now();
+      _logAnswered = true;
+      _callTimer?.cancel();
+      _callTimer = null;
+    }
+    try {
+      await Helper.setSpeakerphoneOn(isVideo);
+    } catch (_) {}
+    notifyListeners();
   }
 
   Future<void> _flushPendingIce(String remotePeerId) async {
@@ -601,14 +646,60 @@ class CallService extends ChangeNotifier {
 
   void _startCallTimer() {
     _callTimer?.cancel();
-    _callTimer = Timer(const Duration(seconds: 45), () {
+    _callTimer = Timer(const Duration(seconds: 35), () {
       if (_disposed) return;
       if (inCall && phase != CallPhase.active) {
         lastError = 'Call timed out.';
+        final String? activeCallId = callId;
+        final String me = _userId ?? '';
+        if (activeCallId != null && activeCallId.isNotEmpty && me.isNotEmpty) {
+          final List<String> targets = <String>[
+            ..._peerOrder,
+            if (peerId != null && peerId!.isNotEmpty && !_peerOrder.contains(peerId)) peerId!,
+          ];
+          for (final String target in targets) {
+            if (target.isEmpty || target == me) continue;
+            unawaited(_insertSignal(
+              targetCallId: activeCallId,
+              targetPeerId: target,
+              type: 'hangup',
+              payload: <String, dynamic>{
+                'from': me,
+                'missed': true,
+                'participants': _participantIds(),
+              },
+            ).timeout(const Duration(seconds: 2), onTimeout: () => false).catchError((Object _) => false));
+          }
+        }
+        _finalizeCallLog(status: 'missed');
         unawaited(_cleanup(ended: true));
         notifyListeners();
       }
     });
+  }
+
+  /// Captures the active call log fields synchronously, then updates the
+  /// `call_logs` row (local cache + cloud) without ever blocking call teardown.
+  void _finalizeCallLog({required String status, int? durationOverride}) {
+    final String? id = _logCallId;
+    if (id == null || id.isEmpty || _logFinalized) return;
+    _logFinalized = true;
+    final DateTime? connected = connectedAt;
+    final DateTime? started = _logStartedAt;
+    final int duration = durationOverride ??
+        (connected != null
+            ? DateTime.now().difference(connected).inSeconds
+            : (_logAnswered && started != null
+                ? DateTime.now().difference(started).inSeconds
+                : 0));
+    _logCallId = null;
+    _logStartedAt = null;
+    _logAnswered = false;
+    unawaited(CallLogService.instance.markStatus(
+      callId: id,
+      status: status,
+      durationSec: duration < 0 ? 0 : duration,
+    ).catchError((Object _) {}));
   }
 
   bool get _disposed => false;
@@ -617,9 +708,10 @@ class CallService extends ChangeNotifier {
     final RTCPeerConnection pc = await createPeerConnection(<String, dynamic>{
       'iceServers': iceServers,
       'sdpSemantics': 'unified-plan',
+      'iceCandidatePoolSize': 4,
     });
     _peers[remotePeerId] = pc;
-    _pendingIce[remotePeerId] = <RTCIceCandidate>[];
+    _pendingIce.putIfAbsent(remotePeerId, () => <RTCIceCandidate>[]);
     _remoteDescSet[remotePeerId] = false;
     _wirePeerConnection(remotePeerId, pc);
     return pc;
@@ -656,6 +748,10 @@ class CallService extends ChangeNotifier {
     connectedAt = null;
     pendingIncoming = null;
     lastError = null;
+    _logCallId = id;
+    _logStartedAt = DateTime.now();
+    _logAnswered = false;
+    _logFinalized = false;
     _peerOrder
       ..clear()
       ..add(peerId);
@@ -698,6 +794,16 @@ class CallService extends ChangeNotifier {
         notifyListeners();
         return false;
       }
+      unawaited(CallLogService.instance.recordDial(
+        id: newMeshId('log'),
+        callId: id,
+        callerId: me,
+        callerName: _selfName ?? '',
+        calleeId: peerId,
+        calleeName: peerName,
+        callType: video ? 'video' : 'audio',
+        participants: _participantIds(),
+      ));
       unawaited(Helper.setSpeakerphoneOn(speakerOn));
       return true;
     } catch (_) {
@@ -751,6 +857,10 @@ class CallService extends ChangeNotifier {
     connectedAt = null;
     pendingIncoming = null;
     lastError = null;
+    _logCallId = id;
+    _logStartedAt = DateTime.now();
+    _logAnswered = false;
+    _logFinalized = false;
     _peerOrder.clear();
     for (final CallTarget target in targets) {
       _peerOrder.add(target.id);
@@ -812,6 +922,17 @@ class CallService extends ChangeNotifier {
         notifyListeners();
         return false;
       }
+      final CallTarget primary = targets.first;
+      unawaited(CallLogService.instance.recordDial(
+        id: newMeshId('log'),
+        callId: id,
+        callerId: me,
+        callerName: _selfName ?? '',
+        calleeId: primary.id,
+        calleeName: primary.name,
+        callType: video ? 'video' : 'audio',
+        participants: _participantIds(),
+      ));
       if (failed > 0) lastError = 'Could not reach $failed friend${failed == 1 ? '' : 's'}.';
       unawaited(Helper.setSpeakerphoneOn(speakerOn));
       notifyListeners();
@@ -849,6 +970,7 @@ class CallService extends ChangeNotifier {
     usingFrontCamera = true;
     connectedAt = null;
     lastError = null;
+    _logCallId ??= call.callId;
     phase = CallPhase.connecting;
     _peerOrder
       ..clear()
@@ -885,6 +1007,7 @@ class CallService extends ChangeNotifier {
           'from': me,
         },
       );
+      _logAnswered = true;
       unawaited(Helper.setSpeakerphoneOn(speakerOn));
       notifyListeners();
       return true;
@@ -958,6 +1081,7 @@ class CallService extends ChangeNotifier {
     }
     if (pendingIncoming?.callId == call.callId) pendingIncoming = null;
     onIncomingCancelled?.call(call.callId);
+    if (_logCallId == call.callId) _finalizeCallLog(status: 'declined');
     if (callId == call.callId && phase == CallPhase.incoming) {
       _isEnding = true;
       try {
@@ -999,6 +1123,8 @@ class CallService extends ChangeNotifier {
         pendingIncoming = null;
         onIncomingCancelled?.call(activeCallId ?? '');
       }
+      final bool answered = _logAnswered || connectedAt != null;
+      _finalizeCallLog(status: answered ? 'completed' : 'missed');
       // Clear visible call state immediately so the UI can leave right away.
       phase = CallPhase.ended;
       callId = null;
@@ -1018,6 +1144,8 @@ class CallService extends ChangeNotifier {
     if (_isEnding) return;
     _isEnding = true;
     try {
+      final bool answered = _logAnswered || connectedAt != null;
+      _finalizeCallLog(status: answered ? 'completed' : 'missed');
       await _teardown(ended: true);
     } catch (_) {
     } finally {
@@ -1094,6 +1222,10 @@ class CallService extends ChangeNotifier {
     muted = false;
     connectedAt = null;
     pendingIncoming = null;
+    _logCallId = null;
+    _logStartedAt = null;
+    _logAnswered = false;
+    _logFinalized = false;
     phase = ended ? CallPhase.ended : CallPhase.idle;
     callId = null;
     peerId = null;
@@ -1211,6 +1343,11 @@ class CallService extends ChangeNotifier {
     await _disposeRenderer(renderer);
     if (_peerOrder.isEmpty) {
       if (reason != null && reason.isNotEmpty) lastError = reason;
+      final bool answered = _logAnswered || connectedAt != null;
+      final String status = answered
+          ? 'completed'
+          : (reason == 'Call declined.' ? 'declined' : 'missed');
+      _finalizeCallLog(status: status);
       await _cleanup(ended: true);
       if (notifyOnEmpty) notifyListeners();
       return;
@@ -1254,6 +1391,10 @@ class CallService extends ChangeNotifier {
     muted = false;
     connectedAt = null;
     pendingIncoming = null;
+    _logCallId = null;
+    _logStartedAt = null;
+    _logAnswered = false;
+    _logFinalized = false;
     if (resetPhase) {
       phase = ended ? CallPhase.ended : CallPhase.idle;
       callId = null;

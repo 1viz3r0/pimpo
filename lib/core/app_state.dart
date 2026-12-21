@@ -16,6 +16,7 @@ import 'crypto_bridge.dart';
 import 'mesh_engine.dart';
 import 'media_storage_service.dart';
 import 'mesh_models.dart';
+import 'notification_engine.dart';
 import 'notification_service.dart';
 import 'profile_cache_service.dart';
 import 'supabase_service.dart';
@@ -1455,6 +1456,7 @@ class PimpoController extends ChangeNotifier {
     if (_disposed) return;
     if (state == AppLifecycleState.resumed) {
       _appForeground = true;
+      NotificationEngine.instance.setForeground(true);
       _rollDailyDateIfNeeded();
       _stopBackgroundPoll();
       unawaited(NotificationService.showSyncActive(false));
@@ -1480,6 +1482,7 @@ class PimpoController extends ChangeNotifier {
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       _appForeground = false;
+      NotificationEngine.instance.setForeground(false);
       _rollDailyDateIfNeeded();
       unawaited(_stopRadarPositionStream());
       unawaited(NotificationService.showSyncActive(true));
@@ -1766,6 +1769,21 @@ class PimpoController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  Future<void> _startNotificationEngine() async {
+    if (!isLoggedIn) return;
+    final NotificationEngine engine = NotificationEngine.instance;
+    engine.resolveHandle = (String id) =>
+        profiles[id]?.handle ?? (id == selfId ? handle : '');
+    engine.resolveName = (String id) =>
+        profiles[id]?.displayName ?? (id == selfId ? identity.name : '');
+    await engine.start(
+      userId: selfId,
+      displayName: identity.name,
+      handle: handle,
+      foreground: _appForeground,
+    );
+  }
+
   Future<void> init() async {
     await MediaStorageService.init(prefs);
     themeMode = prefs.getString('pimpo_theme_mode') == 'dark' ? ThemeMode.dark : ThemeMode.light;
@@ -1907,6 +1925,7 @@ class PimpoController extends ChangeNotifier {
         if (!_disposed) _notify();
       }
     }
+    if (isLoggedIn) unawaited(_startNotificationEngine());
   }
 
   /// Runs the cloud-dependent part of boot. Safe to retry from the error card.
@@ -1938,6 +1957,7 @@ class PimpoController extends ChangeNotifier {
     _syncRadarPingSeen();
     _applyScanNotification();
     if (isAdmin) unawaited(refreshAdminUsers());
+    if (isLoggedIn) unawaited(_startNotificationEngine());
   }
 
   /// Retry button on the boot error card: re-runs the cloud profile check with
@@ -4219,20 +4239,22 @@ class PimpoController extends ChangeNotifier {
       activityFeed.removeRange(80, activityFeed.length);
     }
     unawaited(_persistActivity());
-    if (notify && _presenceMode != 'dnd') {
-      final String payload = 'activity:${item.id}';
-      if (type == 'admin_notice' || type == 'radar_request') {
-        unawaited(NotificationService.showAdmin(title: title, body: body, payload: payload));
-      } else if (type == 'call') {
-        unawaited(NotificationService.showCall(title: title, body: body, payload: payload));
-      } else {
-        unawaited(NotificationService.showActivity(
-          title: title,
-          body: body,
-          payload: payload,
-          highPriority: highPriority,
-        ));
-      }
+    // Cloud-ingested alert types are owned by NotificationEngine (dual engine
+    // realtime + delta poller) so they never double-fire local notifications.
+    const Set<String> engineOwnedTypes = <String>{
+      'message',
+      'wave',
+      'admin_notice',
+      'radar_request',
+      'call',
+    };
+    if (notify && _presenceMode != 'dnd' && !engineOwnedTypes.contains(type)) {
+      unawaited(NotificationService.showActivity(
+        title: title,
+        body: body,
+        payload: 'activity:${item.id}',
+        highPriority: highPriority,
+      ));
     }
     if (!_disposed) _notify();
     return item;
@@ -4724,6 +4746,7 @@ class PimpoController extends ChangeNotifier {
       _startPresenceTimer();
       _syncRadarPingSeen();
       if (isLoggedIn) {
+        unawaited(_startNotificationEngine());
         unawaited(_heartbeatPresence());
         if (isAdmin) unawaited(refreshAdminUsers());
       }
@@ -5045,6 +5068,9 @@ class PimpoController extends ChangeNotifier {
     final String oldId = selfId;
     _logEvent('signout', 'auth', 'Signed out');
     if (isLoggedIn) await _syncPresenceToCloud(online: false);
+    try {
+      await NotificationEngine.instance.stop();
+    } catch (_) {}
     await SupabaseService.signOut();
     _presenceTimer?.cancel();
     _presenceTimer = null;

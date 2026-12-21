@@ -120,7 +120,7 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
       case CallPhase.connecting:
         return 'Connecting…';
       case CallPhase.active:
-        return _fmt(_service.elapsed);
+        return 'Connected ${_fmt(_service.elapsed)}';
       case CallPhase.ended:
         return 'Call ended';
       case CallPhase.idle:
