@@ -27,7 +27,7 @@ class ChillService {
   static const List<String> genres = filterChips;
 
   static const Map<String, String> _headers = <String, String>{
-    'User-Agent': 'Pimpo/0.9.9',
+    'User-Agent': 'Pimpo/0.9.10',
     'Accept': 'application/json',
   };
 

@@ -657,6 +657,73 @@ class _VerifyEmailScreenState extends State<VerifyEmailScreen> {
   }
 }
 
+class BootErrorScreen extends StatelessWidget {
+  const BootErrorScreen({super.key, required this.controller});
+
+  final PimpoController controller;
+
+  Future<void> _signOut(BuildContext context) async {
+    await controller.signOut();
+    if (context.mounted) {
+      showPimpoToast(context, 'Signed out.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: context.pBg,
+      body: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(18, 22, 18, 18),
+            decoration: BoxDecoration(
+              color: context.pCard,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: context.pLine),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const PimpoLogo(iconSize: 40),
+                const SizedBox(height: 16),
+                Text(
+                  'Could not load your account',
+                  textAlign: TextAlign.center,
+                  style: context.pStyle(size: 16, weight: FontWeight.w800),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Your connection seems slow or offline. Retry in a moment, or sign out and log back in.',
+                  textAlign: TextAlign.center,
+                  style: context.pStyle(size: 12, color: context.pMuted, height: 1.45),
+                ),
+                const SizedBox(height: 18),
+                GradientButton(
+                  label: 'Retry',
+                  icon: Icons.refresh_rounded,
+                  height: 46,
+                  expand: true,
+                  onPressed: () => unawaited(controller.retryBoot()),
+                ),
+                const SizedBox(height: 8),
+                PimpoOutlineButton(
+                  label: 'SIGN OUT',
+                  icon: Icons.logout_rounded,
+                  color: PimpoColors.coral,
+                  expand: true,
+                  onPressed: () => unawaited(_signOut(context)),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class AccountLoadingScreen extends StatelessWidget {
   const AccountLoadingScreen({super.key});
 

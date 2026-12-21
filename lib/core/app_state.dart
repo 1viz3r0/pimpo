@@ -17,6 +17,7 @@ import 'mesh_engine.dart';
 import 'media_storage_service.dart';
 import 'mesh_models.dart';
 import 'notification_service.dart';
+import 'profile_cache_service.dart';
 import 'supabase_service.dart';
 import 'update_checker.dart';
 
@@ -1189,6 +1190,8 @@ class PimpoController extends ChangeNotifier {
   String accountEmail = '';
   String _cachedOwnStatus = 'approved';
   bool _accountSyncing = false;
+  bool bootFailed = false;
+  bool _bootRetrying = false;
   bool _fetchingProfiles = false;
   bool _flushingOutbox = false;
   bool _ensuringOwnProfile = false;
@@ -1877,16 +1880,51 @@ class PimpoController extends ChangeNotifier {
     _startLeaderboardTimer();
     if (backgroundScanEnabled) _startBackgroundScan();
     unawaited(SupabaseService.pingHealth());
+
+    // Cache-first instant boot: when a verified own profile is cached for the
+    // signed-in account, enter the shell immediately and refresh silently.
+    bool restoredFromCache = false;
+    if (isLoggedIn) {
+      final Map<String, dynamic>? cached = await ProfileCacheService.load();
+      if (cached != null && _str(cached['id']).trim() == selfId) {
+        restoredFromCache = _mergeProfileRow(cached);
+        if (restoredFromCache) _ownCloudRowLoaded = true;
+      }
+    }
+    if (restoredFromCache) {
+      _initialCloudFetchDone = true;
+      _accountSyncing = false;
+      bootFailed = false;
+      if (!_disposed) _notify();
+      unawaited(_finishCloudBoot().catchError((Object _) {}));
+    } else {
+      try {
+        await _finishCloudBoot().timeout(const Duration(seconds: 5));
+      } catch (_) {
+        if (isLoggedIn && !_ownCloudRowLoaded) bootFailed = true;
+      } finally {
+        _accountSyncing = false;
+        if (!_disposed) _notify();
+      }
+    }
+  }
+
+  /// Runs the cloud-dependent part of boot. Safe to retry from the error card.
+  Future<void> _finishCloudBoot() async {
+    if (_disposed) return;
     await _syncFromCloud();
+    if (_disposed) return;
     if (isLoggedIn && !_ownCloudRowLoaded) {
       await _ensureOwnCloudProfile();
     }
+    if (_disposed) return;
     _initialCloudFetchDone = true;
     _accountSyncing = false;
-    if (!_disposed) _notify();
+    bootFailed = false;
+    _notify();
     unawaited(_flushOutbox());
     unawaited(checkForUpdates(silent: true));
-    if (!_disposed && isLoggedIn && hasCustomProfile) {
+    if (isLoggedIn && hasCustomProfile) {
       unawaited(_syncProfileToCloud());
     }
     if (isLoggedIn) unawaited(_updateDeviceInfoInCloud());
@@ -1900,6 +1938,25 @@ class PimpoController extends ChangeNotifier {
     _syncRadarPingSeen();
     _applyScanNotification();
     if (isAdmin) unawaited(refreshAdminUsers());
+  }
+
+  /// Retry button on the boot error card: re-runs the cloud profile check with
+  /// the same 5 second hard ceiling so it can never hang.
+  Future<void> retryBoot() async {
+    if (_disposed || _bootRetrying) return;
+    _bootRetrying = true;
+    bootFailed = false;
+    _accountSyncing = isLoggedIn;
+    _notify();
+    try {
+      await _finishCloudBoot().timeout(const Duration(seconds: 5));
+    } catch (_) {
+      if (isLoggedIn && !_ownCloudRowLoaded) bootFailed = true;
+    } finally {
+      _bootRetrying = false;
+      _accountSyncing = false;
+      if (!_disposed) _notify();
+    }
   }
 
   void _syncActiveThreadTabs() {
@@ -2392,6 +2449,7 @@ class PimpoController extends ChangeNotifier {
         unawaited(prefs.setString(MeshIdentity.prefsKey, jsonEncode(identity.toJson())));
       }
       _persistOwnProfile();
+      unawaited(ProfileCacheService.save(row));
       return true;
     }
     if (profile.isApproved && isFriend(id)) _ensureCloudDirectThread(profile);
@@ -5026,6 +5084,8 @@ class PimpoController extends ChangeNotifier {
     await prefs.remove(_kPendingEmail);
     await prefs.remove(_kPendingSignup);
     _persistOwnProfileReset();
+    bootFailed = false;
+    unawaited(ProfileCacheService.clear());
     _notify();
   }
 

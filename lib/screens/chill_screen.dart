@@ -11,6 +11,7 @@ import '../core/music_player_service.dart';
 import '../core/music_widgets.dart';
 import '../core/playlist_service.dart';
 import '../core/theme.dart';
+import '../core/track_cover_art.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
 
@@ -26,18 +27,29 @@ class ChillScreen extends StatefulWidget {
 }
 
 class _ChillScreenState extends State<ChillScreen> {
-  static const List<String> _tabs = <String>[
-    'Discover',
-    'Live Radio',
+  static const List<String> _filters = <String>[
+    'All',
+    'Hindi',
+    'Punjabi',
+    'English',
+    'Bollywood',
+    'Lo-Fi',
     'My Phone',
     'Downloads',
     'Playlists',
   ];
 
+  static const Set<String> _genreFilters = <String>{
+    'All',
+    'Hindi',
+    'Punjabi',
+    'English',
+    'Bollywood',
+    'Lo-Fi',
+  };
+
   final TextEditingController _search = TextEditingController();
-  int _tabIndex = 0;
-  String _chip = ChillService.filterChips.first;
-  String _radioChip = 'Chill';
+  String _filter = 'All';
   String _query = '';
   List<MusicTrack> _discover = <MusicTrack>[];
   List<MusicTrack> _searchResults = <MusicTrack>[];
@@ -98,7 +110,7 @@ class _ChillScreenState extends State<ChillScreen> {
       _discoverError = null;
     });
     try {
-      final List<MusicTrack> tracks = await ChillService.discover(_chip);
+      final List<MusicTrack> tracks = await ChillService.discover(_activeChip);
       if (!mounted) return;
       setState(() {
         _discover = tracks;
@@ -122,7 +134,7 @@ class _ChillScreenState extends State<ChillScreen> {
     });
     try {
       final List<MusicTrack> stations = await ChillService.fetchRadioStations(
-        _radioChip,
+        _radioChipForFilter,
       );
       if (!mounted) return;
       setState(() {
@@ -153,6 +165,28 @@ class _ChillScreenState extends State<ChillScreen> {
     });
   }
 
+  String get _activeChip {
+    if (_filter == 'All' || !_genreFilters.contains(_filter)) return 'Chill';
+    return _filter;
+  }
+
+  String get _radioChipForFilter {
+    switch (_filter) {
+      case 'Hindi':
+        return 'Hindi';
+      case 'Punjabi':
+        return 'Punjabi';
+      case 'English':
+        return 'English';
+      case 'Bollywood':
+        return 'Bollywood';
+      case 'Lo-Fi':
+        return 'Lo-Fi';
+      default:
+        return 'Chill';
+    }
+  }
+
   Future<void> _runSearch(String raw) async {
     final String q = raw.trim();
     if (q.isEmpty) {
@@ -169,7 +203,7 @@ class _ChillScreenState extends State<ChillScreen> {
       _searchError = null;
     });
     try {
-      final List<MusicTrack> tracks = await ChillService.searchAll(q);
+      final List<MusicTrack> tracks = await _searchEverything(q);
       if (!mounted) return;
       setState(() {
         _searchResults = tracks;
@@ -185,30 +219,92 @@ class _ChillScreenState extends State<ChillScreen> {
     }
   }
 
-  void _selectChip(String chip) {
-    if (_chip == chip && _query.isEmpty) return;
+  /// Queries every source in parallel (full tracks, archive, previews, live
+  /// radio, phone audio and offline downloads) with a 6s ceiling per source
+  /// and merges everything into ONE unified list: downloads & full tracks
+  /// first, then archive, live radio, phone audio and previews.
+  Future<List<MusicTrack>> _searchEverything(String q) async {
+    final String lower = q.toLowerCase();
+    bool matches(MusicTrack t) =>
+        t.title.toLowerCase().contains(lower) ||
+        t.artist.toLowerCase().contains(lower);
+    final List<MusicTrack> downloads =
+        DownloadService.instance.tracks.where(matches).toList();
+    final List<MusicTrack> local = _deviceTracks.where(matches).toList();
+    final List<List<MusicTrack>> groups =
+        await Future.wait<List<MusicTrack>>(<Future<List<MusicTrack>>>[
+          ChillService.searchAll(q),
+          ChillService.fetchRadioStations(_radioChipForFilter).timeout(
+            const Duration(seconds: 6),
+            onTimeout: () => const <MusicTrack>[],
+          ).catchError((Object _) => const <MusicTrack>[]),
+        ]);
+    final List<MusicTrack> remote = groups[0];
+    final List<MusicTrack> stations = groups[1].where(matches).toList();
+    int rankOf(MusicTrack t) {
+      switch (t.badge.trim()) {
+        case 'Downloads':
+          return 0;
+        case 'Full Track':
+          return 1;
+        case 'Archive':
+          return 2;
+        case 'Live Radio':
+          return 3;
+        case 'My Phone':
+          return 4;
+        default:
+          return 5;
+      }
+    }
+
+    final List<MusicTrack> merged = <MusicTrack>[
+      ...downloads,
+      ...remote,
+      ...stations,
+      ...local,
+    ];
+    merged.sort((MusicTrack a, MusicTrack b) => rankOf(a).compareTo(rankOf(b)));
+    final List<MusicTrack> out = <MusicTrack>[];
+    final Set<String> ids = <String>{};
+    final Set<String> keys = <String>{};
+    for (final MusicTrack t in merged) {
+      if (!ids.add(t.id)) continue;
+      final String titleKey = t.title.trim().toLowerCase().replaceAll(
+        RegExp(r'\s+'),
+        ' ',
+      );
+      final String artistKey = t.artist.trim().toLowerCase().replaceAll(
+        RegExp(r'\s+'),
+        ' ',
+      );
+      final String key = '$titleKey|$artistKey';
+      if (titleKey.isNotEmpty && keys.contains(key)) continue;
+      if (titleKey.isNotEmpty) keys.add(key);
+      out.add(t);
+    }
+    return out;
+  }
+
+  void _selectFilter(String filter) {
+    if (_filter == filter) return;
     _search.clear();
     setState(() {
-      _chip = chip;
+      _filter = filter;
       _query = '';
       _searchResults = <MusicTrack>[];
+      _searchError = null;
     });
-    unawaited(_loadDiscover());
-  }
-
-  void _selectRadioChip(String chip) {
-    if (_radioChip == chip) return;
-    setState(() => _radioChip = chip);
-    unawaited(_loadRadio());
-  }
-
-  void _selectTab(int index) {
-    if (_tabIndex == index) return;
-    setState(() => _tabIndex = index);
-    if (index == 2 && _deviceTracks.isEmpty && !_loadingDevice) {
+    if (_genreFilters.contains(filter)) {
+      unawaited(_loadDiscover());
+      unawaited(_loadRadio());
+    } else if (filter == 'My Phone' &&
+        _deviceTracks.isEmpty &&
+        !_loadingDevice) {
       unawaited(_loadDeviceAudio());
+    } else if (filter == 'Playlists') {
+      unawaited(PlaylistService.instance.load());
     }
-    if (index == 4) unawaited(PlaylistService.instance.load());
   }
 
   Future<void> _play(MusicTrack track) async {
@@ -411,18 +507,18 @@ class _ChillScreenState extends State<ChillScreen> {
     );
   }
 
-  IconData _tabIcon(int index) {
-    switch (index) {
-      case 1:
-        return Icons.radio_rounded;
-      case 2:
+  IconData _tabIcon(String filter) {
+    switch (filter) {
+      case 'All':
+        return Icons.apps_rounded;
+      case 'My Phone':
         return Icons.phone_android_rounded;
-      case 3:
+      case 'Downloads':
         return Icons.download_rounded;
-      case 4:
+      case 'Playlists':
         return Icons.queue_music_rounded;
       default:
-        return Icons.explore_rounded;
+        return Icons.music_note_rounded;
     }
   }
 
@@ -432,19 +528,46 @@ class _ChillScreenState extends State<ChillScreen> {
       physics: const BouncingScrollPhysics(),
       child: Row(
         children: <Widget>[
-          for (int i = 0; i < _tabs.length; i++) ...<Widget>[
+          for (int i = 0; i < _filters.length; i++) ...<Widget>[
             V8PillButton(
-              label: _tabs[i],
-              icon: _tabIcon(i),
-              color: _tabIndex == i ? PimpoColors.cobalt : context.pMuted,
-              filled: _tabIndex == i,
+              label: _filters[i],
+              icon: _tabIcon(_filters[i]),
+              color: _filter == _filters[i] ? PimpoColors.cobalt : context.pMuted,
+              filled: _filter == _filters[i],
               height: 32,
               fontSize: 10,
-              onTap: () => _selectTab(i),
+              onTap: () => _selectFilter(_filters[i]),
             ),
-            if (i != _tabs.length - 1) const SizedBox(width: 6),
+            if (i != _filters.length - 1) const SizedBox(width: 6),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _searchBar(BuildContext context) {
+    return TextField(
+      controller: _search,
+      textInputAction: TextInputAction.search,
+      onSubmitted: (String value) => unawaited(_runSearch(value)),
+      onChanged: (_) => setState(() {}),
+      decoration: InputDecoration(
+        hintText: 'Search songs, artists, radio, phone & downloads...',
+        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+        suffixIcon: _search.text.trim().isEmpty && _query.isEmpty
+            ? null
+            : IconButton(
+                tooltip: 'Clear search',
+                icon: const Icon(Icons.close_rounded, size: 18),
+                onPressed: () {
+                  _search.clear();
+                  setState(() {
+                    _query = '';
+                    _searchResults = <MusicTrack>[];
+                    _searchError = null;
+                  });
+                },
+              ),
       ),
     );
   }
@@ -479,76 +602,25 @@ class _ChillScreenState extends State<ChillScreen> {
     );
   }
 
-  List<Widget> _discoverTab(BuildContext context, MusicPlayerService player) {
+  List<Widget> _unifiedTab(BuildContext context, MusicPlayerService player) {
     final bool searching = _query.trim().isNotEmpty;
-    final List<MusicTrack> list = searching ? _searchResults : _discover;
+    final List<MusicTrack> list = searching
+        ? _searchResults
+        : <MusicTrack>[
+            ..._discover,
+            ..._stations.where(
+              (MusicTrack s) => !_discover.any((MusicTrack d) => d.id == s.id),
+            ),
+          ];
     final bool loading = searching ? _loadingSearch : _loadingDiscover;
     final String? error = searching ? _searchError : _discoverError;
     return <Widget>[
-      TextField(
-        controller: _search,
-        textInputAction: TextInputAction.search,
-        onSubmitted: (String value) => unawaited(_runSearch(value)),
-        onChanged: (_) => setState(() {}),
-        decoration: InputDecoration(
-          hintText: 'Search any song, artist, language or vibe...',
-          prefixIcon: const Icon(Icons.search_rounded, size: 18),
-          suffixIcon: _search.text.trim().isEmpty && _query.isEmpty
-              ? null
-              : IconButton(
-                  tooltip: 'Clear search',
-                  icon: const Icon(Icons.close_rounded, size: 18),
-                  onPressed: () {
-                    _search.clear();
-                    setState(() {
-                      _query = '';
-                      _searchResults = <MusicTrack>[];
-                      _searchError = null;
-                    });
-                  },
-                ),
-        ),
-      ),
-      const SizedBox(height: 8),
-      Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        children: <Widget>[
-          for (final String chip in ChillService.filterChips)
-            V8PillButton(
-              label: chip,
-              color: PimpoColors.cobalt,
-              filled: !searching && _chip == chip,
-              height: 30,
-              fontSize: 10,
-              onTap: () => _selectChip(chip),
-            ),
-        ],
-      ),
-      const SizedBox(height: 8),
-      Row(
-        children: <Widget>[
-          Expanded(
-            child: V8PillButton(
-              label: searching ? 'Search Again' : 'Search',
-              icon: Icons.search_rounded,
-              color: PimpoColors.cobalt,
-              filled: true,
-              height: 34,
-              fontSize: 10.5,
-              expand: true,
-              onTap: () => unawaited(_runSearch(_search.text)),
-            ),
-          ),
-        ],
-      ),
-      const SizedBox(height: 10),
       if (loading)
         const Padding(
           padding: EdgeInsets.symmetric(vertical: 18),
           child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
         )
-      else if (error != null)
+      else if (error != null && list.isEmpty)
         _errorCard(
           context,
           error,
@@ -557,83 +629,18 @@ class _ChillScreenState extends State<ChillScreen> {
       else if (list.isEmpty)
         V8EmptyHint(
           icon: Icons.music_off_rounded,
-          title: searching ? 'No songs found' : 'Nothing in $_chip yet',
+          title: searching ? 'No songs found' : 'Nothing in $_filter yet',
           message: searching
-              ? 'Try a different spelling or another language chip.'
-              : 'Pick another language or mood chip, or search for a song.',
+              ? 'Try a different spelling or another language filter.'
+              : 'Pick another filter or search for a song.',
         )
-      else
+      else ...<Widget>[
+        if (error != null) ...<Widget>[
+          _errorCard(context, error, _loadDiscover),
+          const SizedBox(height: 8),
+        ],
         for (final MusicTrack track in list) _trackTile(context, track, player),
-    ];
-  }
-
-  List<Widget> _radioTab(BuildContext context, MusicPlayerService player) {
-    return <Widget>[
-      Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        children: <Widget>[
-          for (final String chip in ChillService.filterChips)
-            V8PillButton(
-              label: chip,
-              color: PimpoColors.vermilion,
-              filled: _radioChip == chip,
-              height: 30,
-              fontSize: 10,
-              onTap: () => _selectRadioChip(chip),
-            ),
-        ],
-      ),
-      const SizedBox(height: 8),
-      Row(
-        children: <Widget>[
-          Expanded(
-            child: V8PillButton(
-              label: 'Refresh Stations',
-              icon: Icons.refresh_rounded,
-              color: PimpoColors.vermilion,
-              filled: true,
-              height: 34,
-              fontSize: 10.5,
-              expand: true,
-              onTap: () => unawaited(_loadRadio()),
-            ),
-          ),
-        ],
-      ),
-      const SizedBox(height: 10),
-      if (_loadingRadio)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              const SizedBox(
-                width: 12,
-                height: 12,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
-              const SizedBox(width: 8),
-              Text(
-                'Tuning live stations…',
-                style: context.pMono(size: 9, color: context.pMuted),
-              ),
-            ],
-          ),
-        ),
-      if (_radioError != null) ...<Widget>[
-        _errorCard(context, _radioError!, _loadRadio),
-        const SizedBox(height: 8),
       ],
-      if (_stations.isEmpty)
-        const V8EmptyHint(
-          icon: Icons.radio_rounded,
-          title: 'No live stations right now',
-          message: 'Try another chip or refresh in a moment.',
-        )
-      else
-        for (final MusicTrack station in _stations)
-          _trackTile(context, station, player),
     ];
   }
 
@@ -684,7 +691,7 @@ class _ChillScreenState extends State<ChillScreen> {
               'Allow music access or use Add File to pick an audio file manually.',
         )
       else
-        for (final MusicTrack track in _deviceTracks)
+        for (final MusicTrack track in _filterTracks(_deviceTracks))
           _trackTile(context, track, player),
       if (_deviceTracks.isEmpty && !_loadingDevice)
         Padding(
@@ -701,8 +708,21 @@ class _ChillScreenState extends State<ChillScreen> {
     ];
   }
 
+  List<MusicTrack> _filterTracks(List<MusicTrack> tracks) {
+    final String q = _search.text.trim().toLowerCase();
+    if (q.isEmpty) return tracks;
+    return tracks
+        .where(
+          (MusicTrack t) =>
+              t.title.toLowerCase().contains(q) ||
+              t.artist.toLowerCase().contains(q),
+        )
+        .toList();
+  }
+
   List<Widget> _downloadsTab(BuildContext context, MusicPlayerService player) {
-    final List<MusicTrack> downloads = DownloadService.instance.tracks;
+    final List<MusicTrack> downloads =
+        _filterTracks(DownloadService.instance.tracks);
     if (downloads.isEmpty) {
       return <Widget>[
         const V8EmptyHint(
@@ -891,12 +911,11 @@ class _ChillScreenState extends State<ChillScreen> {
         builder: (BuildContext context, Widget? _) {
           final MusicTrack? current = player.current;
           final List<UserProfile> online = _onlineListeners(widget.controller);
-          final List<Widget> tabContent = switch (_tabIndex) {
-            0 => _discoverTab(context, player),
-            1 => _radioTab(context, player),
-            2 => _phoneTab(context, player),
-            3 => _downloadsTab(context, player),
-            _ => _playlistsTab(context, player),
+          final List<Widget> tabContent = switch (_filter) {
+            'My Phone' => _phoneTab(context, player),
+            'Downloads' => _downloadsTab(context, player),
+            'Playlists' => _playlistsTab(context, player),
+            _ => _unifiedTab(context, player),
           };
           return ListView(
             physics: const AlwaysScrollableScrollPhysics(
@@ -1015,7 +1034,13 @@ class _ChillScreenState extends State<ChillScreen> {
                   ),
                 ),
               ],
-              const SizedBox(height: 6),
+              const SizedBox(height: 10),
+              _searchBar(context),
+              const SizedBox(height: 8),
+              _tabBar(context),
+              const SizedBox(height: 10),
+              ...tabContent,
+              const SizedBox(height: 12),
               const V8SectionHeader(
                 title: 'ONLINE & LISTENING NOW',
                 subtitle: 'Tap a live listener to play their exact song',
@@ -1069,10 +1094,6 @@ class _ChillScreenState extends State<ChillScreen> {
                     },
                   ),
                 ),
-              const SizedBox(height: 10),
-              _tabBar(context),
-              const SizedBox(height: 10),
-              ...tabContent,
             ],
           );
         },
@@ -1463,40 +1484,12 @@ class _ChillTrackTile extends StatelessWidget {
         decoration: decoration,
         child: Row(
           children: <Widget>[
-            Container(
-              width: 42,
-              height: 42,
-              clipBehavior: Clip.antiAlias,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(10),
-                color:
-                    (track.isRadio ? PimpoColors.vermilion : PimpoColors.cobalt)
-                        .withValues(alpha: 0.16),
-              ),
-              child: track.artworkUrl.isEmpty
-                  ? Icon(
-                      track.isRadio
-                          ? Icons.radio_rounded
-                          : Icons.music_note_rounded,
-                      size: 20,
-                      color: track.isRadio
-                          ? PimpoColors.vermilion
-                          : PimpoColors.cobalt,
-                    )
-                  : Image.network(
-                      track.artworkUrl,
-                      fit: BoxFit.cover,
-                      errorBuilder:
-                          (BuildContext _, Object __, StackTrace? ___) => Icon(
-                            track.isRadio
-                                ? Icons.radio_rounded
-                                : Icons.music_note_rounded,
-                            size: 20,
-                            color: track.isRadio
-                                ? PimpoColors.vermilion
-                                : PimpoColors.cobalt,
-                          ),
-                    ),
+            TrackCoverArt(
+              url: track.artworkUrl,
+              title: track.title,
+              size: 42,
+              radius: 10,
+              isRadio: track.isRadio,
             ),
             const SizedBox(width: 9),
             Expanded(

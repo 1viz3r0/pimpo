@@ -58,15 +58,22 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
     super.dispose();
   }
 
+  void _popCallScreen() {
+    if (_popping || !mounted) return;
+    _popping = true;
+    final NavigatorState nav = Navigator.of(context, rootNavigator: true);
+    if (!nav.canPop()) return;
+    Future<void>.microtask(() {
+      if (mounted && nav.canPop()) nav.pop();
+    });
+  }
+
   void _onCall() {
     if (!mounted) return;
     if ((_service.phase == CallPhase.ended || _service.phase == CallPhase.idle) &&
         !_popping &&
         !_ending) {
-      _popping = true;
-      Future<void>.microtask(() {
-        if (mounted) Navigator.of(context).maybePop();
-      });
+      _popCallScreen();
     }
     setState(() {});
   }
@@ -74,9 +81,9 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
   Future<void> _hangUp() async {
     if (_ending) return;
     _ending = true;
-    _popping = true;
+    // Pop the UI first, then run the fully-guarded teardown without blocking.
+    _popCallScreen();
     unawaited(_service.endCall());
-    if (mounted) Navigator.of(context).maybePop();
   }
 
   String _fmt(Duration d) {

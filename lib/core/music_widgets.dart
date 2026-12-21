@@ -5,6 +5,7 @@ import 'package:flutter/material.dart' hide RepeatMode;
 import 'app_state.dart';
 import 'music_player_service.dart';
 import 'playlist_service.dart';
+import 'track_cover_art.dart';
 import 'v8_widgets.dart';
 import 'widgets.dart';
 
@@ -57,33 +58,12 @@ class PimpoMiniPlayer extends StatelessWidget {
                       padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
                       child: Row(
                         children: <Widget>[
-                          Container(
-                            width: 40,
-                            height: 40,
-                            clipBehavior: Clip.antiAlias,
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(10),
-                              gradient: const LinearGradient(
-                                colors: <Color>[Color(0xFF2563EB), Color(0xFF8B5CF6)],
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                              ),
-                            ),
-                            child: track.artworkUrl.isEmpty
-                                ? Icon(
-                                    track.isRadio ? Icons.radio_rounded : Icons.music_note_rounded,
-                                    size: 21,
-                                    color: Colors.white,
-                                  )
-                                : Image.network(
-                                    track.artworkUrl,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (BuildContext _, Object __, StackTrace? ___) => Icon(
-                                      track.isRadio ? Icons.radio_rounded : Icons.music_note_rounded,
-                                      size: 21,
-                                      color: Colors.white,
-                                    ),
-                                  ),
+                          TrackCoverArt(
+                            url: track.artworkUrl,
+                            title: track.title,
+                            size: 40,
+                            radius: 10,
+                            isRadio: track.isRadio,
                           ),
                           const SizedBox(width: 9),
                           Expanded(
@@ -291,16 +271,8 @@ class _NowPlayingSheet extends StatelessWidget {
                     children: <Widget>[
                       Center(
                         child: Container(
-                          width: 200,
-                          height: 200,
-                          clipBehavior: Clip.antiAlias,
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(20),
-                            gradient: const LinearGradient(
-                              colors: <Color>[Color(0xFF2563EB), Color(0xFF8B5CF6), Color(0xFFF43F5E)],
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                            ),
                             boxShadow: <BoxShadow>[
                               BoxShadow(
                                 color: const Color(0xFF8B5CF6).withValues(alpha: 0.28),
@@ -309,21 +281,14 @@ class _NowPlayingSheet extends StatelessWidget {
                               ),
                             ],
                           ),
-                          child: (track?.artworkUrl ?? '').isNotEmpty
-                              ? Image.network(
-                                  track!.artworkUrl,
-                                  fit: BoxFit.cover,
-                                  errorBuilder: (BuildContext _, Object __, StackTrace? ___) => Icon(
-                                    track.isRadio ? Icons.radio_rounded : Icons.music_note_rounded,
-                                    size: 88,
-                                    color: Colors.white,
-                                  ),
-                                )
-                              : Icon(
-                                  (track?.isRadio ?? false) ? Icons.radio_rounded : Icons.music_note_rounded,
-                                  size: 88,
-                                  color: Colors.white,
-                                ),
+                          child: TrackCoverArt(
+                            url: track?.artworkUrl ?? '',
+                            title: track?.title ?? 'Now Playing',
+                            size: 200,
+                            radius: 20,
+                            isRadio: track?.isRadio ?? false,
+                            iconSize: 88,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 18),

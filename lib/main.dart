@@ -166,6 +166,7 @@ class _PimpoAppState extends State<PimpoApp> {
     if (c.awaitingVerification) return VerifyEmailScreen(controller: c);
     if (!c.isLoggedIn) return AuthScreen(controller: c);
     if (c.accountSyncing) return const AccountLoadingScreen();
+    if (c.bootFailed) return BootErrorScreen(controller: c);
     switch (c.accountStatus) {
       case 'pending':
         return PendingApprovalScreen(controller: c);

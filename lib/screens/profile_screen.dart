@@ -420,7 +420,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: 10),
             Center(
               child: Text(
-                'PIMPO v${c.installedVersion}+22',
+                'PIMPO v${c.installedVersion}+23',
                 style: context.pMono(size: 8.5, color: context.pMuted),
               ),
             ),

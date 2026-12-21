@@ -22,8 +22,12 @@ class RadarScreen extends StatefulWidget {
   State<RadarScreen> createState() => _RadarScreenState();
 }
 
-class _RadarScreenState extends State<RadarScreen> {
+class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin {
   Timer? _ticker;
+  late final AnimationController _sweep = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 4),
+  )..repeat();
 
   PimpoController get controller => widget.controller;
 
@@ -41,6 +45,7 @@ class _RadarScreenState extends State<RadarScreen> {
   @override
   void dispose() {
     _ticker?.cancel();
+    _sweep.dispose();
     controller.setRadarTabActive(false);
     super.dispose();
   }
@@ -200,7 +205,7 @@ class _RadarScreenState extends State<RadarScreen> {
                 ),
               ],
               const SizedBox(height: 12),
-              _RadarScope(controller: controller, entries: entries, onOpenProfile: _openProfile),
+              _RadarScope(controller: controller, entries: entries, onOpenProfile: _openProfile, sweep: _sweep),
               const SizedBox(height: 6),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -415,11 +420,17 @@ String pimpoFormatExactMeters(double? meters) {
 }
 
 class _RadarScope extends StatelessWidget {
-  const _RadarScope({required this.controller, required this.entries, required this.onOpenProfile});
+  const _RadarScope({
+    required this.controller,
+    required this.entries,
+    required this.onOpenProfile,
+    required this.sweep,
+  });
 
   final PimpoController controller;
   final List<(UserProfile, double?)> entries;
   final void Function(BuildContext, UserProfile) onOpenProfile;
+  final Animation<double> sweep;
 
   @override
   Widget build(BuildContext context) {
@@ -437,13 +448,21 @@ class _RadarScope extends StatelessWidget {
             child: Stack(
               clipBehavior: Clip.none,
               children: <Widget>[
-                CustomPaint(
-                  size: Size.square(size),
-                  painter: _RadarPainter(
-                    line: context.pLine,
-                    ring: PimpoColors.cobalt.withValues(alpha: context.pDark ? 0.40 : 0.45),
-                    sweep: PimpoColors.cobalt.withValues(alpha: context.pDark ? 0.12 : 0.14),
-                  ),
+                AnimatedBuilder(
+                  animation: sweep,
+                  builder: (BuildContext context, Widget? _) {
+                    final double angle = sweep.value * 2 * math.pi;
+                    return CustomPaint(
+                      size: Size.square(size),
+                      painter: _RadarPainter(
+                        line: context.pLine,
+                        ring: PimpoColors.cobalt.withValues(alpha: context.pDark ? 0.40 : 0.45),
+                        sweep: PimpoColors.cobalt.withValues(alpha: context.pDark ? 0.12 : 0.14),
+                        sweepAngle: angle,
+                        pulse: 0.5 + 0.5 * math.sin(angle * 2),
+                      ),
+                    );
+                  },
                 ),
                 Positioned(
                   left: 10,
@@ -473,17 +492,33 @@ class _RadarScope extends StatelessWidget {
                     distanceMeters: meters,
                     maxMeters: maxMeters,
                     size: size,
+                    sweep: sweep,
                     onTap: () => onOpenProfile(context, profile),
                   ),
                 Center(
-                  child: Container(
-                    width: 14,
-                    height: 14,
-                    decoration: BoxDecoration(
-                      color: PimpoColors.cobalt,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: context.pBg, width: 3),
-                    ),
+                  child: AnimatedBuilder(
+                    animation: sweep,
+                    builder: (BuildContext context, Widget? _) {
+                      final double pulse = 0.5 + 0.5 * math.sin(sweep.value * 2 * math.pi * 2);
+                      return Container(
+                        width: 14 + pulse * 6,
+                        height: 14 + pulse * 6,
+                        decoration: BoxDecoration(
+                          color: PimpoColors.cobalt.withValues(alpha: 0.25 + pulse * 0.25),
+                          shape: BoxShape.circle,
+                        ),
+                        alignment: Alignment.center,
+                        child: Container(
+                          width: 12,
+                          height: 12,
+                          decoration: BoxDecoration(
+                            color: PimpoColors.mint,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: context.pBg, width: 2.5),
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ),
               ],
@@ -518,6 +553,7 @@ class _RadarDot extends StatelessWidget {
     required this.distanceMeters,
     required this.maxMeters,
     required this.size,
+    required this.sweep,
     required this.onTap,
   });
 
@@ -526,6 +562,7 @@ class _RadarDot extends StatelessWidget {
   final double? distanceMeters;
   final double maxMeters;
   final double size;
+  final Animation<double> sweep;
   final VoidCallback onTap;
 
   @override
@@ -547,16 +584,39 @@ class _RadarDot extends StatelessWidget {
         children: <Widget>[
           GestureDetector(
             onTap: onTap,
-            child: Container(
-              width: 34,
-              height: 34,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: context.pCard,
-                shape: BoxShape.circle,
-                border: Border.all(color: PimpoColors.vermilion, width: 1.5),
-              ),
-              child: Stack(
+            child: AnimatedBuilder(
+              animation: sweep,
+              builder: (BuildContext context, Widget? _) {
+                final double beamAngle = sweep.value * 2 * math.pi;
+                final double pinAngle = (rad - math.pi / 2) % (2 * math.pi);
+                double diff = (beamAngle - pinAngle) % (2 * math.pi);
+                if (diff < 0) diff += 2 * math.pi;
+                final double closeness = math.cos(diff);
+                final double highlight =
+                    closeness > 0.82 ? ((closeness - 0.82) / 0.18).clamp(0.0, 1.0) : 0.0;
+                return Container(
+                  width: 34,
+                  height: 34,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: context.pCard,
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: Color.lerp(PimpoColors.vermilion, PimpoColors.mint, highlight) ??
+                          PimpoColors.vermilion,
+                      width: 1.5 + highlight * 1.2,
+                    ),
+                    boxShadow: highlight > 0
+                        ? <BoxShadow>[
+                            BoxShadow(
+                              color: PimpoColors.mint.withValues(alpha: highlight * 0.65),
+                              blurRadius: 12 * highlight,
+                              spreadRadius: 1.5 * highlight,
+                            ),
+                          ]
+                        : null,
+                  ),
+                  child: Stack(
                 clipBehavior: Clip.none,
                 children: <Widget>[
                   AvatarCircle(
@@ -576,6 +636,8 @@ class _RadarDot extends StatelessWidget {
                   ),
                 ],
               ),
+            );
+              },
             ),
           ),
           const SizedBox(height: 1),
@@ -757,16 +819,25 @@ class _RadarPersonTile extends StatelessWidget {
 }
 
 class _RadarPainter extends CustomPainter {
-  const _RadarPainter({required this.line, required this.ring, required this.sweep});
+  const _RadarPainter({
+    required this.line,
+    required this.ring,
+    required this.sweep,
+    required this.sweepAngle,
+    required this.pulse,
+  });
 
   final Color line;
   final Color ring;
   final Color sweep;
+  final double sweepAngle;
+  final double pulse;
 
   @override
   void paint(Canvas canvas, Size size) {
     final Offset center = Offset(size.width / 2, size.height / 2);
     final double radius = math.min(size.width, size.height) / 2 - 2;
+    final Rect circle = Rect.fromCircle(center: center, radius: radius);
     final Paint border = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1
@@ -775,17 +846,48 @@ class _RadarPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1
       ..color = ring;
+    final Paint axisPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = line.withValues(alpha: 0.55);
+
+    // Range bands: <250 m (inner), 250 m – 2 km (middle), >2 km (outer).
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()..color = PimpoColors.cobalt.withValues(alpha: 0.05),
+    );
     canvas.drawCircle(center, radius, border);
     for (final double factor in <double>[0.33, 0.66]) {
       canvas.drawCircle(center, radius * factor, ringPaint);
     }
-    canvas.drawLine(Offset(center.dx - radius, center.dy), Offset(center.dx + radius, center.dy), border);
-    canvas.drawLine(Offset(center.dx, center.dy - radius), Offset(center.dx, center.dy + radius), border);
-    final Path wedge = Path()
-      ..moveTo(center.dx, center.dy)
-      ..arcTo(Rect.fromCircle(center: center, radius: radius), -0.55, 1.1, false)
-      ..close();
-    canvas.drawPath(wedge, Paint()..color = sweep);
+    // Crosshair axes.
+    canvas.drawLine(Offset(center.dx - radius, center.dy), Offset(center.dx + radius, center.dy), axisPaint);
+    canvas.drawLine(Offset(center.dx, center.dy - radius), Offset(center.dx, center.dy + radius), axisPaint);
+
+    // Rotating 360-degree radar sweep beam.
+    final Paint beam = Paint()
+      ..shader = SweepGradient(
+        colors: <Color>[
+          PimpoColors.mint.withValues(alpha: 0.0),
+          PimpoColors.cobalt.withValues(alpha: 0.18),
+          PimpoColors.cobalt.withValues(alpha: 0.42),
+          PimpoColors.mint.withValues(alpha: 0.62),
+        ],
+        stops: const <double>[0.55, 0.78, 0.94, 1.0],
+        transform: GradientRotation(sweepAngle),
+      ).createShader(circle);
+    canvas.drawCircle(center, radius, beam);
+    final Offset edge = center + Offset(math.cos(sweepAngle), math.sin(sweepAngle)) * radius;
+    canvas.drawLine(
+      center,
+      edge,
+      Paint()
+        ..color = PimpoColors.mint.withValues(alpha: 0.7)
+        ..strokeWidth = 1.6,
+    );
+
+    // Glowing outer rim synced to the sweep.
     canvas.drawCircle(
       center,
       radius,
@@ -793,14 +895,34 @@ class _RadarPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2
         ..shader = SweepGradient(
-          colors: <Color>[PimpoColors.cobalt.withValues(alpha: 0.0), PimpoColors.cobalt.withValues(alpha: 0.65)],
-          stops: const <double>[0.55, 1.0],
-          transform: const GradientRotation(-math.pi / 2),
-        ).createShader(Rect.fromCircle(center: center, radius: radius)),
+          colors: <Color>[
+            PimpoColors.cobalt.withValues(alpha: 0.0),
+            PimpoColors.cobalt.withValues(alpha: 0.65),
+            PimpoColors.mint.withValues(alpha: 0.85),
+          ],
+          stops: const <double>[0.6, 0.95, 1.0],
+          transform: GradientRotation(sweepAngle),
+        ).createShader(circle),
+    );
+
+    // Pulsing center beacon for your live GPS pin.
+    canvas.drawCircle(
+      center,
+      radius * (0.07 + pulse * 0.05),
+      Paint()..color = PimpoColors.mint.withValues(alpha: 0.12 + pulse * 0.14),
+    );
+    canvas.drawCircle(
+      center,
+      5 + pulse * 2,
+      Paint()..color = PimpoColors.cobalt.withValues(alpha: 0.85),
     );
   }
 
   @override
   bool shouldRepaint(covariant _RadarPainter oldDelegate) =>
-      oldDelegate.line != line || oldDelegate.ring != ring || oldDelegate.sweep != sweep;
+      oldDelegate.line != line ||
+      oldDelegate.ring != ring ||
+      oldDelegate.sweep != sweep ||
+      oldDelegate.sweepAngle != sweepAngle ||
+      oldDelegate.pulse != pulse;
 }

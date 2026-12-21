@@ -82,6 +82,7 @@ class CallService extends ChangeNotifier {
   final Set<String> _seenSignalIds = <String>{};
   final Set<String> _handledOfferIds = <String>{};
   Timer? _callTimer;
+  bool _isEnding = false;
 
   CallPhase phase = CallPhase.idle;
   String? callId;
@@ -945,6 +946,7 @@ class CallService extends ChangeNotifier {
   }
 
   Future<void> declineCall(IncomingCall call) async {
+    if (_isEnding) return;
     final String me = _userId ?? '';
     if (me.isNotEmpty) {
       unawaited(_insertSignal(
@@ -952,46 +954,169 @@ class CallService extends ChangeNotifier {
         targetPeerId: call.callerId,
         type: 'decline',
         payload: <String, dynamic>{'from': me},
-      ));
+      ).timeout(const Duration(seconds: 2), onTimeout: () => false).catchError((Object _) => false));
     }
     if (pendingIncoming?.callId == call.callId) pendingIncoming = null;
-    if (callId == call.callId && phase == CallPhase.incoming) {
-      await _cleanup(resetPhase: true, ended: true);
-    }
     onIncomingCancelled?.call(call.callId);
+    if (callId == call.callId && phase == CallPhase.incoming) {
+      _isEnding = true;
+      try {
+        await _teardown(ended: true);
+      } catch (_) {
+      } finally {
+        _isEnding = false;
+      }
+    }
     notifyListeners();
   }
 
   Future<void> endCall() async {
-    final String? activeCallId = callId;
-    final String me = _userId ?? '';
-    if (activeCallId != null && activeCallId.isNotEmpty && me.isNotEmpty) {
-      final List<String> targets = <String>[
-        ..._peerOrder,
-        if (peerId != null && peerId!.isNotEmpty && !_peerOrder.contains(peerId)) peerId!,
-      ];
-      final List<String> participants = _participantIds();
-      for (final String target in targets) {
-        if (target.isEmpty || target == me) continue;
-        unawaited(_insertSignal(
-          targetCallId: activeCallId,
-          targetPeerId: target,
-          type: 'hangup',
-          payload: <String, dynamic>{
-            'from': me,
-            'participants': participants,
-          },
-        ));
+    if (_isEnding) return;
+    _isEnding = true;
+    try {
+      final String? activeCallId = callId;
+      final String me = _userId ?? '';
+      if (activeCallId != null && activeCallId.isNotEmpty && me.isNotEmpty) {
+        final List<String> targets = <String>[
+          ..._peerOrder,
+          if (peerId != null && peerId!.isNotEmpty && !_peerOrder.contains(peerId)) peerId!,
+        ];
+        final List<String> participants = _participantIds();
+        for (final String target in targets) {
+          if (target.isEmpty || target == me) continue;
+          unawaited(_insertSignal(
+            targetCallId: activeCallId,
+            targetPeerId: target,
+            type: 'hangup',
+            payload: <String, dynamic>{
+              'from': me,
+              'participants': participants,
+            },
+          ).timeout(const Duration(seconds: 2), onTimeout: () => false).catchError((Object _) => false));
+        }
       }
+      if (pendingIncoming != null) {
+        pendingIncoming = null;
+        onIncomingCancelled?.call(activeCallId ?? '');
+      }
+      // Clear visible call state immediately so the UI can leave right away.
+      phase = CallPhase.ended;
+      callId = null;
+      peerId = null;
+      notifyListeners();
+      await _teardown(ended: true);
+    } catch (_) {
+    } finally {
+      _isEnding = false;
     }
-    if (pendingIncoming != null) {
-      pendingIncoming = null;
-      onIncomingCancelled?.call(activeCallId ?? '');
+  }
+
+  /// Non-blocking hard teardown: clears call state, then tears down every
+  /// native WebRTC handle in its own try/catch so a stuck or already-closed
+  /// handle can never freeze the UI or leave the call screen stuck.
+  Future<void> forceCleanup() async {
+    if (_isEnding) return;
+    _isEnding = true;
+    try {
+      await _teardown(ended: true);
+    } catch (_) {
+    } finally {
+      _isEnding = false;
+    }
+  }
+
+  Future<void> _safeClosePeer(RTCPeerConnection pc) async {
+    try {
+      pc.onIceCandidate = null;
+    } catch (_) {}
+    try {
+      pc.onTrack = null;
+    } catch (_) {}
+    try {
+      pc.onConnectionState = null;
+    } catch (_) {}
+    try {
+      await pc.close().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    try {
+      await pc.dispose().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+  }
+
+  Future<void> _safeDisposeRenderer(RTCVideoRenderer? renderer) async {
+    if (renderer == null) return;
+    try {
+      renderer.srcObject = null;
+    } catch (_) {}
+    try {
+      await renderer.dispose().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+  }
+
+  Future<void> _safeDisposeStream(MediaStream? stream) async {
+    if (stream == null) return;
+    List<MediaStreamTrack> tracks = const <MediaStreamTrack>[];
+    try {
+      tracks = stream.getTracks();
+    } catch (_) {}
+    for (final MediaStreamTrack track in tracks) {
+      try {
+        await track.stop().timeout(const Duration(seconds: 2));
+      } catch (_) {}
     }
     try {
-      await _cleanup(ended: true).timeout(const Duration(seconds: 3));
+      await stream.dispose().timeout(const Duration(seconds: 2));
     } catch (_) {}
-    notifyListeners();
+  }
+
+  Future<void> _teardown({bool ended = true}) async {
+    try {
+      _callTimer?.cancel();
+    } catch (_) {}
+    _callTimer = null;
+    final Map<String, RTCPeerConnection> peers = Map<String, RTCPeerConnection>.from(_peers);
+    _peers.clear();
+    final List<RTCVideoRenderer> remoteRenderers =
+        List<RTCVideoRenderer>.from(_remoteRenderers.values);
+    _remoteRenderers.clear();
+    final List<MediaStream> remoteStreams = List<MediaStream>.from(_remoteStreams.values);
+    _remoteStreams.clear();
+    final MediaStream? local = _localStream;
+    _localStream = null;
+    final RTCVideoRenderer? localRenderer = _localRenderer;
+    _localRenderer = null;
+    _renderersInitialized = false;
+    _pendingIce.clear();
+    _remoteDescSet.clear();
+    _peerNames.clear();
+    _peerMuted.clear();
+    _peerOrder.clear();
+    muted = false;
+    connectedAt = null;
+    pendingIncoming = null;
+    phase = ended ? CallPhase.ended : CallPhase.idle;
+    callId = null;
+    peerId = null;
+    if (!ended) peerName = '';
+    for (final RTCPeerConnection pc in peers.values) {
+      await _safeClosePeer(pc);
+    }
+    for (final RTCVideoRenderer renderer in remoteRenderers) {
+      await _safeDisposeRenderer(renderer);
+    }
+    for (final MediaStream stream in remoteStreams) {
+      await _safeDisposeStream(stream);
+    }
+    await _safeDisposeStream(local);
+    await _safeDisposeRenderer(localRenderer);
+    try {
+      await SupabaseService.unsubscribeCallSignals().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    try {
+      if (_listening && (_userId ?? '').isNotEmpty) {
+        SupabaseService.subscribeCallSignals(userId: _userId!, onSignal: _onSignalRow);
+      }
+    } catch (_) {}
   }
 
   void toggleMute() {
@@ -1105,7 +1230,9 @@ class CallService extends ChangeNotifier {
   }
 
   Future<void> _cleanup({bool resetPhase = true, bool ended = false}) async {
-    _callTimer?.cancel();
+    try {
+      _callTimer?.cancel();
+    } catch (_) {}
     _callTimer = null;
     final Map<String, RTCPeerConnection> peers = Map<String, RTCPeerConnection>.from(_peers);
     _peers.clear();
@@ -1132,18 +1259,19 @@ class CallService extends ChangeNotifier {
       callId = null;
       peerId = null;
       if (!ended) peerName = '';
+      notifyListeners();
     }
     for (final RTCPeerConnection pc in peers.values) {
-      await _closePeer(pc);
+      await _safeClosePeer(pc);
     }
     for (final RTCVideoRenderer renderer in remoteRenderers) {
-      await _disposeRenderer(renderer);
+      await _safeDisposeRenderer(renderer);
     }
     for (final MediaStream stream in remoteStreams) {
-      await _disposeStream(stream);
+      await _safeDisposeStream(stream);
     }
-    await _disposeStream(local);
-    await _disposeRenderer(localRenderer);
+    await _safeDisposeStream(local);
+    await _safeDisposeRenderer(localRenderer);
     try {
       await SupabaseService.unsubscribeCallSignals().timeout(const Duration(seconds: 2));
     } catch (_) {}
