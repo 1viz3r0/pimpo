@@ -11,6 +11,8 @@ import '../core/theme.dart';
 import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
+import '../features/v1_pack/comms_pack.dart';
+import '../features/v1_pack/safety_privacy_pack.dart';
 import 'chats_screen.dart';
 
 /// v0.9.5 Home: public Hangout Drops, 60-char Vibe Notes, feed and deep links.
@@ -316,7 +318,7 @@ Future<void> _composeHangout(BuildContext context, PimpoController controller) a
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (BuildContext sheetContext) => const _DropComposer(),
+    builder: (BuildContext sheetContext) => _DropComposer(controller: controller),
   );
   if (result == null) return;
   final HangoutDrop? drop = await controller.createHangoutDrop(
@@ -685,7 +687,7 @@ class _HangoutDropsSection extends StatelessWidget {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (BuildContext sheetContext) => _DropComposer(drop: drop),
+      builder: (BuildContext sheetContext) => _DropComposer(drop: drop, controller: controller),
     );
     if (result == null) return;
     final bool ok = await controller.editHangoutDrop(
@@ -881,13 +883,29 @@ class _DropHeroCard extends StatelessWidget {
                 height: 34,
                 fontSize: 10.5,
                 onTap: () async {
-                  final bool ok = await controller.toggleHangoutJoin(drop.id);
-                  if (context.mounted) {
-                    showPimpoToast(context, ok ? (joined ? 'You are out.' : 'You are in.') : 'Could not update hangout.', coral: !ok);
+                  if (!joined) {
+                    final bool ok = await controller.toggleHangoutJoin(drop.id);
+                    if (!ok) {
+                      if (context.mounted) {
+                        showPimpoToast(context, 'Could not update hangout.', coral: true);
+                      }
+                      return;
+                    }
                   }
+                  if (context.mounted) await openHangoutChat(context, controller, drop);
                 },
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          V8PillButton(
+            label: 'Group Chat',
+            icon: Icons.forum_rounded,
+            color: PimpoColors.violet,
+            height: 34,
+            fontSize: 10.5,
+            expand: true,
+            onTap: () => unawaited(openHangoutChat(context, controller, drop)),
           ),
           const SizedBox(height: 8),
           _HangoutAttendees(
@@ -1007,13 +1025,29 @@ class _DropCard extends StatelessWidget {
                 height: 30,
                 fontSize: 10,
                 onTap: () async {
-                  final bool ok = await controller.toggleHangoutJoin(drop.id);
-                  if (context.mounted) {
-                    showPimpoToast(context, ok ? (joined ? 'You are out.' : 'You are in.') : 'Could not update hangout.', coral: !ok);
+                  if (!joined) {
+                    final bool ok = await controller.toggleHangoutJoin(drop.id);
+                    if (!ok) {
+                      if (context.mounted) {
+                        showPimpoToast(context, 'Could not update hangout.', coral: true);
+                      }
+                      return;
+                    }
                   }
+                  if (context.mounted) await openHangoutChat(context, controller, drop);
                 },
               ),
             ],
+          ),
+          const SizedBox(height: 7),
+          V8PillButton(
+            label: 'Group Chat',
+            icon: Icons.forum_rounded,
+            color: PimpoColors.violet,
+            height: 30,
+            fontSize: 10,
+            expand: true,
+            onTap: () => unawaited(openHangoutChat(context, controller, drop)),
           ),
           const SizedBox(height: 7),
           _HangoutAttendees(
@@ -1028,9 +1062,10 @@ class _DropCard extends StatelessWidget {
 }
 
 class _DropComposer extends StatefulWidget {
-  const _DropComposer({this.drop});
+  const _DropComposer({this.drop, this.controller});
 
   final HangoutDrop? drop;
+  final PimpoController? controller;
 
   @override
   State<_DropComposer> createState() => _DropComposerState();
@@ -1119,6 +1154,18 @@ class _DropComposerState extends State<_DropComposer> {
                           onTap: () => setState(() => _ttl = hours),
                         ),
                     ],
+                  ),
+                ],
+                if (widget.controller != null) ...<Widget>[
+                  const SizedBox(height: 12),
+                  V8PillButton(
+                    label: 'Walk Me Home',
+                    icon: Icons.directions_walk_rounded,
+                    color: PimpoColors.violet,
+                    height: 36,
+                    fontSize: 10.5,
+                    expand: true,
+                    onTap: () => unawaited(showWalkMeHomeSheet(context, widget.controller!)),
                   ),
                 ],
                 const SizedBox(height: 14),

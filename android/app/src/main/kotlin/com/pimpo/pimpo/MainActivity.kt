@@ -4,17 +4,26 @@ import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
+import android.content.DialogInterface
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -29,7 +38,13 @@ class MainActivity : FlutterActivity() {
 
     private var pendingMp3Result: MethodChannel.Result? = null
     private var keepAliveChannel: MethodChannel? = null
+    private var nativeChannel: MethodChannel? = null
     private var mediaReceiver: BroadcastReceiver? = null
+    private var shakeChannel: MethodChannel? = null
+    private var shakeSensorManager: SensorManager? = null
+    private var shakeListener: SensorEventListener? = null
+    private var lastShakeAt: Long = 0L
+    private var biometricInFlight: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,6 +52,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        stopShakeListener()
         val receiver = mediaReceiver
         mediaReceiver = null
         if (receiver != null) {
@@ -46,7 +62,117 @@ class MainActivity : FlutterActivity() {
             }
         }
         keepAliveChannel = null
+        nativeChannel = null
+        shakeChannel = null
+        try {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } catch (_: Exception) {
+        }
         super.onDestroy()
+    }
+
+    private fun startShakeListener(): Boolean {
+        if (shakeListener != null) return true
+        val manager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return false
+        val sensor = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return false
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent?) {
+                val values = event?.values ?: return
+                if (values.size < 3) return
+                val gx = values[0] / SensorManager.GRAVITY_EARTH
+                val gy = values[1] / SensorManager.GRAVITY_EARTH
+                val gz = values[2] / SensorManager.GRAVITY_EARTH
+                val gForce = kotlin.math.sqrt((gx * gx + gy * gy + gz * gz).toDouble()).toFloat()
+                if (gForce > 2.3f) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastShakeAt > 1600L) {
+                        lastShakeAt = now
+                        try {
+                            shakeChannel?.invokeMethod("onDeviceShake", null)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+            }
+        }
+        try {
+            manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+        } catch (_: Exception) {
+            return false
+        }
+        shakeSensorManager = manager
+        shakeListener = listener
+        return true
+    }
+
+    private fun stopShakeListener() {
+        val listener = shakeListener
+        val manager = shakeSensorManager
+        shakeListener = null
+        shakeSensorManager = null
+        if (listener != null && manager != null) {
+            try {
+                manager.unregisterListener(listener)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun authenticateBiometric(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            result.success(false)
+            return
+        }
+        if (biometricInFlight) {
+            result.success(false)
+            return
+        }
+        biometricInFlight = true
+        var settled = false
+        fun finish(ok: Boolean) {
+            if (settled) return
+            settled = true
+            biometricInFlight = false
+            try {
+                result.success(ok)
+            } catch (_: Exception) {
+            }
+        }
+        try {
+            val executor = mainExecutor
+            val prompt = BiometricPrompt.Builder(this)
+                .setTitle("Unlock Pimpo")
+                .setSubtitle("Confirm it's you to continue")
+                .setNegativeButton(
+                    "Use PIN",
+                    executor,
+                    DialogInterface.OnClickListener { _, _ -> finish(false) }
+                )
+                .build()
+            prompt.authenticate(
+                CancellationSignal(),
+                executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(
+                        authResult: BiometricPrompt.AuthenticationResult?
+                    ) {
+                        finish(true)
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                        finish(false)
+                    }
+
+                    override fun onAuthenticationFailed() {
+                    }
+                }
+            )
+        } catch (_: Exception) {
+            finish(false)
+        }
     }
 
     private fun registerMediaReceiver() {
@@ -386,6 +512,67 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             } catch (error: Exception) {
+                try {
+                    result.success(false)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        val native = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pimpo/native")
+        nativeChannel = native
+        shakeChannel = native
+        native.setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "authenticateBiometric" -> authenticateBiometric(result)
+                    "setKeepScreenOn" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        if (enabled) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        result.success(true)
+                    }
+                    "startShakeListener" -> result.success(startShakeListener())
+                    "stopShakeListener" -> {
+                        stopShakeListener()
+                        result.success(true)
+                    }
+                    "updateHomeWidget" -> {
+                        val title = call.argument<String>("title") ?: "Pimpo"
+                        val subtitle = call.argument<String>("subtitle") ?: "Tap to open Pimpo"
+                        val status = call.argument<String>("status") ?: ""
+                        val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                        prefs.edit()
+                            .putString("flutter.pimpo_w_title", title)
+                            .putString("flutter.pimpo_w_sub", subtitle)
+                            .putString("flutter.pimpo_w_status", status)
+                            .apply()
+                        try {
+                            sendBroadcast(
+                                Intent(PimpoWidgetProvider.ACTION_WIDGET_UPDATE).setPackage(packageName)
+                            )
+                        } catch (_: Exception) {
+                        }
+                        result.success(true)
+                    }
+                    "setScreenSharing" -> {
+                        val sharing = call.argument<Boolean>("sharing") ?: false
+                        try {
+                            val intent = Intent(this, PimpoKeepAliveService::class.java).apply {
+                                action = PimpoKeepAliveService.ACTION_SCREEN_SHARE
+                                putExtra(PimpoKeepAliveService.EXTRA_SHARING, sharing)
+                            }
+                            startKeepAliveIntent(intent)
+                        } catch (_: Exception) {
+                        }
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (_: Exception) {
                 try {
                     result.success(false)
                 } catch (_: Exception) {

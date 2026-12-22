@@ -9,6 +9,7 @@ import '../core/theme.dart';
 import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
+import '../features/v1_pack/safety_privacy_pack.dart';
 import 'chats_screen.dart';
 import 'qr_screen.dart';
 
@@ -170,6 +171,21 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                               showPimpoToast(context, 'Could not get location. Check permissions.', coral: true);
                             }
                           },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  Expanded(child: V1LocationChip(controller: controller)),
+                  const SizedBox(width: 8),
+                  V8PillButton(
+                    label: 'Walk Me Home',
+                    icon: Icons.directions_walk_rounded,
+                    color: PimpoColors.violet,
+                    height: 34,
+                    fontSize: 10,
+                    onTap: () => unawaited(showWalkMeHomeSheet(context, controller)),
                   ),
                 ],
               ),

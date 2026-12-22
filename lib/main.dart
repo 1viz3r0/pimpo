@@ -20,6 +20,8 @@ import 'core/theme.dart';
 import 'core/update_checker.dart';
 import 'core/v8_widgets.dart';
 import 'core/widgets.dart';
+import 'features/v1_pack/chill_social_pack.dart';
+import 'features/v1_pack/safety_privacy_pack.dart';
 import 'screens/activity_screen.dart';
 import 'screens/auth_screens.dart';
 import 'screens/call_screen.dart';
@@ -97,6 +99,13 @@ class _PimpoAppState extends State<PimpoApp> {
     widget.controller.addListener(_onController);
     MusicPlayerService.instance.bind(widget.controller);
     NotificationService.setOnTap(_handleNotificationTap);
+    unawaited(V1SafetyService.instance.bind(widget.controller));
+    unawaited(V1ChillService.instance.bind(widget.controller));
+    V1Native.onDeviceShake = () {
+      final BuildContext? ctx = pimpoNavigatorKey.currentContext;
+      if (ctx == null || !ctx.mounted || !widget.controller.isLoggedIn) return;
+      unawaited(showShakeConnectSheet(ctx, widget.controller));
+    };
   }
 
   void _handleNotificationTap(String payload) {
@@ -118,6 +127,7 @@ class _PimpoAppState extends State<PimpoApp> {
   void dispose() {
     widget.controller.removeListener(_onController);
     NotificationService.setOnTap(null);
+    V1Native.onDeviceShake = null;
     super.dispose();
   }
 
@@ -157,14 +167,16 @@ class _PimpoAppState extends State<PimpoApp> {
           data: MediaQuery.of(context).copyWith(
             textScaler: TextScaler.linear(c.fontScale),
           ),
-          child: NotificationBannerHost(
-            onOpen: (NotificationBannerData data) {
-              final BuildContext? ctx = pimpoNavigatorKey.currentContext;
-              if (ctx != null && ctx.mounted && c.isLoggedIn) {
-                unawaited(handleNotificationPayload(ctx, c, data.payload));
-              }
-            },
-            child: child ?? const SizedBox.shrink(),
+          child: V1AppLockGate(
+            child: NotificationBannerHost(
+              onOpen: (NotificationBannerData data) {
+                final BuildContext? ctx = pimpoNavigatorKey.currentContext;
+                if (ctx != null && ctx.mounted && c.isLoggedIn) {
+                  unawaited(handleNotificationPayload(ctx, c, data.payload));
+                }
+              },
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
         );
       },
@@ -222,6 +234,7 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(V1Native.startShakeListener());
     final CallService calls = CallService.instance;
     calls.onIncomingCall = _handleIncomingCall;
     calls.onIncomingCancelled = _handleIncomingCancelled;
@@ -247,6 +260,7 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(V1Native.stopShakeListener());
     final CallService calls = CallService.instance;
     calls.onIncomingCall = null;
     calls.onIncomingCancelled = null;
@@ -256,6 +270,7 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    V1SafetyService.instance.onLifecycle(state);
     widget.controller.onAppLifecycleChanged(state);
     if (state == AppLifecycleState.resumed) {
       final IncomingCall? pending = CallService.instance.pendingIncoming;
@@ -403,6 +418,7 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
                     onAction: c.profileSyncing ? null : () => c.retryProfileSync(),
                   ),
                 ),
+              WalkMeHomeBanner(controller: c),
               Expanded(child: _pages[tab]!),
               PimpoMiniPlayer(controller: c),
               _BottomNav(controller: c),

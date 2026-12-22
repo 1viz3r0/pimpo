@@ -15,6 +15,7 @@ import '../core/track_cover_art.dart';
 import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
+import '../features/v1_pack/chill_social_pack.dart';
 
 /// Pimpo Chill: multi-library music hub with Discover, Live Radio, My Phone,
 /// Downloads and Playlists. Zero third-party brand names in the UI.
@@ -596,6 +597,7 @@ class _ChillScreenState extends State<ChillScreen> {
         downloading: downloads.isDownloading(track.id),
         downloadProgress: downloads.progressFor(track.id),
         onTap: () => unawaited(_play(track)),
+        onLongPress: () => unawaited(showChillTrackActions(context, widget.controller, track)),
         onAdd: () => unawaited(showAddToPlaylistSheet(context, track)),
         onDownload: canDownload ? () => unawaited(_downloadTrack(track)) : null,
         onRemove: onRemove,
@@ -640,6 +642,12 @@ class _ChillScreenState extends State<ChillScreen> {
           _errorCard(context, error, _loadDiscover),
           const SizedBox(height: 8),
         ],
+        if (searching)
+          V1SaveSearchButton(
+            controller: widget.controller,
+            tracks: list,
+            query: _query,
+          ),
         for (final MusicTrack track in list) _trackTile(context, track, player),
       ],
     ];
@@ -971,6 +979,8 @@ class _ChillScreenState extends State<ChillScreen> {
                   ],
                 ),
               ),
+              const SizedBox(height: 10),
+              V1ChillPills(controller: widget.controller),
               if (current != null) ...<Widget>[
                 const SizedBox(height: 10),
                 InkWell(
@@ -1421,6 +1431,7 @@ class _ChillTrackTile extends StatelessWidget {
     required this.decoration,
     required this.onTap,
     required this.onAdd,
+    this.onLongPress,
     this.badgeOverride,
     this.onDownload,
     this.onRemove,
@@ -1435,6 +1446,7 @@ class _ChillTrackTile extends StatelessWidget {
   final BoxDecoration decoration;
   final VoidCallback onTap;
   final VoidCallback onAdd;
+  final VoidCallback? onLongPress;
   final String? badgeOverride;
   final VoidCallback? onDownload;
   final VoidCallback? onRemove;
@@ -1487,6 +1499,7 @@ class _ChillTrackTile extends StatelessWidget {
     return InkWell(
       borderRadius: BorderRadius.circular(16),
       onTap: onTap,
+      onLongPress: onLongPress,
       child: Container(
         padding: const EdgeInsets.fromLTRB(9, 8, 5, 8),
         decoration: decoration,

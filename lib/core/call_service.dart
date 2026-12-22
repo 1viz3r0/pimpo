@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -52,6 +53,48 @@ class CallTarget {
   final String name;
 }
 
+class RTCRtpConnectionEntry {
+  const RTCRtpConnectionEntry(this.sender);
+  final RTCRtpSender? sender;
+}
+
+/// v1.0.0 in-call FX: emoji reactions and generated soundboard clips shared
+/// over the existing `call_signals` channel.
+class CallFx {
+  CallFx({
+    required this.kind,
+    this.emoji = '',
+    this.label = '',
+    this.wav,
+    this.from = '',
+  });
+
+  CallFx.reaction(this.emoji, {this.from = ''})
+      : kind = 'reaction',
+        label = '',
+        wav = null;
+
+  CallFx.sound({required this.label, this.wav, this.from = ''})
+      : kind = 'sound',
+        emoji = '';
+
+  final String kind;
+  final String emoji;
+  final String label;
+  final Uint8List? wav;
+  final String from;
+
+  bool get isReaction => kind == 'reaction';
+
+  Map<String, dynamic> toPayload() => <String, dynamic>{
+        'kind': kind,
+        if (emoji.isNotEmpty) 'emoji': emoji,
+        if (label.isNotEmpty) 'label': label,
+        if (wav != null && wav!.isNotEmpty) 'wav': base64Encode(wav!),
+        if (from.isNotEmpty) 'name': from,
+      };
+}
+
 /// $0-budget multi-party voice/video calling: WebRTC media + Google STUN +
 /// Supabase Realtime signaling through the `call_signals` table. A single
 /// `call_id` powers multiple peer connections (star topology from the adder)
@@ -85,7 +128,11 @@ class CallService extends ChangeNotifier {
 
   MediaStream? _localStream;
   final Map<String, RTCPeerConnection> _peers = <String, RTCPeerConnection>{};
+  final Map<RTCPeerConnection, RTCRtpSender?> _videoSenders = <RTCPeerConnection, RTCRtpSender?>{};
   final Map<String, MediaStream> _remoteStreams = <String, MediaStream>{};
+  final StreamController<CallFx> _fxController = StreamController<CallFx>.broadcast();
+  MediaStream? _screenStream;
+  bool screenSharing = false;
   final Map<String, List<RTCIceCandidate>> _pendingIce = <String, List<RTCIceCandidate>>{};
   final Map<String, bool> _remoteDescSet = <String, bool>{};
   final Map<String, String> _peerNames = <String, String>{};
@@ -252,6 +299,10 @@ class CallService extends ChangeNotifier {
 
   bool get hasRemoteVideo =>
       _remoteStreams.values.any((MediaStream s) => s.getVideoTracks().isNotEmpty);
+
+  Stream<CallFx> get fxStream => _fxController.stream;
+
+  bool get canShareScreen => inCall && isVideo && _videoSenders.isNotEmpty;
 
   /// v0.9.6: before opening the QR camera, stop any lingering WebRTC local
   /// video track when no call is active so CameraX can start cleanly.
@@ -432,7 +483,139 @@ class CallService extends ChangeNotifier {
           _peerMuted[from] = payload['muted'] == true;
           notifyListeners();
         }
+      case 'call_fx':
+        _handleCallFx(payload);
     }
+  }
+
+  void _handleCallFx(Map<String, dynamic> payload) {
+    if (!inCall) return;
+    final String kind = (payload['kind'] ?? 'reaction').toString();
+    final String emoji = (payload['emoji'] ?? '').toString();
+    final String label = (payload['label'] ?? '').toString();
+    final String from = (payload['name'] ?? '').toString();
+    Uint8List? wav;
+    final String rawWav = (payload['wav'] ?? '').toString();
+    if (rawWav.isNotEmpty) {
+      try {
+        wav = base64Decode(rawWav);
+      } catch (_) {}
+    }
+    if (kind == 'sound') {
+      if (label.isEmpty && wav == null) return;
+      _emitFx(CallFx.sound(label: label, wav: wav, from: from));
+    } else if (emoji.isNotEmpty) {
+      _emitFx(CallFx.reaction(emoji, from: from));
+    }
+  }
+
+  void _emitFx(CallFx fx) {
+    if (!_fxController.isClosed) _fxController.add(fx);
+    notifyListeners();
+  }
+
+  Future<void> sendCallFx(CallFx fx) async {
+    if (!inCall) return;
+    final CallFx local = CallFx(
+      kind: fx.kind,
+      emoji: fx.emoji,
+      label: fx.label,
+      wav: fx.wav,
+      from: fx.from.isEmpty ? (_selfName ?? 'You') : fx.from,
+    );
+    _emitFx(local);
+    final Map<String, dynamic> payload = fx.toPayload();
+    payload['from'] = _userId ?? '';
+    if (fx.from.isEmpty && (_selfName ?? '').isNotEmpty) payload['name'] = _selfName;
+    final List<String> targets = List<String>.from(_peerOrder);
+    if (peerId != null && peerId!.isNotEmpty && !targets.contains(peerId)) {
+      targets.add(peerId!);
+    }
+    for (final String target in targets) {
+      if (target.isEmpty || target == _userId) continue;
+      unawaited(_sendSignal(targetPeerId: target, type: 'call_fx', payload: payload));
+    }
+  }
+
+  Future<bool> toggleScreenShare() async {
+    if (!inCall) return false;
+    if (screenSharing) {
+      await stopScreenShare();
+      return true;
+    }
+    if (!canShareScreen) {
+      lastError = 'Start a video call to share your screen.';
+      notifyListeners();
+      return false;
+    }
+    MediaStream? display;
+    try {
+      display = await navigator.mediaDevices
+          .getDisplayMedia(<String, dynamic>{'video': true, 'audio': false})
+          .timeout(const Duration(seconds: 12));
+      final List<MediaStreamTrack> tracks = display.getVideoTracks();
+      if (tracks.isEmpty) {
+        await _safeDisposeStream(display);
+        return false;
+      }
+      _screenStream = display;
+      for (final RTCRtpConnectionEntry entry in _videoSenderEntries()) {
+        final RTCRtpSender? sender = entry.sender;
+        if (sender == null) continue;
+        try {
+          await sender.replaceTrack(tracks.first);
+        } catch (_) {}
+      }
+      screenSharing = true;
+      lastError = null;
+      unawaited(_setNativeScreenSharing(true));
+      notifyListeners();
+      return true;
+    } catch (_) {
+      if (display != null) await _safeDisposeStream(display);
+      screenSharing = false;
+      lastError = 'Screen share is unavailable on this device.';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  Future<void> stopScreenShare() async {
+    if (!screenSharing && _screenStream == null) return;
+    screenSharing = false;
+    MediaStreamTrack? cameraTrack;
+    final MediaStream? local = _localStream;
+    if (local != null) {
+      final List<MediaStreamTrack> vids = local.getVideoTracks();
+      if (vids.isNotEmpty) cameraTrack = vids.first;
+    }
+    for (final RTCRtpConnectionEntry entry in _videoSenderEntries()) {
+      final RTCRtpSender? sender = entry.sender;
+      if (sender == null) continue;
+      try {
+        await sender.replaceTrack(cameraTrack);
+      } catch (_) {}
+    }
+    final MediaStream? display = _screenStream;
+    _screenStream = null;
+    await _safeDisposeStream(display);
+    unawaited(_setNativeScreenSharing(false));
+    notifyListeners();
+  }
+
+  Future<void> _setNativeScreenSharing(bool sharing) async {
+    try {
+      await const MethodChannel('pimpo/native')
+          .invokeMethod<bool>('setScreenSharing', <String, dynamic>{'sharing': sharing})
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {}
+  }
+
+  List<RTCRtpConnectionEntry> _videoSenderEntries() {
+    return <RTCRtpConnectionEntry>[
+      for (final MapEntry<RTCPeerConnection, RTCRtpSender?> e in _videoSenders.entries)
+        if (_peers.containsValue(e.key)) RTCRtpConnectionEntry(e.value),
+    ];
   }
 
   void _handleOffer(
@@ -668,8 +851,18 @@ class CallService extends ChangeNotifier {
   Future<void> _addLocalTracks(RTCPeerConnection pc) async {
     final MediaStream? stream = _localStream;
     if (stream == null) return;
+    final List<MediaStreamTrack> screenTracks =
+        screenSharing ? (_screenStream?.getVideoTracks() ?? const <MediaStreamTrack>[]) : const <MediaStreamTrack>[];
     for (final MediaStreamTrack track in stream.getTracks()) {
-      await pc.addTrack(track, stream);
+      final RTCRtpSender sender = await pc.addTrack(track, stream);
+      if (track.kind == 'video') {
+        _videoSenders[pc] = sender;
+        if (screenTracks.isNotEmpty) {
+          try {
+            await sender.replaceTrack(screenTracks.first);
+          } catch (_) {}
+        }
+      }
     }
   }
 
@@ -1361,6 +1554,10 @@ class CallService extends ChangeNotifier {
     final RTCVideoRenderer? localRenderer = _localRenderer;
     _localRenderer = null;
     _renderersInitialized = false;
+    await stopScreenShare();
+    _screenStream = null;
+    screenSharing = false;
+    _videoSenders.clear();
     _pendingIce.clear();
     _remoteDescSet.clear();
     _peerNames.clear();
@@ -1461,6 +1658,7 @@ class CallService extends ChangeNotifier {
   }
 
   Future<void> _closePeer(RTCPeerConnection pc) async {
+    _videoSenders.remove(pc);
     pc.onIceCandidate = null;
     pc.onTrack = null;
     pc.onConnectionState = null;
@@ -1531,6 +1729,10 @@ class CallService extends ChangeNotifier {
     final RTCVideoRenderer? localRenderer = _localRenderer;
     _localRenderer = null;
     _renderersInitialized = false;
+    await stopScreenShare();
+    _screenStream = null;
+    screenSharing = false;
+    _videoSenders.clear();
     _pendingIce.clear();
     _remoteDescSet.clear();
     _peerNames.clear();

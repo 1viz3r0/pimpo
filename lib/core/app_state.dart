@@ -22,6 +22,7 @@ import 'notification_service.dart';
 import 'profile_cache_service.dart';
 import 'supabase_service.dart';
 import 'update_checker.dart';
+import '../features/v1_pack/safety_privacy_pack.dart';
 
 String pimpoNormalizePresenceMode(Object? raw, {String fallback = 'online'}) {
   final String value = (raw ?? '').toString().trim().toLowerCase();
@@ -29,6 +30,51 @@ String pimpoNormalizePresenceMode(Object? raw, {String fallback = 'online'}) {
   if (value == 'offline' || value == 'inactive') return 'offline';
   if (value == 'online' || value == 'active') return 'online';
   return fallback;
+}
+
+Map<String, dynamic>? _v1MapOrNull(Object? raw) {
+  if (raw is Map) return Map<String, dynamic>.from(raw);
+  if (raw is String && raw.trim().startsWith('{')) {
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+    } catch (_) {}
+  }
+  return null;
+}
+
+String _normalizeV1Precision(Object? raw) {
+  final String value = (raw ?? '').toString().trim().toLowerCase();
+  if (value == 'fuzzy' || value == 'hidden') return value;
+  return 'exact';
+}
+
+List<String> _v1StringList(Object? raw) {
+  final List<String> items = <String>[];
+  void add(String value) {
+    final String clean = value.trim();
+    if (clean.isEmpty) return;
+    if (!items.contains(clean)) items.add(clean);
+  }
+  if (raw is List) {
+    for (final Object? item in raw) {
+      add(item?.toString() ?? '');
+    }
+  } else if (raw is String && raw.trim().startsWith('[')) {
+    try {
+      final Object? decoded = jsonDecode(raw);
+      if (decoded is List) {
+        for (final Object? item in decoded) {
+          add(item?.toString() ?? '');
+        }
+      }
+    } catch (_) {}
+  } else if (raw != null) {
+    for (final String part in raw.toString().split(RegExp(r'[,\n;]'))) {
+      add(part);
+    }
+  }
+  return items.take(300).toList();
 }
 
 /// Canonical share link for a room. Join accepts this link or the raw room id.
@@ -119,6 +165,11 @@ class UserProfile {
     this.dailyActiveSec = 0,
     this.dailyListenSec = 0,
     this.streakDays = 0,
+    this.anthemJson,
+    this.badges = const <String>[],
+    this.ghostedIds = const <String>[],
+    this.hiddenChatIds = const <String>[],
+    this.locationPrecision = 'exact',
   });
 
   final String id;
@@ -152,6 +203,11 @@ class UserProfile {
   int dailyActiveSec;
   int dailyListenSec;
   int streakDays;
+  Map<String, dynamic>? anthemJson;
+  List<String> badges;
+  List<String> ghostedIds;
+  List<String> hiddenChatIds;
+  String locationPrecision;
 
   static UserProfile? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -228,6 +284,11 @@ class UserProfile {
       dailyActiveSec: parseInt(m['daily_active_sec'] ?? m['dailyActiveSec']),
       dailyListenSec: parseInt(m['daily_listen_sec'] ?? m['dailyListenSec']),
       streakDays: parseInt(m['streak_days'] ?? m['streakDays']),
+      anthemJson: _v1MapOrNull(m['anthem_json'] ?? m['anthemJson']),
+      badges: _v1StringList(m['badges']),
+      ghostedIds: _v1StringList(m['ghosted_ids'] ?? m['ghostedIds']),
+      hiddenChatIds: _v1StringList(m['hidden_chat_ids'] ?? m['hiddenChatIds']),
+      locationPrecision: _normalizeV1Precision(m['location_precision'] ?? m['locationPrecision']),
     );
   }
 
@@ -936,6 +997,10 @@ class CircleMessage {
     this.audioBase64,
     this.audioUrl,
     this.audioDurationMs,
+    this.msgType = 'text',
+    this.metaJson,
+    this.replyToId,
+    this.replyPreview,
     Map<String, int>? reactions,
     Set<String>? myReactions,
   })  : reactions = reactions ?? <String, int>{},
@@ -962,6 +1027,10 @@ class CircleMessage {
   String? audioBase64;
   String? audioUrl;
   int? audioDurationMs;
+  final String msgType;
+  Map<String, dynamic>? metaJson;
+  final String? replyToId;
+  String? replyPreview;
   final Map<String, int> reactions;
   final Set<String> myReactions;
   DeliveryState delivery;
@@ -1760,8 +1829,11 @@ class PimpoController extends ChangeNotifier {
   /// v0.9.6: ALL GPS-active users (radar_visible != false, valid non-zero
   /// coordinates) sorted strictly closest -> farthest by exact meters.
   List<UserProfile> get radarProfiles {
+    final List<String> myGhosted = profiles[selfId]?.ghostedIds ?? const <String>[];
     final List<UserProfile> list = profiles.values.where((UserProfile p) {
       if (p.id == selfId || p.id == identity.id) return false;
+      if (p.locationPrecision == 'hidden') return false;
+      if (myGhosted.contains(p.id) || p.ghostedIds.contains(selfId)) return false;
       if (!_validRadarCoord(p.lat, p.lng)) return false;
       return true;
     }).toList();
@@ -1779,8 +1851,11 @@ class PimpoController extends ChangeNotifier {
   /// v0.9.6: every remaining user (location off / radar hidden / no GPS yet).
   List<UserProfile> get otherRadarProfiles {
     final Set<String> located = radarProfiles.map((UserProfile p) => p.id).toSet();
+    final List<String> myGhosted = profiles[selfId]?.ghostedIds ?? const <String>[];
     final List<UserProfile> list = profiles.values.where((UserProfile p) {
       if (p.id == selfId || p.id == identity.id) return false;
+      if (p.locationPrecision == 'hidden') return false;
+      if (myGhosted.contains(p.id) || p.ghostedIds.contains(selfId)) return false;
       return !located.contains(p.id);
     }).toList();
     list.sort((UserProfile a, UserProfile b) =>
@@ -1967,6 +2042,11 @@ class PimpoController extends ChangeNotifier {
       dailyActiveSec: dailyActiveSec,
       dailyListenSec: dailyListenSec,
       streakDays: streakDays,
+      anthemJson: loadedOwn?.anthemJson,
+      badges: loadedOwn?.badges ?? const <String>[],
+      ghostedIds: loadedOwn?.ghostedIds ?? const <String>[],
+      hiddenChatIds: loadedOwn?.hiddenChatIds ?? const <String>[],
+      locationPrecision: loadedOwn?.locationPrecision ?? 'exact',
     );
     if (selfId != identity.id) profiles.remove(identity.id);
     SupabaseService.onStatusChanged = (bool online) {
@@ -2485,6 +2565,7 @@ class PimpoController extends ChangeNotifier {
             ? _radarVisibleFlag(row['show_on_radar'], fallback: false)
             : null);
     final String rowPresence = pimpoNormalizePresenceMode(row['presence_mode']);
+    final UserProfile? existingProfile = profiles[id];
     final bool own = id == selfId;
     if (own && row.containsKey('presence_mode')) {
       _presenceMode = rowPresence;
@@ -2536,6 +2617,21 @@ class PimpoController extends ChangeNotifier {
       dailyActiveSec: own ? dailyActiveSec : parseInt(row['daily_active_sec'] ?? row['dailyActiveSec']),
       dailyListenSec: own ? dailyListenSec : parseInt(row['daily_listen_sec'] ?? row['dailyListenSec']),
       streakDays: own ? streakDays : parseInt(row['streak_days'] ?? row['streakDays']),
+      anthemJson: row.containsKey('anthem_json')
+          ? _v1MapOrNull(row['anthem_json'])
+          : existingProfile?.anthemJson,
+      badges: row.containsKey('badges')
+          ? _v1StringList(row['badges'])
+          : (existingProfile?.badges ?? const <String>[]),
+      ghostedIds: row.containsKey('ghosted_ids')
+          ? _v1StringList(row['ghosted_ids'])
+          : (existingProfile?.ghostedIds ?? const <String>[]),
+      hiddenChatIds: row.containsKey('hidden_chat_ids')
+          ? _v1StringList(row['hidden_chat_ids'])
+          : (existingProfile?.hiddenChatIds ?? const <String>[]),
+      locationPrecision: row.containsKey('location_precision')
+          ? _normalizeV1Precision(row['location_precision'])
+          : (existingProfile?.locationPrecision ?? 'exact'),
     );
     profiles[id] = profile;
     if (id == selfId) {
@@ -3337,6 +3433,11 @@ class PimpoController extends ChangeNotifier {
     final Uint8List? rowAudioBytes = _pimpoDecodeBase64(rowAudio);
     if (rowAudioBytes != null) MediaStorageService.saveMediaBytes(id, rowAudioBytes, ext: 'm4a');
     final int? rowAudioMs = _intOrNull(row['audio_duration_ms']);
+    final String rowMsgTypeRaw = _str(row['msg_type']).trim();
+    final String rowMsgType = rowMsgTypeRaw.isEmpty ? 'text' : rowMsgTypeRaw;
+    final Map<String, dynamic>? rowMeta = _v1MapOrNull(row['meta_json']);
+    final String rowReplyTo = _str(row['reply_to_id']).trim();
+    final String rowReplyPreview = _str(row['reply_preview']).trim();
     final DateTime? rowExpiresAt = row['expires_at'] == null ? null : _cloudDate(row['expires_at']);
     final Map<String, int> rowReactions = _parseReactions(row['reactions']);
     final CircleMessage? existing = circleMessageById(id);
@@ -3384,6 +3485,14 @@ class PimpoController extends ChangeNotifier {
       }
       if (rowSeenAt != null && existing.seenAt != rowSeenAt) {
         existing.seenAt = rowSeenAt;
+        changed = true;
+      }
+      if (rowMeta != null && existing.metaJson != rowMeta) {
+        existing.metaJson = rowMeta;
+        changed = true;
+      }
+      if (rowReplyPreview.isNotEmpty && existing.replyPreview != rowReplyPreview) {
+        existing.replyPreview = rowReplyPreview;
         changed = true;
       }
       if (live && !existing.mine && existing.senderId != selfId &&
@@ -3473,6 +3582,10 @@ class PimpoController extends ChangeNotifier {
         mediaUrl: rowMedia.isEmpty ? null : rowMedia,
         audioUrl: rowAudioUrl.isEmpty ? null : rowAudioUrl,
         audioDurationMs: rowAudioMs,
+        msgType: rowMsgType,
+        metaJson: rowMeta,
+        replyToId: rowReplyTo.isEmpty ? null : rowReplyTo,
+        replyPreview: rowReplyPreview.isEmpty ? null : rowReplyPreview,
         reactions: rowReactions,
       ),
     );
@@ -3694,13 +3807,22 @@ class PimpoController extends ChangeNotifier {
       'daily_active_sec': dailyActiveSec,
       'daily_listen_sec': dailyListenSec,
       'streak_days': streakDays,
-      'show_on_radar': showOnRadar,
-      'radar_visible': showOnRadar,
+      'show_on_radar': showOnRadar && (own?.locationPrecision ?? 'exact') != 'hidden',
+      'radar_visible': showOnRadar && (own?.locationPrecision ?? 'exact') != 'hidden',
       'last_seen': DateTime.now().toUtc().toIso8601String(),
-      if (showOnRadar && myLat != null && myLng != null) 'lat': myLat,
-      if (showOnRadar && myLat != null && myLng != null) 'lng': myLng,
+      if (showOnRadar && v1ShareLat != null && v1ShareLng != null) 'lat': v1ShareLat,
+      if (showOnRadar && v1ShareLat != null && v1ShareLng != null) 'lng': v1ShareLng,
+      if (!showOnRadar || (own?.locationPrecision ?? 'exact') == 'hidden') 'lat': null,
+      if (!showOnRadar || (own?.locationPrecision ?? 'exact') == 'hidden') 'lng': null,
       if (showOnRadar && myLocationUpdatedAt != null)
         'location_updated_at': myLocationUpdatedAt!.toUtc().toIso8601String(),
+      if (own != null) ...<String, dynamic>{
+        'anthem_json': own.anthemJson,
+        'badges': own.badges,
+        'ghosted_ids': own.ghostedIds,
+        'hidden_chat_ids': own.hiddenChatIds,
+        'location_precision': own.locationPrecision,
+      },
     };
     final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
     if (!ok) {
@@ -3928,24 +4050,15 @@ class PimpoController extends ChangeNotifier {
         return;
       }
       await _applyRadarPosition(position);
-      final double lat = myLat!;
-      final double lng = myLng!;
       if (isLoggedIn) {
         final String stamp = DateTime.now().toUtc().toIso8601String();
-        final Map<String, dynamic> fields = <String, dynamic>{
-          'lat': lat,
-          'lng': lng,
-          'area': myArea,
-          'location_updated_at': stamp,
-          'radar_visible': true,
-          'show_on_radar': true,
-          'last_seen': stamp,
-        };
+        final Map<String, dynamic> fields = _v1LocationFields(stamp);
         final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
         if (!ok) {
           _enqueueOutbox('profile_update', <String, dynamic>{'id': selfId, 'fields': fields});
         }
       }
+      unawaited(V1SafetyService.instance.onLocationSynced(this));
       radarSyncError = null;
       if (_radarTabActive && showOnRadar) unawaited(_startRadarPositionStream());
     } catch (_) {
@@ -4009,15 +4122,7 @@ class PimpoController extends ChangeNotifier {
     _lastRadarPushLng = lng;
     try {
       final String stamp = now.toUtc().toIso8601String();
-      await SupabaseService.updateProfileFields(selfId, <String, dynamic>{
-        'lat': lat,
-        'lng': lng,
-        'area': myArea,
-        'location_updated_at': stamp,
-        'radar_visible': true,
-        'show_on_radar': true,
-        'last_seen': stamp,
-      });
+      await SupabaseService.updateProfileFields(selfId, _v1LocationFields(stamp));
     } catch (_) {
       // Live location pushes retry automatically on the next GPS update.
     } finally {
@@ -4062,22 +4167,13 @@ class PimpoController extends ChangeNotifier {
       }
       if (position == null || _disposed || !showOnRadar || !isLoggedIn) return;
       await _applyRadarPosition(position);
-      final double? lat = myLat;
-      final double? lng = myLng;
-      if (lat == null || lng == null) return;
       final String stamp = DateTime.now().toUtc().toIso8601String();
-      final Map<String, dynamic> fields = <String, dynamic>{
-        'lat': lat,
-        'lng': lng,
-        'area': myArea,
-        'location_updated_at': stamp,
-        'last_seen': stamp,
-        'radar_visible': true,
-      };
+      final Map<String, dynamic> fields = _v1LocationFields(stamp);
       final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
       if (!ok) {
         _enqueueOutbox('profile_update', <String, dynamic>{'id': selfId, 'fields': fields});
       }
+      unawaited(V1SafetyService.instance.onLocationSynced(this));
     } catch (_) {
       // Best-effort; next timer tick or manual refresh retries.
     } finally {
@@ -4098,6 +4194,119 @@ class PimpoController extends ChangeNotifier {
     } else {
       unawaited(_stopRadarPositionStream());
     }
+  }
+
+  double? get v1ShareLat {
+    final double? lat = myLat;
+    if (lat == null) return null;
+    final String precision = profiles[selfId]?.locationPrecision ?? 'exact';
+    if (precision == 'hidden') return null;
+    if (precision == 'fuzzy') return double.parse(lat.toStringAsFixed(2));
+    return lat;
+  }
+
+  double? get v1ShareLng {
+    final double? lng = myLng;
+    if (lng == null) return null;
+    final String precision = profiles[selfId]?.locationPrecision ?? 'exact';
+    if (precision == 'hidden') return null;
+    if (precision == 'fuzzy') return double.parse(lng.toStringAsFixed(2));
+    return lng;
+  }
+
+  Map<String, dynamic> _v1LocationFields(String stamp) {
+    final double? lat = v1ShareLat;
+    final double? lng = v1ShareLng;
+    final bool hidden = (profiles[selfId]?.locationPrecision ?? 'exact') == 'hidden';
+    return <String, dynamic>{
+      'lat': lat,
+      'lng': lng,
+      'area': myArea,
+      'location_updated_at': stamp,
+      'last_seen': stamp,
+      'radar_visible': !hidden,
+      'show_on_radar': !hidden,
+      'location_precision': profiles[selfId]?.locationPrecision ?? 'exact',
+    };
+  }
+
+  Future<void> applyV1LocationPrecision() async {
+    final UserProfile? own = profiles[selfId];
+    if (own == null) return;
+    final String precision = own.locationPrecision;
+    if (precision == 'hidden') {
+      if (isLoggedIn) {
+        final Map<String, dynamic> fields = <String, dynamic>{
+          'lat': null,
+          'lng': null,
+          'radar_visible': false,
+          'show_on_radar': false,
+          'location_precision': 'hidden',
+        };
+        final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
+        if (!ok) {
+          _enqueueOutbox('profile_update', <String, dynamic>{'id': selfId, 'fields': fields});
+        }
+      }
+      _notify();
+      return;
+    }
+    if (showOnRadar) {
+      await _requestLocationAndSync();
+    } else if (isLoggedIn) {
+      final Map<String, dynamic> fields = <String, dynamic>{
+        'location_precision': precision,
+      };
+      final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
+      if (!ok) {
+        _enqueueOutbox('profile_update', <String, dynamic>{'id': selfId, 'fields': fields});
+      }
+    }
+    _notify();
+  }
+
+  Future<void> updateOwnV1ProfileFields(Map<String, dynamic> fields) async {
+    final UserProfile? own = profiles[selfId];
+    if (own == null || fields.isEmpty) return;
+    if (fields.containsKey('anthem_json')) {
+      own.anthemJson = _v1MapOrNull(fields['anthem_json']);
+    }
+    if (fields.containsKey('badges')) {
+      own.badges = _v1StringList(fields['badges']);
+    }
+    if (fields.containsKey('ghosted_ids')) {
+      own.ghostedIds = _v1StringList(fields['ghosted_ids']);
+    }
+    if (fields.containsKey('hidden_chat_ids')) {
+      own.hiddenChatIds = _v1StringList(fields['hidden_chat_ids']);
+    }
+    if (fields.containsKey('location_precision')) {
+      own.locationPrecision = _normalizeV1Precision(fields['location_precision']);
+    }
+    _persistOwnProfile();
+    _notify();
+    if (!isLoggedIn) return;
+    final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
+    if (!ok) {
+      _enqueueOutbox('profile_update', <String, dynamic>{'id': selfId, 'fields': fields});
+    }
+  }
+
+  CircleThread? ensureDirectThreadFor(String friendId) {
+    final String peer = friendId.trim();
+    if (peer.isEmpty) return null;
+    final UserProfile? profile = profiles[peer];
+    if (profile != null) {
+      _ensureCloudDirectThread(profile);
+    }
+    for (final CircleThread thread in threads) {
+      if (thread.kind == CircleKind.direct && thread.peerId == peer) {
+        _persistCircles();
+        _notify();
+        return thread;
+      }
+    }
+    return null;
   }
 
   Future<void> setShowOnRadar(bool value) async {
@@ -4296,6 +4505,11 @@ class PimpoController extends ChangeNotifier {
           'realOnline': own.realOnline,
           'realLastSeen': own.realLastSeen?.millisecondsSinceEpoch,
           'email': own.email,
+          'anthemJson': own.anthemJson,
+          'badges': own.badges,
+          'ghostedIds': own.ghostedIds,
+          'hiddenChatIds': own.hiddenChatIds,
+          'locationPrecision': own.locationPrecision,
         }),
       ),
     );
@@ -6768,6 +6982,10 @@ class PimpoController extends ChangeNotifier {
           audioDurationMs: _intOrNull(payload['audio_duration_ms']),
           expiresAt: DateTime.tryParse(_str(payload['expires_at'])),
           reactions: payload['reactions'] is Map ? Map<String, dynamic>.from(payload['reactions'] as Map) : null,
+          msgType: _str(payload['msg_type']).isEmpty ? 'text' : _str(payload['msg_type']),
+          metaJson: _v1MapOrNull(payload['meta_json']),
+          replyToId: _str(payload['reply_to_id']).isEmpty ? null : _str(payload['reply_to_id']),
+          replyPreview: _str(payload['reply_preview']).isEmpty ? null : _str(payload['reply_preview']),
         );
       case 'update_message_reactions':
         final Object? rawReactions = payload['reactions'];
@@ -7160,6 +7378,10 @@ class PimpoController extends ChangeNotifier {
                     'mediaUrl': m.mediaUrl,
                     'audioUrl': m.audioUrl,
                     'audioDurationMs': m.audioDurationMs,
+                    'msgType': m.msgType,
+                    'metaJson': m.metaJson,
+                    'replyToId': m.replyToId,
+                    'replyPreview': m.replyPreview,
                     'reactions': m.reactions,
                     'myReactions': m.myReactions.toList(),
                   })
@@ -7236,6 +7458,10 @@ class PimpoController extends ChangeNotifier {
                 mediaUrl: storedMedia.isEmpty ? null : storedMedia,
                 audioUrl: storedAudio.isEmpty ? null : storedAudio,
                 audioDurationMs: _intOrNull(mm['audioDurationMs']),
+                msgType: _str(mm['msgType'], 'text').trim().isEmpty ? 'text' : _str(mm['msgType'], 'text').trim(),
+                metaJson: _v1MapOrNull(mm['metaJson']),
+                replyToId: _str(mm['replyToId']).trim().isEmpty ? null : _str(mm['replyToId']).trim(),
+                replyPreview: _str(mm['replyPreview']).trim().isEmpty ? null : _str(mm['replyPreview']).trim(),
                 reactions: _parseReactions(mm['reactions']),
                 myReactions: myReactions,
               ),
@@ -9437,6 +9663,10 @@ class PimpoController extends ChangeNotifier {
     String? audioUrl,
     String? audioExt,
     int? audioDurationMs,
+    String msgType = 'text',
+    Map<String, dynamic>? metaJson,
+    String? replyToId,
+    String? replyPreview,
   }) async {
     final CircleThread? thread = threadById(threadId);
     if (thread == null) return null;
@@ -9450,12 +9680,25 @@ class PimpoController extends ChangeNotifier {
         : _pimpoDecodeBase64(audioBase64);
     final bool hasPhoto = resolvedPhoto != null && resolvedPhoto.isNotEmpty;
     final bool hasAudio = resolvedAudio != null && resolvedAudio.isNotEmpty;
-    if (trimmed.isEmpty && voiceSeconds == null && !hasPhoto && !hasAudio) return null;
+    final String cleanMsgType = msgType.trim().isEmpty ? 'text' : msgType.trim();
+    final bool hasMeta = metaJson != null && metaJson.isNotEmpty;
+    final String cleanReplyTo = (replyToId ?? '').trim();
+    final String cleanReplyPreview = (replyPreview ?? '').trim();
+    if (trimmed.isEmpty &&
+        voiceSeconds == null &&
+        !hasPhoto &&
+        !hasAudio &&
+        cleanMsgType == 'text' &&
+        !hasMeta) {
+      return null;
+    }
     final String text = trimmed.isNotEmpty
         ? trimmed
         : (hasAudio
             ? 'Voice note • ${((audioDurationMs ?? 1000) / 1000).round()}s'
-            : (voiceSeconds != null ? 'Voice note • ${voiceSeconds}s' : 'Photo'));
+            : (voiceSeconds != null
+                ? 'Voice note • ${voiceSeconds}s'
+                : (hasPhoto ? 'Photo' : (cleanMsgType == 'dedication' ? 'Dedicated a song' : 'Message'))));
     if (text.isEmpty) return null;
     final DateTime now = DateTime.now();
     final DateTime? expiresAt = selfDestructSeconds == null ? null : now.add(Duration(seconds: selfDestructSeconds));
@@ -9464,13 +9707,13 @@ class PimpoController extends ChangeNotifier {
     final String roomId = thread.kind == CircleKind.direct
         ? _directRoomId(selfId, thread.peerId ?? '')
         : thread.id;
-    String? remotePhoto = _pimpoCleanMediaUrl(mediaUrl);
-    String? remoteAudio = _pimpoCleanMediaUrl(audioUrl);
+    String remotePhoto = _pimpoCleanMediaUrl(mediaUrl);
+    String remoteAudio = _pimpoCleanMediaUrl(audioUrl);
     final String cleanAudioExt = (audioExt ?? 'm4a').replaceAll(RegExp(r'[^A-Za-z0-9]'), '').toLowerCase();
     final String audioFileExt = cleanAudioExt.isEmpty ? 'm4a' : cleanAudioExt;
     if (hasPhoto) {
       MediaStorageService.saveMediaBytes(messageId, resolvedPhoto, ext: 'jpg');
-      if (remotePhoto == null || remotePhoto.isEmpty) {
+      if (remotePhoto.isEmpty) {
         final String? uploaded = await MediaStorageService.uploadImage(
           path: 'chats/$roomId/$messageId.jpg',
           bytes: resolvedPhoto,
@@ -9481,7 +9724,7 @@ class PimpoController extends ChangeNotifier {
     }
     if (hasAudio) {
       MediaStorageService.saveMediaBytes(messageId, resolvedAudio, ext: audioFileExt);
-      if (remoteAudio == null || remoteAudio.isEmpty) {
+      if (remoteAudio.isEmpty) {
         final String? uploaded = await MediaStorageService.uploadImage(
           path: 'chats/$roomId/$messageId.$audioFileExt',
           bytes: resolvedAudio,
@@ -9496,9 +9739,9 @@ class PimpoController extends ChangeNotifier {
       'threadId': thread.id,
       'threadTitle': thread.title,
       'text': text,
-      if (remotePhoto != null && remotePhoto.isNotEmpty) 'mediaUrl': remotePhoto,
-      if (remoteAudio != null && remoteAudio.isNotEmpty) 'audioUrl': remoteAudio,
-      if (remoteAudio != null && remoteAudio.isNotEmpty) 'audioExt': audioFileExt,
+      if (remotePhoto.isNotEmpty) 'mediaUrl': remotePhoto,
+      if (remoteAudio.isNotEmpty) 'audioUrl': remoteAudio,
+      if (remoteAudio.isNotEmpty) 'audioExt': audioFileExt,
       if (audioDurationMs != null) 'audioDurationMs': audioDurationMs,
       'voiceSeconds': voiceSeconds,
       'selfDestructSeconds': selfDestructSeconds,
@@ -9506,6 +9749,10 @@ class PimpoController extends ChangeNotifier {
       'direct': thread.kind == CircleKind.direct,
       'broadcast': thread.kind == CircleKind.broadcast,
       'viaAgent': viaAgent,
+      if (cleanMsgType != 'text') 'msgType': cleanMsgType,
+      if (hasMeta) 'metaJson': metaJson,
+      if (cleanReplyTo.isNotEmpty) 'replyToId': cleanReplyTo,
+      if (cleanReplyPreview.isNotEmpty) 'replyPreview': cleanReplyPreview,
     };
     final MeshPacket packet = MeshPacket(
       id: packetId,
@@ -9539,6 +9786,10 @@ class PimpoController extends ChangeNotifier {
       mediaUrl: remotePhoto,
       audioUrl: remoteAudio,
       audioDurationMs: audioDurationMs,
+      msgType: cleanMsgType,
+      metaJson: hasMeta ? Map<String, dynamic>.from(metaJson) : null,
+      replyToId: cleanReplyTo.isEmpty ? null : cleanReplyTo,
+      replyPreview: cleanReplyPreview.isEmpty ? null : cleanReplyPreview,
       reactions: <String, int>{},
     );
     thread.messages.add(message);
@@ -9560,10 +9811,14 @@ class PimpoController extends ChangeNotifier {
       'sender_name': identity.name,
       'recipient_id': thread.kind == CircleKind.direct ? thread.peerId : null,
       'content': text,
-      if (remotePhoto != null && remotePhoto.isNotEmpty) 'media_url': remotePhoto,
-      if (remoteAudio != null && remoteAudio.isNotEmpty) 'audio_url': remoteAudio,
+      if (remotePhoto.isNotEmpty) 'media_url': remotePhoto,
+      if (remoteAudio.isNotEmpty) 'audio_url': remoteAudio,
       if (audioDurationMs != null) 'audio_duration_ms': audioDurationMs,
       if (expiresAt != null) 'expires_at': expiresAt.toUtc().toIso8601String(),
+      if (cleanMsgType != 'text') 'msg_type': cleanMsgType,
+      if (hasMeta) 'meta_json': metaJson,
+      if (cleanReplyTo.isNotEmpty) 'reply_to_id': cleanReplyTo,
+      if (cleanReplyPreview.isNotEmpty) 'reply_preview': cleanReplyPreview,
       if (message.reactions.isNotEmpty) 'reactions': Map<String, dynamic>.from(message.reactions),
       'created_at': now.toUtc().toIso8601String(),
     };
@@ -9583,6 +9838,10 @@ class PimpoController extends ChangeNotifier {
           audioDurationMs: audioDurationMs,
           expiresAt: expiresAt,
           reactions: message.reactions.isEmpty ? null : Map<String, dynamic>.from(message.reactions),
+          msgType: cleanMsgType,
+          metaJson: hasMeta ? metaJson : null,
+          replyToId: cleanReplyTo.isEmpty ? null : cleanReplyTo,
+          replyPreview: cleanReplyPreview.isEmpty ? null : cleanReplyPreview,
         ).then((bool ok) async {
           if (_disposed) return;
           if (ok) {
@@ -9797,7 +10056,18 @@ class PimpoController extends ChangeNotifier {
     final String audioUrl = _pimpoCleanMediaUrl(payload['audioUrl']);
     final String legacyPhoto = _str(payload['photoBase64']).trim();
     final String legacyAudio = _str(payload['audioBase64']).trim();
-    if (text.isEmpty && mediaUrl.isEmpty && audioUrl.isEmpty && legacyPhoto.isEmpty && legacyAudio.isEmpty) {
+    final String pMsgTypeRaw = _str(payload['msgType']).trim();
+    final String pMsgType = pMsgTypeRaw.isEmpty ? 'text' : pMsgTypeRaw;
+    final Map<String, dynamic>? pMeta = _v1MapOrNull(payload['metaJson']);
+    final String pReplyTo = _str(payload['replyToId']).trim();
+    final String pReplyPreview = _str(payload['replyPreview']).trim();
+    if (text.isEmpty &&
+        mediaUrl.isEmpty &&
+        audioUrl.isEmpty &&
+        legacyPhoto.isEmpty &&
+        legacyAudio.isEmpty &&
+        pMsgType == 'text' &&
+        (pMeta == null || pMeta.isEmpty)) {
       return;
     }
     final bool direct = _bool(payload['direct'], false);
@@ -9836,7 +10106,13 @@ class PimpoController extends ChangeNotifier {
         id: id,
         senderId: packet.senderId,
         senderName: packet.senderName,
-        text: text.isEmpty ? (audioUrl.isNotEmpty || audioBytes != null ? 'Voice note' : 'Photo') : text,
+        text: text.isEmpty
+            ? (audioUrl.isNotEmpty || audioBytes != null
+                ? 'Voice note'
+                : (mediaUrl.isNotEmpty || photoBytes != null
+                    ? 'Photo'
+                    : (pMsgType == 'dedication' ? 'Dedicated a song' : 'Message')))
+            : text,
         createdAt: receivedAt,
         mine: false,
         voiceSeconds: _intOrNull(payload['voiceSeconds']),
@@ -9847,6 +10123,10 @@ class PimpoController extends ChangeNotifier {
         mediaUrl: mediaUrl.isEmpty ? null : mediaUrl,
         audioUrl: audioUrl.isEmpty ? null : audioUrl,
         audioDurationMs: _intOrNull(payload['audioDurationMs']),
+        msgType: pMsgType,
+        metaJson: pMeta,
+        replyToId: pReplyTo.isEmpty ? null : pReplyTo,
+        replyPreview: pReplyPreview.isEmpty ? null : pReplyPreview,
       ),
     );
     if (packet.senderId != selfId && packet.senderId != identity.id &&

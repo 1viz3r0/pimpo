@@ -22,6 +22,8 @@ import 'call_history_screen.dart';
 import 'call_screen.dart';
 import 'chill_screen.dart';
 import 'contacts_screen.dart';
+import '../features/v1_pack/comms_pack.dart';
+import '../features/v1_pack/safety_privacy_pack.dart';
 import 'social_sections.dart';
 
 /// Opens the keyboard-safe full-screen chat. No bottom nav, no stacked tabs.
@@ -308,6 +310,62 @@ class _ChatsScreenState extends State<ChatsScreen> {
     );
   }
 
+  Future<void> _openHiddenChats(BuildContext context) async {
+    if (!await requireV1Auth(context)) return;
+    if (!context.mounted) return;
+    await showHiddenChatsSheet(
+      context,
+      widget.controller,
+      onOpen: (CircleThread thread) => openChatDetail(context, widget.controller, thread),
+    );
+  }
+
+  Future<void> _threadActions(BuildContext context, CircleThread thread) async {
+    final V1SafetyService svc = V1SafetyService.instance;
+    final bool hidden = svc.isChatHidden(thread.id);
+    final String? action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (BuildContext sheetContext) => SafeArea(
+        top: false,
+        child: Container(
+          margin: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+          decoration: BoxDecoration(
+            color: sheetContext.pCard,
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(color: sheetContext.pLine),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              ListTile(
+                leading: Icon(
+                  hidden ? Icons.visibility_rounded : Icons.visibility_off_rounded,
+                  size: 20,
+                  color: PimpoColors.violet,
+                ),
+                title: Text(
+                  hidden ? 'Unhide Chat' : 'Hide Chat',
+                  style: sheetContext.pStyle(size: 13, weight: FontWeight.w700),
+                ),
+                subtitle: Text(
+                  hidden ? 'Show it in the main chat list.' : 'Hide behind the lock icon.',
+                  style: sheetContext.pStyle(size: 10.5, color: sheetContext.pMuted),
+                ),
+                onTap: () => Navigator.of(sheetContext).pop('toggle'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (action != 'toggle' || !context.mounted) return;
+    await svc.toggleHiddenChat(thread.id);
+    if (!context.mounted) return;
+    showPimpoToast(context, hidden ? 'Chat unhidden.' : 'Chat hidden behind the lock icon.');
+  }
+
   Future<void> _addVibeNote() async {
     final String? text = await showV8TextSheet(
       context,
@@ -326,10 +384,13 @@ class _ChatsScreenState extends State<ChatsScreen> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: widget.controller,
+      listenable: Listenable.merge(<Listenable>[widget.controller, V1SafetyService.instance]),
       builder: (BuildContext context, Widget? _) {
         final PimpoController c = widget.controller;
+        final V1SafetyService safety = V1SafetyService.instance;
         final List<CircleThread> threads = c.threadsForTab(_tab)
+            .where((CircleThread t) => !safety.isChatHidden(t.id))
+            .toList()
           ..sort((CircleThread a, CircleThread b) {
             final DateTime at = a.lastMessage?.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
             final DateTime bt = b.lastMessage?.createdAt ?? DateTime.fromMillisecondsSinceEpoch(0);
@@ -363,6 +424,13 @@ class _ChatsScreenState extends State<ChatsScreen> {
                     ],
                   ),
                 ),
+                PimpoIconButton(
+                  icon: safety.hiddenChats.isEmpty ? Icons.lock_outline_rounded : Icons.lock_rounded,
+                  tooltip: 'Hidden Chats',
+                  size: 38,
+                  onTap: () => unawaited(_openHiddenChats(context)),
+                ),
+                const SizedBox(width: 6),
                 PimpoIconButton(
                   icon: Icons.history_rounded,
                   tooltip: 'Call History',
@@ -472,6 +540,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
                     controller: c,
                     thread: thread,
                     onTap: () => openChatDetail(context, c, thread),
+                    onLongPress: () => unawaited(_threadActions(context, thread)),
                   ),
                 ),
           ],
@@ -540,11 +609,17 @@ class _RequestCard extends StatelessWidget {
 }
 
 class _ThreadTile extends StatelessWidget {
-  const _ThreadTile({required this.controller, required this.thread, required this.onTap});
+  const _ThreadTile({
+    required this.controller,
+    required this.thread,
+    required this.onTap,
+    this.onLongPress,
+  });
 
   final PimpoController controller;
   final CircleThread thread;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -554,10 +629,11 @@ class _ThreadTile extends StatelessWidget {
     final String title = direct ? (peer?.displayName ?? thread.title) : thread.title;
     final String preview = last == null
         ? 'No messages'
-        : '${last.mine ? 'You: ' : (direct ? '' : '${last.senderName}: ')}${last.text}';
+        : '${last.mine ? 'You: ' : (direct ? '' : '${last.senderName}: ')}${v1MessagePreview(last)}';
     return InkWell(
       borderRadius: BorderRadius.circular(18),
       onTap: onTap,
+      onLongPress: onLongPress,
       child: Container(
         padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
         decoration: context.pZineCard(radius: 4),
@@ -705,6 +781,8 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
   StreamSubscription<void>? _playerCompleteSub;
   String? _playingMessageId;
   bool _playing = false;
+  double _voiceSpeed = 1.0;
+  CircleMessage? _replyTarget;
 
   @override
   void initState() {
@@ -869,14 +947,20 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     final Uint8List? bytes = await pickPimpoPhotoBytes(context);
     if (bytes == null || bytes.isEmpty || !mounted) return;
     setState(() => _sending = true);
+    final CircleMessage? reply = _replyTarget;
     final CircleMessage? message = await widget.controller.sendCircleMessage(
       widget.threadId,
       '',
       photoBytes: bytes,
       selfDestructSeconds: _disappearSeconds,
+      replyToId: reply?.id,
+      replyPreview: reply == null ? null : v1MessagePreview(reply),
     );
     if (!mounted) return;
-    setState(() => _sending = false);
+    setState(() {
+      _sending = false;
+      if (message != null) _replyTarget = null;
+    });
     if (message == null) {
       showPimpoToast(context, 'Could not send this photo.', coral: true);
     }
@@ -886,14 +970,20 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     final String text = _input.text.trim();
     if (text.isEmpty || _sending || _recording) return;
     setState(() => _sending = true);
+    final CircleMessage? reply = _replyTarget;
     final CircleMessage? message = await widget.controller.sendCircleMessage(
       widget.threadId,
       text,
       selfDestructSeconds: _disappearSeconds,
+      replyToId: reply?.id,
+      replyPreview: reply == null ? null : v1MessagePreview(reply),
     );
     if (!mounted) return;
     if (message != null) _input.clear();
-    setState(() => _sending = false);
+    setState(() {
+      _sending = false;
+      if (message != null) _replyTarget = null;
+    });
     _focus.requestFocus();
     if (message == null && mounted) showPimpoToast(context, 'Could not send this message.', coral: true);
   }
@@ -988,6 +1078,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
               : DateTime.now().difference(started).inMilliseconds)
           .clamp(300, 30000);
       setState(() => _sending = true);
+      final CircleMessage? reply = _replyTarget;
       final CircleMessage? message = await widget.controller.sendCircleMessage(
         widget.threadId,
         '',
@@ -995,9 +1086,14 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
         audioExt: 'm4a',
         audioDurationMs: durationMs,
         selfDestructSeconds: _disappearSeconds,
+        replyToId: reply?.id,
+        replyPreview: reply == null ? null : v1MessagePreview(reply),
       );
       if (!mounted) return;
-      setState(() => _sending = false);
+      setState(() {
+        _sending = false;
+        if (message != null) _replyTarget = null;
+      });
       if (message == null) showPimpoToast(context, 'Could not send voice note.', coral: true);
     } catch (_) {
       if (mounted) {
@@ -1017,6 +1113,9 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
           await _player.pause();
         } else {
           await _player.resume();
+          try {
+            await _player.setPlaybackRate(_voiceSpeed);
+          } catch (_) {}
         }
         return;
       }
@@ -1039,6 +1138,9 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
       } else {
         throw StateError('missing audio');
       }
+      try {
+        await _player.setPlaybackRate(_voiceSpeed);
+      } catch (_) {}
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -1136,8 +1238,13 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                     ),
                 ],
               ),
+              const SizedBox(height: 4),
+              ListTile(
+                leading: const Icon(Icons.reply_rounded, size: 20, color: PimpoColors.cobalt),
+                title: Text('Reply', style: sheetContext.pStyle(size: 13, weight: FontWeight.w700)),
+                onTap: () => Navigator.of(sheetContext).pop('reply'),
+              ),
               if (canManage) ...<Widget>[
-                const SizedBox(height: 6),
                 ListTile(
                   leading: const Icon(Icons.edit_rounded, size: 20, color: PimpoColors.violet),
                   title: Text('Edit message', style: sheetContext.pStyle(size: 13, weight: FontWeight.w700)),
@@ -1157,6 +1264,11 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     if (!mounted || action == null) return;
     if (action.startsWith('react:')) {
       await widget.controller.toggleMessageReaction(message.id, action.substring(6));
+      return;
+    }
+    if (action == 'reply') {
+      setState(() => _replyTarget = message);
+      _focus.requestFocus();
       return;
     }
     if (action == 'edit') {
@@ -1271,6 +1383,21 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
               ),
             ),
             actions: <Widget>[
+              Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Center(
+                  child: V1VoiceSpeedPill(
+                    speed: _voiceSpeed,
+                    compact: true,
+                    onChanged: (double value) async {
+                      setState(() => _voiceSpeed = value);
+                      try {
+                        await _player.setPlaybackRate(value);
+                      } catch (_) {}
+                    },
+                  ),
+                ),
+              ),
               IconButton(
                 tooltip: 'Group call',
                 icon: const Icon(Icons.group_add_rounded, size: 20),
@@ -1374,13 +1501,20 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                           final bool highlighted = message.id == _highlightedId;
                           return KeyedSubtree(
                             key: highlighted ? _highlightKey : ValueKey<String>(message.id),
-                            child: _MessageBubble(
-                              message: message,
-                              showSender: !direct && !message.mine,
-                              onLongPress: () => _messageActions(message),
-                              onPlayVoice: () => _toggleVoice(message),
-                              playing: _playingMessageId == message.id && _playing,
-                              highlighted: highlighted,
+                            child: V1SwipeReply(
+                              itemKey: message.id,
+                              onReply: () {
+                                setState(() => _replyTarget = message);
+                                _focus.requestFocus();
+                              },
+                              child: _MessageBubble(
+                                message: message,
+                                showSender: !direct && !message.mine,
+                                onLongPress: () => _messageActions(message),
+                                onPlayVoice: () => _toggleVoice(message),
+                                playing: _playingMessageId == message.id && _playing,
+                                highlighted: highlighted,
+                              ),
                             ),
                           );
                         },
@@ -1395,9 +1529,18 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                   top: false,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
+                        if (_replyTarget != null)
+                          V1ReplyComposerStrip(
+                            preview: v1MessagePreview(_replyTarget!),
+                            onCancel: () => setState(() => _replyTarget = null),
+                          ),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: <Widget>[
                         PimpoIconButton(
                           icon: Icons.add_a_photo_rounded,
                           tooltip: 'Send photo',
@@ -1453,6 +1596,8 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                           background: canSend ? PimpoColors.cobalt : context.pMuted,
                           onTap: canSend && !_sending && !_recording ? _send : null,
                         ),
+                          ],
+                        ),
                       ],
                     ),
                   ),
@@ -1488,14 +1633,18 @@ class _MessageBubble extends StatelessWidget {
     final bool mine = message.mine;
     final bool seen = message.seenAt != null;
     final bool queued = message.delivery == DeliveryState.queued;
-    final bool hasPhoto = (message.photoBase64 ?? '').isNotEmpty ||
-        (message.imageUrl ?? '').isNotEmpty ||
-        (message.mediaUrl ?? '').isNotEmpty ||
-        MediaStorageService.hasMedia(message.id, ext: 'jpg');
-    final bool hasAudio = (message.audioBase64 ?? '').isNotEmpty ||
-        (message.audioUrl ?? '').isNotEmpty ||
-        MediaStorageService.hasMedia(message.id, ext: 'm4a');
-    final bool hasText = message.text.trim().isNotEmpty &&
+    final bool dedication = message.msgType == 'dedication';
+    final bool hasPhoto = !dedication &&
+        ((message.photoBase64 ?? '').isNotEmpty ||
+            (message.imageUrl ?? '').isNotEmpty ||
+            (message.mediaUrl ?? '').isNotEmpty ||
+            MediaStorageService.hasMedia(message.id, ext: 'jpg'));
+    final bool hasAudio = !dedication &&
+        ((message.audioBase64 ?? '').isNotEmpty ||
+            (message.audioUrl ?? '').isNotEmpty ||
+            MediaStorageService.hasMedia(message.id, ext: 'm4a'));
+    final bool hasText = !dedication &&
+        message.text.trim().isNotEmpty &&
         message.text.trim() != 'Photo' &&
         !(hasAudio && message.text.trim().startsWith('Voice note'));
     final String receipt = seen
@@ -1519,16 +1668,20 @@ class _MessageBubble extends StatelessWidget {
             onLongPress: onLongPress,
             child: Container(
               constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.78),
-              padding: hasPhoto && !hasText && !hasAudio
-                  ? const EdgeInsets.all(4)
-                  : const EdgeInsets.fromLTRB(11, 8, 11, 7),
+              padding: dedication
+                  ? EdgeInsets.zero
+                  : (hasPhoto && !hasText && !hasAudio
+                      ? const EdgeInsets.all(4)
+                      : const EdgeInsets.fromLTRB(11, 8, 11, 7)),
               decoration: BoxDecoration(
-                color: mine ? PimpoColors.cobalt : context.pCard,
+                color: dedication ? Colors.transparent : (mine ? PimpoColors.cobalt : context.pCard),
                 borderRadius: BorderRadius.all(Radius.circular(context.pDark ? 16 : 6)),
-                border: Border.all(
-                  color: highlighted ? PimpoColors.marigold : (mine ? PimpoColors.cobalt : context.pLine),
-                  width: highlighted ? 2.4 : (mine ? 1.2 : context.pBorderWidth),
-                ),
+                border: dedication
+                    ? null
+                    : Border.all(
+                        color: highlighted ? PimpoColors.marigold : (mine ? PimpoColors.cobalt : context.pLine),
+                        width: highlighted ? 2.4 : (mine ? 1.2 : context.pBorderWidth),
+                      ),
                 boxShadow: highlighted
                     ? <BoxShadow>[
                         BoxShadow(
@@ -1542,6 +1695,12 @@ class _MessageBubble extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: <Widget>[
+                  if ((message.replyPreview ?? '').trim().isNotEmpty)
+                    V1QuotedStrip(
+                      preview: message.replyPreview!.trim(),
+                      mine: mine,
+                    ),
+                  if (dedication) V1DedicationCard(message: message),
                   if (hasPhoto) ...<Widget>[
                     ClipRRect(
                       borderRadius: BorderRadius.circular(context.pDark ? 12 : 3),
@@ -1612,7 +1771,7 @@ class _MessageBubble extends StatelessWidget {
                         ),
                       ),
                     ),
-                  if (!(hasPhoto && !hasText && !hasAudio)) ...<Widget>[
+                  if (!dedication && !(hasPhoto && !hasText && !hasAudio)) ...<Widget>[
                     const SizedBox(height: 3),
                     Row(
                       mainAxisSize: MainAxisSize.min,

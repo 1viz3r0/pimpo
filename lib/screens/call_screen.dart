@@ -7,6 +7,7 @@ import '../core/app_state.dart';
 import '../core/call_service.dart';
 import '../core/theme.dart';
 import '../core/widgets.dart';
+import '../features/v1_pack/comms_pack.dart';
 
 /// Dark multi-party call screen: responsive video tiles, avatar/audio pulse,
 /// live timer and Mute / Speaker / Flip / Add Person / End controls.
@@ -629,6 +630,7 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
                             ],
                           ),
                   ),
+                  V1CallPackControls(service: _service),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 20),
                     child: Container(
@@ -682,6 +684,7 @@ class _CallScreenState extends State<CallScreen> with SingleTickerProviderStateM
                 ],
               ),
             ),
+            V1CallFxOverlay(service: _service),
           ],
         ),
       ),

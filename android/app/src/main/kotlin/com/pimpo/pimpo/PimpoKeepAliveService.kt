@@ -24,12 +24,14 @@ class PimpoKeepAliveService : Service() {
         const val ACTION_START = "com.pimpo.pimpo.keepalive.START"
         const val ACTION_UPDATE_MEDIA = "com.pimpo.pimpo.keepalive.UPDATE_MEDIA"
         const val ACTION_STOP = "com.pimpo.pimpo.keepalive.STOP"
+        const val ACTION_SCREEN_SHARE = "com.pimpo.pimpo.keepalive.SCREEN_SHARE"
         const val ACTION_MEDIA = "com.pimpo.pimpo.MEDIA_ACTION"
         const val EXTRA_TITLE = "title"
         const val EXTRA_ARTIST = "artist"
         const val EXTRA_PLAYING = "playing"
         const val EXTRA_DURATION = "durationMs"
         const val EXTRA_ACTION = "action"
+        const val EXTRA_SHARING = "sharing"
         const val CHANNEL_ID = "pimpo_keepalive_v2"
         const val NOTIFICATION_ID = 7100
         private const val REQ_OPEN = 7101
@@ -42,6 +44,7 @@ class PimpoKeepAliveService : Service() {
     private var mediaPlaying: Boolean = false
     private var mediaDurationMs: Long = 0L
     private var hasMedia: Boolean = false
+    private var screenSharing: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -55,9 +58,14 @@ class PimpoKeepAliveService : Service() {
             ACTION_STOP -> {
                 hasMedia = false
                 mediaPlaying = false
+                screenSharing = false
                 stopForegroundCompat()
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_SCREEN_SHARE -> {
+                screenSharing = intent.getBooleanExtra(EXTRA_SHARING, false)
+                startForegroundCompat()
             }
             ACTION_UPDATE_MEDIA -> {
                 mediaTitle = intent.getStringExtra(EXTRA_TITLE)?.trim().orEmpty()
@@ -107,15 +115,18 @@ class PimpoKeepAliveService : Service() {
 
     private fun foregroundTypes(): Int {
         val media = hasMedia && mediaPlaying
+        val projection = screenSharing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         if (Build.VERSION.SDK_INT >= 34) {
             var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
             if (media) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             if (locationGranted()) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            if (projection) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             return type
         }
         var type = 0
         if (media) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
         if (locationGranted()) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        if (projection) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
         return type
     }
 
@@ -126,7 +137,7 @@ class PimpoKeepAliveService : Service() {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, type)
             return
         } catch (_: Exception) {
-            // Retry without LOCATION if the OS rejects background location start.
+            // Retry without LOCATION/PROJECTION if the OS rejects the start type.
         }
         try {
             var fallback = if (Build.VERSION.SDK_INT >= 34) {

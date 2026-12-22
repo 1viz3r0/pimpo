@@ -590,7 +590,7 @@ class SupabaseService {
         final RegExpMatch? missing =
             RegExp(r"Could not find the '([^']+)' column").firstMatch(error.toString());
         final String? column = missing?.group(1);
-        if (column != null && column != 'id' && row.length > 1 && row.containsKey(column)) {
+        if (column != null && column != 'id' && row.length >= 1 && row.containsKey(column)) {
           row.remove(column);
           continue;
         }
@@ -1628,6 +1628,10 @@ class SupabaseService {
     int? audioDurationMs,
     DateTime? expiresAt,
     Map<String, dynamic>? reactions,
+    String? msgType,
+    Map<String, dynamic>? metaJson,
+    String? replyToId,
+    String? replyPreview,
   }) async {
     if (!_ready) return false;
     try {
@@ -1647,6 +1651,12 @@ class SupabaseService {
         if (audioDurationMs != null) 'audio_duration_ms': audioDurationMs,
         if (expiresAt != null) 'expires_at': expiresAt.toUtc().toIso8601String(),
         if (reactions != null) 'reactions': reactions,
+        if (msgType != null && msgType.trim().isNotEmpty && msgType.trim() != 'text')
+          'msg_type': msgType.trim(),
+        if (metaJson != null && metaJson.isNotEmpty) 'meta_json': metaJson,
+        if (replyToId != null && replyToId.trim().isNotEmpty) 'reply_to_id': replyToId.trim(),
+        if (replyPreview != null && replyPreview.trim().isNotEmpty)
+          'reply_preview': replyPreview.trim(),
       };
       await _upsertWithFallback('circle_messages', row);
       _setOnline(true);

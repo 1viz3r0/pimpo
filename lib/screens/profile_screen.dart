@@ -11,7 +11,10 @@ import '../core/see_more_widgets.dart';
 import '../core/theme.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
+import '../features/v1_pack/chill_social_pack.dart';
+import '../features/v1_pack/safety_privacy_pack.dart';
 import 'admin_console.dart';
+import 'chats_screen.dart';
 import 'contacts_screen.dart';
 import 'permissions_screen.dart';
 import 'qr_screen.dart';
@@ -25,11 +28,31 @@ class ProfileScreen extends StatefulWidget {
   State<ProfileScreen> createState() => _ProfileScreenState();
 }
 
-class _ProfileScreenState extends State<ProfileScreen> {
+class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserver {
   bool _uploadingAvatar = false;
   int _notifTick = 0;
 
   PimpoController get controller => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(V1ChillService.instance.evaluateBadges(controller));
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(V1ChillService.instance.evaluateBadges(controller));
+    }
+  }
 
   Future<void> _edit(BuildContext context) async {
     final UserProfile? own = controller.myProfile;
@@ -106,10 +129,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
+      listenable: Listenable.merge(<Listenable>[controller, V1SafetyService.instance]),
       builder: (BuildContext context, Widget? _) {
         final PimpoController c = controller;
         final UserProfile? own = c.myProfile;
+        final V1SafetyService safety = V1SafetyService.instance;
         final int presenceIndex = c.presenceMode == 'dnd' ? 1 : (c.presenceMode == 'offline' ? 2 : 0);
         return ListView(
           physics: const BouncingScrollPhysics(),
@@ -260,6 +284,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ],
               ),
             ),
+            if (own != null) V1AnthemCard(profile: own, controller: c),
+            if ((own?.badges ?? const <String>[]).isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: V1BadgePills(badges: own!.badges),
+                ),
+              ),
+            const SizedBox(height: 10),
+            V8PillButton(
+              label: 'Weekly Wrapped',
+              icon: Icons.auto_awesome_rounded,
+              color: PimpoColors.marigold,
+              height: 34,
+              fontSize: 10,
+              expand: true,
+              onTap: () => unawaited(showWeeklyWrapped(context, c)),
+            ),
             const SizedBox(height: 10),
             Row(
               children: <Widget>[
@@ -343,6 +386,39 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                       ],
                     ),
+                  ),
+                  _SettingRow(
+                    icon: Icons.lock_rounded,
+                    title: 'App Lock',
+                    subtitle: safety.appLockEnabled
+                        ? 'ON · biometrics or 4-digit PIN'
+                        : 'OFF · protect Pimpo when opened or resumed',
+                    accent: PimpoColors.cobalt,
+                    onTap: () => unawaited(showV1AppLockDialog(context)),
+                  ),
+                  _SettingRow(
+                    icon: Icons.my_location_rounded,
+                    title: 'Location Precision',
+                    subtitle: 'Radar sharing: ${safety.locationPrecisionLabel}',
+                    accent: PimpoColors.mint,
+                    onTap: () => unawaited(showLocationPrecisionSheet(context, c)),
+                  ),
+                  _SettingRow(
+                    icon: Icons.visibility_off_rounded,
+                    title: 'Hidden Chats',
+                    subtitle: '${safety.hiddenChats.length} hidden · unlock to view',
+                    accent: PimpoColors.violet,
+                    onTap: () async {
+                      if (!await requireV1Auth(context)) return;
+                      if (!context.mounted) return;
+                      await showHiddenChatsSheet(
+                        context,
+                        c,
+                        onOpen: (CircleThread thread) {
+                          openChatDetail(context, c, thread);
+                        },
+                      );
+                    },
                   ),
                   _SettingRow(
                     icon: Icons.radar_rounded,
@@ -449,7 +525,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: 10),
             Center(
               child: Text(
-                'PIMPO v${c.installedVersion}+25',
+                'PIMPO v${c.installedVersion}+26',
                 style: context.pMono(size: 8.5, color: context.pMuted),
               ),
             ),

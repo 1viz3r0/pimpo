@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../features/v1_pack/chill_social_pack.dart';
+import '../features/v1_pack/safety_privacy_pack.dart';
 import '../screens/call_screen.dart';
 import '../screens/profile_screen.dart';
 import 'app_state.dart';
@@ -9,8 +11,102 @@ import 'call_service.dart';
 import 'music_player_service.dart';
 import 'see_more_widgets.dart';
 import 'theme.dart';
+import 'track_cover_art.dart';
 import 'v8_widgets.dart';
 import 'widgets.dart';
+
+Future<void> _v1ToggleGhost(BuildContext context, UserProfile current) async {
+  final V1SafetyService svc = V1SafetyService.instance;
+  final bool wasGhosted = svc.isGhosted(current.id);
+  final bool ok = await svc.toggleGhost(current.id);
+  if (!context.mounted) return;
+  if (!ok) {
+    showPimpoToast(context, 'Could not update Ghost mode.', coral: true);
+    return;
+  }
+  showPimpoToast(
+    context,
+    wasGhosted
+        ? '${current.displayName} is visible again.'
+        : '${current.displayName} ghosted. They stay hidden from your Radar and nearby alerts.',
+  );
+}
+
+Future<void> _v1DedicateToProfile(
+  BuildContext context,
+  PimpoController controller,
+  UserProfile current,
+) async {
+  final List<MusicTrack> tracks = List<MusicTrack>.from(controller.musicTracks);
+  final String nowUrl = current.nowPlayingUrl.trim();
+  if (nowUrl.isNotEmpty && !tracks.any((MusicTrack t) => t.audioUrl.trim() == nowUrl)) {
+    tracks.insert(
+      0,
+      MusicTrack(
+        id: 'profile-now-${current.id}',
+        title: current.nowPlaying.trim().isEmpty ? 'Current track' : current.nowPlaying.trim(),
+        artist: current.displayName,
+        audioUrl: nowUrl,
+        artworkUrl: current.avatarUrl,
+      ),
+    );
+  }
+  if (tracks.isEmpty) {
+    if (context.mounted) showPimpoToast(context, 'No tracks available to dedicate yet.', coral: true);
+    return;
+  }
+  final MusicTrack? picked = await showModalBottomSheet<MusicTrack>(
+    context: context,
+    backgroundColor: Colors.transparent,
+    builder: (BuildContext sheetContext) => SafeArea(
+      top: false,
+      child: Container(
+        margin: const EdgeInsets.all(12),
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.7),
+        decoration: sheetContext.pZineCard(radius: 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              'DEDICATE TO ${current.displayName.toUpperCase()}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: sheetContext.pMono(size: 10.5, weight: FontWeight.w900),
+            ),
+            const SizedBox(height: 8),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                children: <Widget>[
+                  for (final MusicTrack track in tracks.take(30))
+                    ListTile(
+                      dense: true,
+                      leading: TrackCoverArt(url: track.artworkUrl, title: track.title, size: 34, radius: 8),
+                      title: Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: sheetContext.pStyle(size: 12, weight: FontWeight.w700)),
+                      subtitle: Text(track.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: sheetContext.pMono(size: 8.5, color: sheetContext.pMuted)),
+                      trailing: const Icon(Icons.favorite_rounded, color: PimpoColors.vermilion, size: 18),
+                      onTap: () => Navigator.of(sheetContext).pop(track),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  if (picked == null || !context.mounted) return;
+  final bool ok = await dedicateTrackToFriend(controller, picked, current);
+  if (context.mounted) {
+    showPimpoToast(
+      context,
+      ok ? 'Dedicated ${picked.title} to ${current.displayName}.' : 'Could not send dedication.',
+      coral: !ok,
+    );
+  }
+}
 
 /// Reusable, compact profile modal used everywhere a neighbour is tapped:
 /// Home posts/stories/vibe notes/drops, Chats, Radar, QR scans and Admin.
@@ -142,11 +238,12 @@ class _UserProfileSheet extends StatelessWidget {
           radius: 24,
           padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
           child: ListenableBuilder(
-            listenable: controller,
+            listenable: Listenable.merge(<Listenable>[controller, V1SafetyService.instance]),
             builder: (BuildContext context, Widget? _) {
               final UserProfile current = controller.profiles[profile.id] ?? profile;
               final bool own = current.id == controller.selfId || current.id == controller.identity.id;
               final bool friend = controller.isFriend(current.id);
+              final bool ghosted = V1SafetyService.instance.isGhosted(current.id);
               final bool outgoing = controller.hasPendingOutgoingTo(current.id);
               final bool incoming = controller.hasPendingIncomingFrom(current.id);
               final String handle = current.handle.trim();
@@ -351,8 +448,47 @@ class _UserProfileSheet extends StatelessWidget {
                         style: context.pStyle(size: 12.5, color: context.pMuted, height: 1.45),
                       ),
                     ],
+                    V1AnthemCard(profile: current, controller: controller, compact: true),
+                    if (current.badges.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: V1BadgePills(badges: current.badges),
+                      ),
                     const SizedBox(height: 14),
                     action,
+                    if (!own) ...<Widget>[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: V8PillButton(
+                              label: ghosted ? 'Unghost' : 'Ghost',
+                              icon: ghosted ? Icons.visibility_rounded : Icons.visibility_off_rounded,
+                              color: PimpoColors.violet,
+                              filled: ghosted,
+                              height: 36,
+                              fontSize: 10,
+                              expand: true,
+                              onTap: () => unawaited(_v1ToggleGhost(context, current)),
+                            ),
+                          ),
+                          if (friend) ...<Widget>[
+                            const SizedBox(width: 7),
+                            Expanded(
+                              child: V8PillButton(
+                                label: 'Dedicate',
+                                icon: Icons.favorite_rounded,
+                                color: PimpoColors.vermilion,
+                                height: 36,
+                                fontSize: 10,
+                                expand: true,
+                                onTap: () => unawaited(_v1DedicateToProfile(context, controller, current)),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
                     if (adminEditing) ...<Widget>[
                       const SizedBox(height: 12),
                       Container(
@@ -609,9 +745,12 @@ class _TopUserCard extends StatelessWidget {
       radius: 24,
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
       child: ListenableBuilder(
-        listenable: controller,
+        listenable: Listenable.merge(<Listenable>[controller, V1SafetyService.instance]),
         builder: (BuildContext context, Widget? _) {
           final UserProfile current = controller.profiles[profile.id] ?? profile;
+          final bool ownCard = current.id == controller.selfId || current.id == controller.identity.id;
+          final bool friendCard = controller.isFriend(current.id);
+          final bool ghostedCard = V1SafetyService.instance.isGhosted(current.id);
           final String handle = current.handle.trim();
           final String bio = current.bio.trim();
           final String nowPlaying = current.nowPlaying.trim();
@@ -756,6 +895,12 @@ class _TopUserCard extends StatelessWidget {
                     style: context.pStyle(size: 11.5, color: context.pMuted, height: 1.4),
                   ),
                 ],
+                V1AnthemCard(profile: current, controller: controller, compact: true),
+                if (current.badges.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: V1BadgePills(badges: current.badges),
+                  ),
                 const SizedBox(height: 12),
                 Row(
                   children: <Widget>[
@@ -798,6 +943,39 @@ class _TopUserCard extends StatelessWidget {
                     ),
                   ],
                 ),
+                if (!ownCard) ...<Widget>[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: V8PillButton(
+                          label: ghostedCard ? 'Unghost' : 'Ghost',
+                          icon: ghostedCard ? Icons.visibility_rounded : Icons.visibility_off_rounded,
+                          color: PimpoColors.violet,
+                          filled: ghostedCard,
+                          height: 34,
+                          fontSize: 10,
+                          expand: true,
+                          onTap: () => unawaited(_v1ToggleGhost(context, current)),
+                        ),
+                      ),
+                      if (friendCard) ...<Widget>[
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: V8PillButton(
+                            label: 'Dedicate',
+                            icon: Icons.favorite_rounded,
+                            color: PimpoColors.vermilion,
+                            height: 34,
+                            fontSize: 10,
+                            expand: true,
+                            onTap: () => unawaited(_v1DedicateToProfile(context, controller, current)),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 12),
                 Container(
                   width: double.infinity,
