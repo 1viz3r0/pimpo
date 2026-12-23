@@ -499,6 +499,13 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
                     },
                   ),
                   _SettingRow(
+                    icon: Icons.info_outline_rounded,
+                    title: 'About Pimpo',
+                    subtitle: 'Version ${c.installedVersion} · features, privacy & more',
+                    accent: PimpoColors.violet,
+                    onTap: () => unawaited(_showAboutPimpoSheet(context, c.installedVersion)),
+                  ),
+                  _SettingRow(
                     icon: Icons.system_update_alt_rounded,
                     title: 'Check for updates',
                     subtitle: c.availableUpdate == null
@@ -534,6 +541,185 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
       },
     );
   }
+}
+
+Future<void> _showAboutPimpoSheet(BuildContext context, String version) async {
+  final String cleanVersion = version.trim().isEmpty ? '1.0.0' : version.trim();
+  await showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: Colors.transparent,
+    isScrollControlled: true,
+    builder: (BuildContext sheetContext) {
+      bool expanded = false;
+      return StatefulBuilder(
+        builder: (BuildContext context, StateSetter setSheetState) {
+          Widget feature(IconData icon, String title, String body, Color tone) {
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: tone.withValues(alpha: context.pDark ? 0.16 : 0.10),
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: Icon(icon, size: 16, color: tone),
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(title, style: context.pStyle(size: 11.5, weight: FontWeight.w800)),
+                        const SizedBox(height: 2),
+                        Text(
+                          body,
+                          style: context.pStyle(size: 10.5, color: context.pMuted, height: 1.4),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return SafeArea(
+            top: false,
+            child: Container(
+              margin: const EdgeInsets.all(12),
+              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.84),
+              decoration: context.pZineCard(radius: 16),
+              clipBehavior: Clip.antiAlias,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
+                      children: <Widget>[
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(20),
+                          child: Image.asset(
+                            'assets/images/pimpo_logo.jpg',
+                            width: 72,
+                            height: 72,
+                            fit: BoxFit.cover,
+                          ),
+                        ),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Row(
+                                children: <Widget>[
+                                  Text(
+                                    'Pimpo',
+                                    style: context.pStyle(size: 20, weight: FontWeight.w900),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: PimpoColors.cobalt.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: PimpoColors.cobalt.withValues(alpha: 0.35),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      'v$cleanVersion',
+                                      style: context.pMono(
+                                        size: 8.5,
+                                        weight: FontWeight.w900,
+                                        color: PimpoColors.cobalt,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Your hyperlocal & close-friends social hub.',
+                                style: context.pStyle(
+                                  size: 11,
+                                  color: context.pMuted,
+                                  height: 1.35,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Container(height: 1, color: context.pLine.withValues(alpha: 0.7)),
+                    const SizedBox(height: 12),
+                    Text(
+                      'Pimpo brings your neighbourhood and close friends together in one private, ad-free space.',
+                      style: context.pStyle(size: 11.5, color: context.pInk, height: 1.45),
+                    ),
+                    const SizedBox(height: 12),
+                    feature(
+                      Icons.radar_rounded,
+                      'Live Social Radar',
+                      'Nearby Alerts, Fuzzy/Ghost privacy, Shake-to-Connect, Walk Me Home.',
+                      PimpoColors.vermilion,
+                    ),
+                    feature(
+                      Icons.forum_rounded,
+                      'Chats & Hangouts',
+                      'DMs, Swipe-to-Reply, Voice Note speed, Hidden Chats, Flash Stories, Auto Hangout Group Chat & Live ETA.',
+                      PimpoColors.cobalt,
+                    ),
+                    if (expanded) ...<Widget>[
+                      feature(
+                        Icons.music_note_rounded,
+                        'Chill Audio',
+                        'All-in-one music search, offline downloads, Synced Chill Rooms, Shared Playlists, Profile Anthems, Song Dedications, Sleep Timer & Drive Mode.',
+                        PimpoColors.mint,
+                      ),
+                      feature(
+                        Icons.video_call_rounded,
+                        'HD Calls & Extras',
+                        'Audio/Video & Group calls, Screen Sharing, Call Soundboard & Floating Reactions, Weekly Wrapped, Zine Badges, Biometric Lock, Home Screen Widget.',
+                        PimpoColors.violet,
+                      ),
+                    ],
+                    Align(
+                      alignment: Alignment.center,
+                      child: TextButton.icon(
+                        onPressed: () => setSheetState(() => expanded = !expanded),
+                        icon: Icon(
+                          expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                          size: 18,
+                          color: PimpoColors.cobalt,
+                        ),
+                        label: Text(
+                          expanded ? 'See less' : 'See more',
+                          style: context.pMono(
+                            size: 9.5,
+                            weight: FontWeight.w900,
+                            color: PimpoColors.cobalt,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    },
+  );
 }
 
 class _Stat extends StatelessWidget {
