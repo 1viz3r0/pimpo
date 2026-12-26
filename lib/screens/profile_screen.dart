@@ -673,7 +673,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
             const SizedBox(height: 10),
             Center(
               child: Text(
-                'PIMPO v${c.installedVersion}+28',
+                'PIMPO v${c.installedVersion}+29',
                 style: context.pMono(size: 8.5, color: context.pMuted),
               ),
             ),
@@ -685,7 +685,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
 }
 
 Future<void> _showAboutPimpoSheet(BuildContext context, String version) async {
-  final String cleanVersion = version.trim().isEmpty ? '1.0.2' : version.trim();
+  final String cleanVersion = version.trim().isEmpty ? '1.0.3' : version.trim();
   await showModalBottomSheet<void>(
     context: context,
     backgroundColor: Colors.transparent,

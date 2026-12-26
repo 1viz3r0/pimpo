@@ -9,7 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'supabase_service.dart';
 
-const String appVersion = '1.0.2';
+const String appVersion = '1.0.3';
 
 class UpdateInfo {
   const UpdateInfo({
@@ -81,7 +81,7 @@ class UpdateChecker {
       final String clean = (value ?? '').trim();
       if (clean.isNotEmpty && clean != '0.0.0') return clean;
     } catch (_) {}
-    return '1.0.2';
+    return '1.0.3';
   }
 
   /// Returns the device's primary ABI from the native channel (arm64-v8a,

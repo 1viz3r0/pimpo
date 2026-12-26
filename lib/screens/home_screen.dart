@@ -909,22 +909,27 @@ class _DropHeroCard extends StatelessWidget {
                   child: AnimatedCheckmark(size: 18, color: PimpoColors.mint),
                 ),
               V8PillButton(
-                label: joined ? "I'm in ✓" : "I'm in",
+                label: "I'm In",
                 color: joined ? PimpoColors.mint : PimpoColors.cobalt,
                 filled: true,
                 height: 34,
                 fontSize: 10.5,
                 onTap: () async {
-                  if (!joined) {
-                    final bool ok = await controller.toggleHangoutJoin(drop.id);
-                    if (!ok) {
-                      if (context.mounted) {
-                        showPimpoToast(context, 'Could not update hangout.', coral: true);
-                      }
-                      return;
+                  if (joined) return;
+                  final bool ok = await controller.toggleHangoutJoin(drop.id);
+                  if (!ok) {
+                    if (context.mounted) {
+                      showPimpoToast(context, 'Could not update hangout.', coral: true);
                     }
+                    return;
                   }
-                  if (context.mounted) await openHangoutChat(context, controller, drop);
+                  if (context.mounted) {
+                    await showMotionCheckmark(
+                      context,
+                      label: "You're in",
+                      message: drop.title,
+                    );
+                  }
                 },
               ),
             ],
@@ -1056,22 +1061,27 @@ class _DropCard extends StatelessWidget {
                   child: AnimatedCheckmark(size: 16, color: PimpoColors.mint),
                 ),
               V8PillButton(
-                label: joined ? "I'm in ✓" : "I'm in",
+                label: "I'm In",
                 color: joined ? PimpoColors.mint : PimpoColors.cobalt,
                 filled: true,
                 height: 30,
                 fontSize: 10,
                 onTap: () async {
-                  if (!joined) {
-                    final bool ok = await controller.toggleHangoutJoin(drop.id);
-                    if (!ok) {
-                      if (context.mounted) {
-                        showPimpoToast(context, 'Could not update hangout.', coral: true);
-                      }
-                      return;
+                  if (joined) return;
+                  final bool ok = await controller.toggleHangoutJoin(drop.id);
+                  if (!ok) {
+                    if (context.mounted) {
+                      showPimpoToast(context, 'Could not update hangout.', coral: true);
                     }
+                    return;
                   }
-                  if (context.mounted) await openHangoutChat(context, controller, drop);
+                  if (context.mounted) {
+                    await showMotionCheckmark(
+                      context,
+                      label: "You're in",
+                      message: drop.title,
+                    );
+                  }
                 },
               ),
             ],

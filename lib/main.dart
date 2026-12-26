@@ -216,21 +216,7 @@ class _PimpoAppState extends State<PimpoApp> {
               child: DarkModeWipeOverlay(
                 isDark: c.isDarkMode,
                 child: ToastStackOverlay(
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: <Widget>[
-                      appContent,
-                      ConsentBanner(
-                        onSaved: () {
-                          unawaited(PimpoConsent.load().then((PimpoConsent consent) async {
-                            if (c.isLoggedIn) {
-                              await c.setConsentPrefs(consent.toMap());
-                            }
-                          }));
-                        },
-                      ),
-                    ],
-                  ),
+                  child: appContent,
                 ),
               ),
             ),
@@ -242,6 +228,24 @@ class _PimpoAppState extends State<PimpoApp> {
   }
 
   Widget _homeFor(PimpoController c) {
+    return Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        _baseHomeFor(c),
+        ConsentBanner(
+          onSaved: () {
+            unawaited(PimpoConsent.load().then((PimpoConsent consent) async {
+              if (c.isLoggedIn) {
+                await c.setConsentPrefs(consent.toMap());
+              }
+            }));
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _baseHomeFor(PimpoController c) {
     if (c.awaitingVerification) return VerifyEmailScreen(controller: c);
     if (!c.isLoggedIn) return AuthScreen(controller: c);
     if (c.accountSyncing) return const AccountLoadingScreen();

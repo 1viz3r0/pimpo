@@ -733,9 +733,10 @@ const List<_LegalDoc> _legalDocs = <_LegalDoc>[
   _LegalDoc(
     id: 'changes',
     title: 'Version & Change Log',
-    subtitle: 'What changed in Pimpo 1.0.2',
+    subtitle: 'What changed in Pimpo 1.0.3',
     icon: Icons.history_rounded,
     sections: <MapEntry<String, String>>[
+      MapEntry('Version 1.0.3', 'Fixed native channels (biometric, shake, widget, screen share), call FX, voice speed, swipe-to-reply, chill rooms, hangout ETA, dark-mode wipe, and compliance triggers.'),
       MapEntry('Version 1.0.2', 'Added Legal & Policy Hub, first-launch consent banner with equal choices, minimal 13+ signup gates, one-tap broadcast unsubscribe, two-step account deletion, WCAG AA muted text, semantics, and keyboard shortcuts.'),
       MapEntry('Motion & polish', 'Added theme wipe reveal, odometer numbers, text decode headers, drag-lift reordering, avatar fan-out, stacked toasts, swipe actions, animated checkmarks, depth carousel, and delete-collapse transitions.'),
       MapEntry('Policy updates', 'New policies take effect when published in-app. Material changes are highlighted in this change log.'),

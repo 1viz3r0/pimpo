@@ -25,7 +25,7 @@ class SecurityUxNative {
     try {
       await _channel.invokeMethod<bool>(
         'setSecureScreen',
-        <String, dynamic>{'secure': secure},
+        <String, dynamic>{'enabled': secure, 'secure': secure},
       );
     } catch (_) {}
   }

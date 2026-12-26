@@ -32,16 +32,29 @@ List<String> _v1StringList(Object? raw) {
 }
 
 int _v1Int(Object? raw, [int fallback = 0]) {
-  if (raw is num) return raw.toInt();
-  return int.tryParse(raw?.toString() ?? '') ?? fallback;
+  if (raw is num) {
+    if (!raw.isFinite) return fallback;
+    return raw.toInt();
+  }
+  final double? parsed = double.tryParse(raw?.toString().trim() ?? '');
+  if (parsed == null || !parsed.isFinite) return fallback;
+  return parsed.toInt();
 }
 
 Map<String, dynamic> _v1Map(Object? raw) {
-  if (raw is Map) return Map<String, dynamic>.from(raw);
+  Map<String, dynamic> convert(Object? value) {
+    if (value is! Map) return <String, dynamic>{};
+    final Map<String, dynamic> out = <String, dynamic>{};
+    value.forEach((Object? key, Object? item) {
+      final String k = (key ?? '').toString();
+      if (k.isNotEmpty) out[k] = item;
+    });
+    return out;
+  }
+  if (raw is Map) return convert(raw);
   if (raw is String && raw.trim().startsWith('{')) {
     try {
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      return convert(jsonDecode(raw));
     } catch (_) {}
   }
   return <String, dynamic>{};
@@ -281,9 +294,15 @@ class V1ChillService extends ChangeNotifier {
           .order('updated_at', ascending: false)
           .limit(40);
       if (res is List) {
+        final List<V1ChillRoom> parsed = <V1ChillRoom>[];
+        for (final dynamic e in res) {
+          if (e is! Map) continue;
+          final V1ChillRoom? room = V1ChillRoom.fromRow(_v1Map(e));
+          if (room != null) parsed.add(room);
+        }
         rooms
           ..clear()
-          ..addAll(res.map((dynamic e) => V1ChillRoom.fromRow(Map<String, dynamic>.from(e as Map))).whereType<V1ChillRoom>());
+          ..addAll(parsed);
         notifyListeners();
       }
     } catch (_) {}
@@ -300,11 +319,13 @@ class V1ChillService extends ChangeNotifier {
           .order('created_at', ascending: false)
           .limit(60);
       if (res is List) {
-        final List<V1SharedPlaylist> parsed = res
-            .map((dynamic e) => V1SharedPlaylist.fromRow(Map<String, dynamic>.from(e as Map)))
-            .whereType<V1SharedPlaylist>()
-            .where((V1SharedPlaylist p) => p.ownerId == c.selfId || p.memberIds.contains(c.selfId))
-            .toList();
+        final List<V1SharedPlaylist> parsed = <V1SharedPlaylist>[];
+        for (final dynamic e in res) {
+          if (e is! Map) continue;
+          final V1SharedPlaylist? p = V1SharedPlaylist.fromRow(_v1Map(e));
+          if (p == null) continue;
+          if (p.ownerId == c.selfId || p.memberIds.contains(c.selfId)) parsed.add(p);
+        }
         playlists
           ..clear()
           ..addAll(parsed);
@@ -324,7 +345,7 @@ class V1ChillService extends ChangeNotifier {
         table: 'chill_rooms',
         callback: (PostgresChangePayload payload) {
           if (payload.eventType == PostgresChangeEvent.delete) {
-            final Map<String, dynamic> old = Map<String, dynamic>.from(payload.oldRecord);
+            final Map<String, dynamic> old = _v1Map(payload.oldRecord);
             final String id = (old['id'] ?? '').toString();
             rooms.removeWhere((V1ChillRoom r) => r.id == id);
             if (activeRoomId == id) activeRoomId = null;
@@ -332,7 +353,7 @@ class V1ChillService extends ChangeNotifier {
             return;
           }
           if (payload.newRecord.isEmpty) return;
-          final V1ChillRoom? room = V1ChillRoom.fromRow(Map<String, dynamic>.from(payload.newRecord));
+          final V1ChillRoom? room = V1ChillRoom.fromRow(_v1Map(payload.newRecord));
           if (room == null) return;
           final int idx = rooms.indexWhere((V1ChillRoom r) => r.id == room.id);
           if (idx >= 0) {
@@ -355,14 +376,14 @@ class V1ChillService extends ChangeNotifier {
           final PimpoController? c = _controller;
           if (c == null) return;
           if (payload.eventType == PostgresChangeEvent.delete) {
-            final Map<String, dynamic> old = Map<String, dynamic>.from(payload.oldRecord);
+            final Map<String, dynamic> old = _v1Map(payload.oldRecord);
             final String id = (old['id'] ?? '').toString();
             playlists.removeWhere((V1SharedPlaylist p) => p.id == id);
             notifyListeners();
             return;
           }
           if (payload.newRecord.isEmpty) return;
-          final V1SharedPlaylist? p = V1SharedPlaylist.fromRow(Map<String, dynamic>.from(payload.newRecord));
+          final V1SharedPlaylist? p = V1SharedPlaylist.fromRow(_v1Map(payload.newRecord));
           if (p == null) return;
           if (p.ownerId != c.selfId && !p.memberIds.contains(c.selfId)) return;
           final int idx = playlists.indexWhere((V1SharedPlaylist x) => x.id == p.id);

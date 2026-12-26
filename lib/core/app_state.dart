@@ -33,11 +33,20 @@ String pimpoNormalizePresenceMode(Object? raw, {String fallback = 'online'}) {
 }
 
 Map<String, dynamic>? _v1MapOrNull(Object? raw) {
-  if (raw is Map) return Map<String, dynamic>.from(raw);
+  Map<String, dynamic>? convert(Object? value) {
+    if (value is! Map) return null;
+    final Map<String, dynamic> out = <String, dynamic>{};
+    value.forEach((Object? key, Object? item) {
+      final String k = (key ?? '').toString();
+      if (k.isNotEmpty) out[k] = item;
+    });
+    return out;
+  }
+  final Map<String, dynamic>? direct = convert(raw);
+  if (direct != null) return direct;
   if (raw is String && raw.trim().startsWith('{')) {
     try {
-      final Object? decoded = jsonDecode(raw);
-      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      return convert(jsonDecode(raw));
     } catch (_) {}
   }
   return null;
@@ -848,9 +857,19 @@ class MusicTrack {
     final Object? created = raw['created_at'] ?? raw['createdAt'];
     DateTime when = DateTime.now();
     if (created is num) {
-      when = DateTime.fromMillisecondsSinceEpoch(created.toInt());
+      if (created.isFinite) {
+        when = DateTime.fromMillisecondsSinceEpoch(created.toInt());
+      }
     } else if (created != null) {
       when = DateTime.tryParse(created.toString())?.toLocal() ?? when;
+    }
+    final Object? rawDuration = raw['duration_ms'];
+    int durationMs = 0;
+    if (rawDuration is num) {
+      if (rawDuration.isFinite) durationMs = rawDuration.toInt();
+    } else {
+      final double? parsed = double.tryParse(rawDuration?.toString().trim() ?? '');
+      if (parsed != null && parsed.isFinite) durationMs = parsed.toInt();
     }
     return MusicTrack(
       id: id,
@@ -859,9 +878,7 @@ class MusicTrack {
       audioUrl: (raw['audio_url'] ?? raw['audioUrl'] ?? raw['url'] ?? raw['public_url'] ?? '').toString(),
       uploadedBy: (raw['uploaded_by'] ?? raw['uploadedBy'] ?? raw['user_id'] ?? '').toString(),
       uploaderName: (raw['uploader_name'] ?? raw['uploaderName'] ?? '').toString(),
-      durationMs: raw['duration_ms'] is num
-          ? (raw['duration_ms'] as num).toInt()
-          : int.tryParse('${raw['duration_ms'] ?? ''}') ?? 0,
+      durationMs: durationMs,
       createdAt: when,
       localPath: (raw['local_path'] ?? raw['localPath'] ?? '').toString(),
       isRadio: raw['is_radio'] == true || raw['isRadio'] == true,
@@ -4092,8 +4109,16 @@ class PimpoController extends ChangeNotifier {
       );
 
   Future<void> _applyRadarPosition(Position position) async {
+    final String precision = profiles[selfId]?.locationPrecision ?? 'exact';
+    if (precision == 'hidden') return;
     final double lat = double.parse(position.latitude.toStringAsFixed(6));
     final double lng = double.parse(position.longitude.toStringAsFixed(6));
+    final double sharedLat = precision == 'fuzzy'
+        ? double.parse(lat.toStringAsFixed(2))
+        : lat;
+    final double sharedLng = precision == 'fuzzy'
+        ? double.parse(lng.toStringAsFixed(2))
+        : lng;
     myLat = lat;
     myLng = lng;
     myAccuracy = position.accuracy.isFinite ? position.accuracy : null;
@@ -4101,8 +4126,8 @@ class PimpoController extends ChangeNotifier {
     if (myArea.isEmpty) myArea = 'Local area';
     final UserProfile? own = profiles[selfId];
     if (own != null) {
-      own.lat = lat;
-      own.lng = lng;
+      own.lat = sharedLat;
+      own.lng = sharedLng;
       own.showOnRadar = true;
       own.lastSeen = DateTime.now();
       own.locationUpdatedAt = DateTime.now();
@@ -4114,8 +4139,8 @@ class PimpoController extends ChangeNotifier {
         bio: '',
         publicKey: crypto.publicKey,
         lastSeen: DateTime.now(),
-        lat: lat,
-        lng: lng,
+        lat: sharedLat,
+        lng: sharedLng,
         area: myArea,
         status: 'approved',
         deviceName: deviceName,
@@ -4135,6 +4160,7 @@ class PimpoController extends ChangeNotifier {
 
   Future<void> _requestLocationAndSync() async {
     if (_disposed) return;
+    if ((profiles[selfId]?.locationPrecision ?? 'exact') == 'hidden') return;
     if (!showOnRadar) {
       await _clearRadarLocation();
       return;
@@ -4181,9 +4207,11 @@ class PimpoController extends ChangeNotifier {
 
   Future<void> _startRadarPositionStream() async {
     if (_disposed || Platform.isLinux || !_radarTabActive || !showOnRadar) return;
+    if ((profiles[selfId]?.locationPrecision ?? 'exact') == 'hidden') return;
     if (_positionStreamSub != null) return;
     if (!await _ensureLocationReady()) return;
     if (_disposed || !_radarTabActive || !showOnRadar || _positionStreamSub != null) return;
+    if ((profiles[selfId]?.locationPrecision ?? 'exact') == 'hidden') return;
     try {
       final Stream<Position> stream = Geolocator.getPositionStream(
         locationSettings: _radarLocationSettings(),
@@ -4210,6 +4238,7 @@ class PimpoController extends ChangeNotifier {
 
   Future<void> _onLiveRadarPosition(Position position) async {
     if (_disposed || !_radarTabActive || !showOnRadar) return;
+    if ((profiles[selfId]?.locationPrecision ?? 'exact') == 'hidden') return;
     await _applyRadarPosition(position);
     final double? lat = myLat;
     final double? lng = myLng;
@@ -4259,6 +4288,7 @@ class PimpoController extends ChangeNotifier {
   Future<void> _syncRadarInBackground() async {
     if (_disposed || Platform.isLinux || _radarBgSyncInFlight) return;
     if (!isLoggedIn || !showOnRadar) return;
+    if ((profiles[selfId]?.locationPrecision ?? 'exact') == 'hidden') return;
     _radarBgSyncInFlight = true;
     try {
       final LocationPermission permission = await Geolocator.checkPermission();
@@ -4308,19 +4338,19 @@ class PimpoController extends ChangeNotifier {
 
   double? get v1ShareLat {
     final double? lat = myLat;
-    if (lat == null) return null;
+    if (lat == null || !lat.isFinite) return null;
     final String precision = profiles[selfId]?.locationPrecision ?? 'exact';
     if (precision == 'hidden') return null;
-    if (precision == 'fuzzy') return double.parse(lat.toStringAsFixed(2));
+    if (precision == 'fuzzy') return double.tryParse(lat.toStringAsFixed(2)) ?? lat;
     return lat;
   }
 
   double? get v1ShareLng {
     final double? lng = myLng;
-    if (lng == null) return null;
+    if (lng == null || !lng.isFinite) return null;
     final String precision = profiles[selfId]?.locationPrecision ?? 'exact';
     if (precision == 'hidden') return null;
-    if (precision == 'fuzzy') return double.parse(lng.toStringAsFixed(2));
+    if (precision == 'fuzzy') return double.tryParse(lng.toStringAsFixed(2)) ?? lng;
     return lng;
   }
 
@@ -4345,6 +4375,13 @@ class PimpoController extends ChangeNotifier {
     if (own == null) return;
     final String precision = own.locationPrecision;
     if (precision == 'hidden') {
+      own.lat = null;
+      own.lng = null;
+      myLat = null;
+      myLng = null;
+      myAccuracy = null;
+      await _stopRadarPositionStream();
+      await prefs.remove(_kLocation);
       if (isLoggedIn) {
         final Map<String, dynamic> fields = <String, dynamic>{
           'lat': null,
@@ -4358,13 +4395,33 @@ class PimpoController extends ChangeNotifier {
           _enqueueOutbox('profile_update', <String, dynamic>{'id': selfId, 'fields': fields});
         }
       }
+      _persistOwnProfile();
       _notify();
       return;
     }
     if (showOnRadar) {
       await _requestLocationAndSync();
+      final UserProfile? refreshed = profiles[selfId];
+      if (refreshed != null) {
+        refreshed.lat = v1ShareLat;
+        refreshed.lng = v1ShareLng;
+      }
+      _persistOwnProfile();
+      if (isLoggedIn) {
+        final Map<String, dynamic> fields = <String, dynamic>{
+          'lat': v1ShareLat,
+          'lng': v1ShareLng,
+          'location_precision': precision,
+        };
+        final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
+        if (!ok) {
+          _enqueueOutbox('profile_update', <String, dynamic>{'id': selfId, 'fields': fields});
+        }
+      }
     } else if (isLoggedIn) {
       final Map<String, dynamic> fields = <String, dynamic>{
+        'lat': null,
+        'lng': null,
         'location_precision': precision,
       };
       final bool ok = await SupabaseService.updateProfileFields(selfId, fields);

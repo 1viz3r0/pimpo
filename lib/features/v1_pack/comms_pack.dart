@@ -239,7 +239,7 @@ class _HangoutChatScreenState extends State<HangoutChatScreen> {
   }
 
   String _etaLine(UserProfile? profile) {
-    if (profile == null) return 'In';
+    if (profile == null) return 'ETA --';
     final V1SafetyService svc = V1SafetyService.instance;
     final bool hiddenChat = svc.hiddenChats.any((String threadId) {
       final CircleThread? t = widget.controller.threadById(threadId);
@@ -252,7 +252,7 @@ class _HangoutChatScreenState extends State<HangoutChatScreen> {
       return 'Location private';
     }
     final double? meters = widget.controller.distanceMetersTo(profile);
-    if (meters == null) return 'In';
+    if (meters == null || !meters.isFinite) return 'ETA --';
     if (meters < 120) return 'Here now';
     final int mins = (meters / 1.35 / 60).ceil().clamp(1, 999);
     final String dist = meters >= 1000

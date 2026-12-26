@@ -71,6 +71,7 @@ class _DarkModeWipeOverlayState extends State<DarkModeWipeOverlay>
   );
   late Color _oldColor;
   Offset? _origin;
+  Offset? _pointerDown;
 
   @override
   void initState() {
@@ -84,6 +85,7 @@ class _DarkModeWipeOverlayState extends State<DarkModeWipeOverlay>
     if (oldWidget.isDark != widget.isDark) {
       _oldColor = oldWidget.isDark ? PimpoColors.bgDark : PimpoColors.bgLight;
       _origin = _resolveOrigin();
+      _pointerDown = null;
       _controller.duration = widget.duration;
       _controller.forward(from: 0);
     }
@@ -91,10 +93,14 @@ class _DarkModeWipeOverlayState extends State<DarkModeWipeOverlay>
 
   Offset? _resolveOrigin() {
     try {
-      final BuildContext? toggleContext = pimpoThemeToggleKey.currentContext;
-      final RenderBox? toggleBox = toggleContext?.findRenderObject() as RenderBox?;
       final RenderBox? rootBox =
           _rootKey.currentContext?.findRenderObject() as RenderBox?;
+      final Offset? tap = _pointerDown;
+      if (tap != null && rootBox != null && rootBox.hasSize) {
+        return rootBox.globalToLocal(tap);
+      }
+      final BuildContext? toggleContext = pimpoThemeToggleKey.currentContext;
+      final RenderBox? toggleBox = toggleContext?.findRenderObject() as RenderBox?;
       if (toggleBox != null && rootBox != null && toggleBox.hasSize && rootBox.hasSize) {
         final Offset global = toggleBox.localToGlobal(toggleBox.size.center(Offset.zero));
         return rootBox.globalToLocal(global);
@@ -131,7 +137,13 @@ class _DarkModeWipeOverlayState extends State<DarkModeWipeOverlay>
           key: _rootKey,
           fit: StackFit.expand,
           children: <Widget>[
-            widget.child,
+            Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (PointerDownEvent event) {
+                _pointerDown = event.position;
+              },
+              child: widget.child,
+            ),
             AnimatedBuilder(
               animation: _controller,
               builder: (BuildContext context, Widget? _) {

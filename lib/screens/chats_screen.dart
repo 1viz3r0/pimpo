@@ -826,7 +826,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
   String? _playingMessageId;
   bool _playing = false;
   double _voiceSpeed = 1.0;
-  CircleMessage? _replyTarget;
+  CircleMessage? _replyingTo;
 
   @override
   void initState() {
@@ -992,7 +992,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     if (bytes == null || bytes.isEmpty || !mounted) return;
     final bool viewOnce = _viewOnce;
     setState(() => _sending = true);
-    final CircleMessage? reply = _replyTarget;
+    final CircleMessage? reply = _replyingTo;
     final CircleMessage? message = await widget.controller.sendCircleMessage(
       widget.threadId,
       '',
@@ -1007,7 +1007,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     setState(() {
       _sending = false;
       if (message != null) {
-        _replyTarget = null;
+        _replyingTo = null;
         if (viewOnce) _viewOnce = false;
       }
     });
@@ -1020,7 +1020,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     final String text = _input.text.trim();
     if (text.isEmpty || _sending || _recording) return;
     setState(() => _sending = true);
-    final CircleMessage? reply = _replyTarget;
+    final CircleMessage? reply = _replyingTo;
     final CircleMessage? message = await widget.controller.sendCircleMessage(
       widget.threadId,
       text,
@@ -1032,7 +1032,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     if (message != null) _input.clear();
     setState(() {
       _sending = false;
-      if (message != null) _replyTarget = null;
+      if (message != null) _replyingTo = null;
     });
     _focus.requestFocus();
     if (message == null && mounted) showPimpoToast(context, 'Could not send this message.', coral: true);
@@ -1128,7 +1128,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
               : DateTime.now().difference(started).inMilliseconds)
           .clamp(300, 30000);
       setState(() => _sending = true);
-      final CircleMessage? reply = _replyTarget;
+      final CircleMessage? reply = _replyingTo;
       final CircleMessage? message = await widget.controller.sendCircleMessage(
         widget.threadId,
         '',
@@ -1142,7 +1142,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
       if (!mounted) return;
       setState(() {
         _sending = false;
-        if (message != null) _replyTarget = null;
+        if (message != null) _replyingTo = null;
       });
       if (message == null) showPimpoToast(context, 'Could not send voice note.', coral: true);
     } catch (_) {
@@ -1317,7 +1317,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
       return;
     }
     if (action == 'reply') {
-      setState(() => _replyTarget = message);
+      setState(() => _replyingTo = message);
       _focus.requestFocus();
       return;
     }
@@ -1554,7 +1554,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                             child: V1SwipeReply(
                               itemKey: message.id,
                               onReply: () {
-                                setState(() => _replyTarget = message);
+                                setState(() => _replyingTo = message);
                                 _focus.requestFocus();
                               },
                               child: _MessageBubble(
@@ -1586,10 +1586,10 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: <Widget>[
-                        if (_replyTarget != null)
+                        if (_replyingTo != null)
                           V1ReplyComposerStrip(
-                            preview: v1MessagePreview(_replyTarget!),
-                            onCancel: () => setState(() => _replyTarget = null),
+                            preview: v1MessagePreview(_replyingTo!),
+                            onCancel: () => setState(() => _replyingTo = null),
                           ),
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.end,

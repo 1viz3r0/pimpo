@@ -13,6 +13,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.app.KeyguardManager
+import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -39,6 +41,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val REQUEST_PICK_MP3 = 4711
         private const val REQUEST_MEDIA_PROJECTION = 4712
+        private const val REQUEST_BIOMETRIC = 4713
     }
 
     private var pendingMp3Result: MethodChannel.Result? = null
@@ -47,9 +50,13 @@ class MainActivity : FlutterActivity() {
     private var mediaReceiver: BroadcastReceiver? = null
     private var shakeChannel: MethodChannel? = null
     private var shakeSensorManager: SensorManager? = null
+    private var shakeSensor: Sensor? = null
     private var shakeListener: SensorEventListener? = null
+    private var shakeActive: Boolean = false
+    private var shakeRegistered: Boolean = false
     private var lastShakeAt: Long = 0L
     private var biometricInFlight: Boolean = false
+    private var pendingBiometricResult: MethodChannel.Result? = null
     private var pendingMediaProjectionResult: MethodChannel.Result? = null
     private var mediaProjection: MediaProjection? = null
     private var mediaProjectionCallback: MediaProjection.Callback? = null
@@ -61,7 +68,26 @@ class MainActivity : FlutterActivity() {
         registerMediaReceiver()
     }
 
+    override fun onPause() {
+        unregisterShakeSensor()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (shakeActive) registerShakeSensor()
+    }
+
     override fun onDestroy() {
+        val biometricResult = pendingBiometricResult
+        pendingBiometricResult = null
+        if (biometricResult != null) {
+            try {
+                biometricResult.success(false)
+            } catch (_: Exception) {
+            }
+        }
+        biometricInFlight = false
         pendingMediaProjectionResult = null
         mediaProjectionStopHandled = true
         clearMediaProjectionCallback()
@@ -90,7 +116,11 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun startShakeListener(): Boolean {
-        if (shakeListener != null) return true
+        if (shakeListener != null) {
+            shakeActive = true
+            registerShakeSensor()
+            return true
+        }
         val manager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return false
         val sensor = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return false
         val listener = object : SensorEventListener {
@@ -105,9 +135,11 @@ class MainActivity : FlutterActivity() {
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastShakeAt > 1600L) {
                         lastShakeAt = now
-                        try {
-                            shakeChannel?.invokeMethod("onDeviceShake", null)
-                        } catch (_: Exception) {
+                        runOnUiThread {
+                            try {
+                                shakeChannel?.invokeMethod("onDeviceShake", null)
+                            } catch (_: Exception) {
+                            }
                         }
                     }
                 }
@@ -116,32 +148,56 @@ class MainActivity : FlutterActivity() {
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
             }
         }
-        try {
-            manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
-        } catch (_: Exception) {
+        shakeSensorManager = manager
+        shakeSensor = sensor
+        shakeListener = listener
+        shakeActive = true
+        if (!registerShakeSensor()) {
+            shakeActive = false
+            shakeListener = null
+            shakeSensor = null
+            shakeSensorManager = null
             return false
         }
-        shakeSensorManager = manager
-        shakeListener = listener
         return true
     }
 
-    private fun stopShakeListener() {
-        val listener = shakeListener
-        val manager = shakeSensorManager
-        shakeListener = null
-        shakeSensorManager = null
-        if (listener != null && manager != null) {
-            try {
-                manager.unregisterListener(listener)
-            } catch (_: Exception) {
-            }
+    private fun registerShakeSensor(): Boolean {
+        if (shakeRegistered) return true
+        val manager = shakeSensorManager ?: return false
+        val sensor = shakeSensor ?: return false
+        val listener = shakeListener ?: return false
+        return try {
+            manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+            shakeRegistered = true
+            true
+        } catch (_: Exception) {
+            false
         }
+    }
+
+    private fun unregisterShakeSensor() {
+        if (!shakeRegistered) return
+        shakeRegistered = false
+        val listener = shakeListener ?: return
+        val manager = shakeSensorManager ?: return
+        try {
+            manager.unregisterListener(listener)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun stopShakeListener() {
+        shakeActive = false
+        unregisterShakeSensor()
+        shakeListener = null
+        shakeSensor = null
+        shakeSensorManager = null
     }
 
     private fun authenticateBiometric(result: MethodChannel.Result) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            result.success(false)
+            authenticateWithKeyguard(result)
             return
         }
         if (biometricInFlight) {
@@ -161,15 +217,22 @@ class MainActivity : FlutterActivity() {
         }
         try {
             val executor = mainExecutor
-            val prompt = BiometricPrompt.Builder(this)
+            val builder = BiometricPrompt.Builder(this)
                 .setTitle("Unlock Pimpo")
                 .setSubtitle("Confirm it's you to continue")
-                .setNegativeButton(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setAllowedAuthenticators(
+                    BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                )
+            } else {
+                builder.setNegativeButton(
                     "Use PIN",
                     executor,
                     DialogInterface.OnClickListener { _, _ -> finish(false) }
                 )
-                .build()
+            }
+            val prompt = builder.build()
             prompt.authenticate(
                 CancellationSignal(),
                 executor,
@@ -188,8 +251,38 @@ class MainActivity : FlutterActivity() {
                     }
                 }
             )
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             finish(false)
+        }
+    }
+
+    private fun authenticateWithKeyguard(result: MethodChannel.Result) {
+        try {
+            if (pendingBiometricResult != null) {
+                result.success(false)
+                return
+            }
+            val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+            if (keyguard == null || !keyguard.isDeviceSecure) {
+                result.success(false)
+                return
+            }
+            val intent = keyguard.createConfirmDeviceCredentialIntent(
+                "Unlock Pimpo",
+                "Confirm it's you to continue"
+            )
+            if (intent == null) {
+                result.success(false)
+                return
+            }
+            pendingBiometricResult = result
+            startActivityForResult(intent, REQUEST_BIOMETRIC)
+        } catch (_: Throwable) {
+            pendingBiometricResult = null
+            try {
+                result.success(false)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -768,7 +861,9 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "setSecureScreen" -> {
-                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        val enabled = call.argument<Boolean>("enabled")
+                            ?: call.argument<Boolean>("secure")
+                            ?: false
                         runOnUiThread {
                             setSecureScreen(enabled)
                             result.success(true)
@@ -800,6 +895,15 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_BIOMETRIC) {
+            val result = pendingBiometricResult
+            pendingBiometricResult = null
+            try {
+                result?.success(resultCode == Activity.RESULT_OK)
+            } catch (_: Exception) {
+            }
+            return
+        }
         if (requestCode == REQUEST_MEDIA_PROJECTION) {
             handleMediaProjectionResult(resultCode, data)
             return

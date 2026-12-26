@@ -552,7 +552,7 @@ class CallService extends ChangeNotifier {
     if (!inCall) return false;
     if (screenSharing) {
       await stopScreenShare();
-      return true;
+      return lastError == null;
     }
     if (!canShareScreen) {
       lastError = 'Start a video call to share your screen.';
@@ -562,25 +562,34 @@ class CallService extends ChangeNotifier {
     MediaStream? display;
     bool projectionStarted = false;
     try {
+      // 1. Native MediaProjection consent dialog (capture permission).
+      // 2. Start the foreground projection service only after consent.
       projectionStarted = await _startMediaProjectionService();
-      _mediaProjectionActive = projectionStarted;
+      if (!projectionStarted) {
+        lastError = 'Screen capture permission was not granted.';
+        notifyListeners();
+        return false;
+      }
+      _mediaProjectionActive = true;
+      // 3. Give Android 14-16 a beat to bind the projection service.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // 4. Acquire the display media track.
       display = await navigator.mediaDevices
           .getDisplayMedia(<String, dynamic>{'video': true, 'audio': false})
           .timeout(const Duration(seconds: 12));
       final List<MediaStreamTrack> tracks = display.getVideoTracks();
       if (tracks.isEmpty) {
         await _safeDisposeStream(display);
-        if (projectionStarted) {
-          _mediaProjectionActive = false;
-          unawaited(_stopMediaProjectionService());
-        }
+        _mediaProjectionActive = false;
+        unawaited(_stopMediaProjectionService());
+        lastError = 'Screen track was unavailable. Try sharing again.';
+        notifyListeners();
         return false;
       }
       final MediaStreamTrack screenTrack = tracks.first;
-      if (projectionStarted) {
-        unawaited(_bindMediaProjectionCallback(screenTrack.id ?? ''));
-      }
+      unawaited(_bindMediaProjectionCallback(screenTrack.id ?? ''));
       _screenStream = display;
+      // 5. Swap every video sender to the screen track.
       for (final RTCRtpConnectionEntry entry in _videoSenderEntries()) {
         final RTCRtpSender? sender = entry.sender;
         if (sender == null) continue;
@@ -614,24 +623,31 @@ class CallService extends ChangeNotifier {
       return;
     }
     screenSharing = false;
-    MediaStreamTrack? cameraTrack;
-    final MediaStream? local = _localStream;
-    if (local != null) {
-      final List<MediaStreamTrack> vids = local.getVideoTracks();
-      if (vids.isNotEmpty) cameraTrack = vids.first;
+    try {
+      MediaStreamTrack? cameraTrack;
+      final MediaStream? local = _localStream;
+      if (local != null) {
+        final List<MediaStreamTrack> vids = local.getVideoTracks();
+        if (vids.isNotEmpty) cameraTrack = vids.first;
+      }
+      for (final RTCRtpConnectionEntry entry in _videoSenderEntries()) {
+        final RTCRtpSender? sender = entry.sender;
+        if (sender == null) continue;
+        try {
+          await sender.replaceTrack(cameraTrack);
+        } catch (_) {}
+      }
+      final MediaStream? display = _screenStream;
+      _screenStream = null;
+      await _safeDisposeStream(display);
+      if (hadProjection) await _stopMediaProjectionService();
+      await _setNativeScreenSharing(false);
+      lastError = null;
+    } catch (_) {
+      lastError = 'Could not stop screen share cleanly.';
+      if (hadProjection) unawaited(_stopMediaProjectionService());
+      unawaited(_setNativeScreenSharing(false));
     }
-    for (final RTCRtpConnectionEntry entry in _videoSenderEntries()) {
-      final RTCRtpSender? sender = entry.sender;
-      if (sender == null) continue;
-      try {
-        await sender.replaceTrack(cameraTrack);
-      } catch (_) {}
-    }
-    final MediaStream? display = _screenStream;
-    _screenStream = null;
-    await _safeDisposeStream(display);
-    if (hadProjection) unawaited(_stopMediaProjectionService());
-    unawaited(_setNativeScreenSharing(false));
     notifyListeners();
   }
 
