@@ -9,6 +9,7 @@ import '../core/theme.dart';
 import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
+import '../features/v1_pack/motion_kit.dart';
 import '../features/v1_pack/safety_privacy_pack.dart';
 import 'chats_screen.dart';
 import 'qr_screen.dart';
@@ -33,6 +34,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
 
   PimpoController get controller => widget.controller;
   bool _othersExpanded = false;
+  bool _markedSafe = false;
 
   @override
   void initState() {
@@ -128,15 +130,18 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            Container(width: 5, height: 20, color: PimpoColors.cobalt),
-                            const SizedBox(width: 7),
-                            Text(
-                              'LIVE RADAR',
-                              style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
-                            ),
-                          ],
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: <Widget>[
+                              Container(width: 5, height: 20, color: PimpoColors.cobalt),
+                              const SizedBox(width: 7),
+                              TextDecodeWidget(
+                                text: 'LIVE RADAR',
+                                style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
+                              ),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 3),
                         Text(
@@ -148,6 +153,45 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                             weight: FontWeight.w700,
                             color: hasLocation ? PimpoColors.mint : context.pMuted,
                           ),
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: <Widget>[
+                            OdometerNumber(
+                              value: located
+                                  .where((UserProfile p) => p.isOnlinePresence)
+                                  .length,
+                              style: context.pMono(
+                                size: 9.2,
+                                weight: FontWeight.w900,
+                                color: PimpoColors.mint,
+                              ),
+                            ),
+                            Text(
+                              ' online · ',
+                              style: context.pMono(
+                                size: 9,
+                                weight: FontWeight.w700,
+                                color: context.pMuted,
+                              ),
+                            ),
+                            OdometerNumber(
+                              value: entries.length,
+                              style: context.pMono(
+                                size: 9.2,
+                                weight: FontWeight.w900,
+                                color: PimpoColors.vermilion,
+                              ),
+                            ),
+                            Text(
+                              ' active',
+                              style: context.pMono(
+                                size: 9,
+                                weight: FontWeight.w700,
+                                color: context.pMuted,
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),
@@ -175,19 +219,52 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                 ],
               ),
               const SizedBox(height: 8),
-              Row(
-                children: <Widget>[
-                  Expanded(child: V1LocationChip(controller: controller)),
-                  const SizedBox(width: 8),
-                  V8PillButton(
-                    label: 'Walk Me Home',
-                    icon: Icons.directions_walk_rounded,
-                    color: PimpoColors.violet,
-                    height: 34,
-                    fontSize: 10,
-                    onTap: () => unawaited(showWalkMeHomeSheet(context, controller)),
-                  ),
-                ],
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: <Widget>[
+                    V1LocationChip(controller: controller),
+                    const SizedBox(width: 8),
+                    V8PillButton(
+                      label: 'Walk Me Home',
+                      icon: Icons.directions_walk_rounded,
+                      color: PimpoColors.violet,
+                      height: 34,
+                      fontSize: 10,
+                      onTap: () => unawaited(showWalkMeHomeSheet(context, controller)),
+                    ),
+                    ListenableBuilder(
+                      listenable: V1WalkService.instance,
+                      builder: (BuildContext context, Widget? _) {
+                        final V1WalkSession? walk = V1WalkService.instance.active;
+                        if (walk == null || walk.status == 'alert') {
+                          return const SizedBox.shrink();
+                        }
+                        return Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: V8PillButton(
+                            label: "I'm Safe",
+                            icon: Icons.shield_rounded,
+                            color: PimpoColors.mint,
+                            filled: true,
+                            height: 34,
+                            fontSize: 10,
+                            onTap: () async {
+                              await V1WalkService.instance.markSafe();
+                              if (!context.mounted) return;
+                              setState(() => _markedSafe = true);
+                              showPimpoToast(context, 'Marked safe. Walk closed.');
+                            },
+                          ),
+                        );
+                      },
+                    ),
+                    if (_markedSafe) ...<Widget>[
+                      const SizedBox(width: 8),
+                      const AnimatedCheckmark(size: 20, color: PimpoColors.mint),
+                    ],
+                  ],
+                ),
               ),
               if (controller.radarSyncError != null && controller.radarSyncError!.isNotEmpty) ...<Widget>[
                 const SizedBox(height: 8),
@@ -233,6 +310,71 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                   Text('OUTER >2 km', style: context.pMono(size: 7.8, weight: FontWeight.w800, color: context.pMuted)),
                 ],
               ),
+              if (entries.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 12),
+                const V8SectionHeader(
+                  title: 'FEATURED ON RADAR',
+                  subtitle: 'Closest active people',
+                  accent: PimpoColors.cobalt,
+                  icon: Icons.auto_awesome_rounded,
+                ),
+                DepthCarousel(
+                  height: 86,
+                  itemCount: entries.length,
+                  viewportFraction: 0.78,
+                  itemBuilder: (BuildContext context, int index) {
+                    final (UserProfile profile, double? meters) = entries[index];
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => _openProfile(context, profile),
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                          decoration: context.pZineCard(radius: 14, shadow: false),
+                          child: Row(
+                            children: <Widget>[
+                              AvatarCircle(
+                                name: profile.displayName,
+                                size: 38,
+                                imageUrl: profile.avatarUrl,
+                                cacheKey: profile.id,
+                              ),
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Text(
+                                      profile.displayName,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: context.pStyle(size: 12, weight: FontWeight.w800),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      pimpoFormatExactMeters(meters),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: context.pMono(
+                                        size: 8.8,
+                                        weight: FontWeight.w800,
+                                        color: PimpoColors.cobalt,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const Icon(Icons.chevron_right_rounded, size: 18, color: PimpoColors.cobalt),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
               const SizedBox(height: 12),
               Container(
                 padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
@@ -299,7 +441,8 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
               const SizedBox(height: 16),
               _darkSectionCard(
                 title: 'NEARBY & LOCATED',
-                subtitle: '${entries.length} GPS-active · closest first',
+                count: entries.length,
+                subtitle: 'GPS-active · closest first',
                 icon: Icons.radar_rounded,
                 accent: PimpoColors.vermilion,
                 emptyText: hasLocation
@@ -329,7 +472,8 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
               const SizedBox(height: 12),
               _darkSectionCard(
                 title: 'OTHERS (WAITING FOR GPS)',
-                subtitle: '${others.length} remaining · everyone is reachable',
+                count: others.length,
+                subtitle: 'remaining · everyone is reachable',
                 icon: Icons.people_alt_rounded,
                 accent: PimpoColors.cobalt,
                 emptyText: 'Everyone in the network is located on Radar.',
@@ -368,6 +512,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
   Widget _darkSectionCard({
     required String title,
     required String subtitle,
+    int? count,
     required IconData icon,
     required Color accent,
     required String emptyText,
@@ -409,15 +554,32 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                         ),
                       ),
                       const SizedBox(height: 2),
-                      Text(
-                        subtitle,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Color(0xFFA6A29A),
-                          fontSize: 8.5,
-                          fontWeight: FontWeight.w700,
-                        ),
+                      Row(
+                        children: <Widget>[
+                          if (count != null) ...<Widget>[
+                            OdometerNumber(
+                              value: count,
+                              style: context.pMono(
+                                size: 8.5,
+                                weight: FontWeight.w800,
+                                color: const Color(0xFFA1A1AA),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                          ],
+                          Expanded(
+                            child: Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xFFA1A1AA),
+                                fontSize: 8.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -426,7 +588,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                   Icon(
                     collapsed ? Icons.expand_more_rounded : Icons.expand_less_rounded,
                     size: 18,
-                    color: const Color(0xFFA6A29A),
+                    color: const Color(0xFFA1A1AA),
                   ),
               ],
             ),
@@ -445,7 +607,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
               child: Text(
                 emptyText,
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Color(0xFFA6A29A), fontSize: 10.5, height: 1.35),
+                style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 10.5, height: 1.35),
               ),
             )
           else
@@ -800,14 +962,14 @@ class _RadarPersonTile extends StatelessWidget {
                         '@${profile.handle.isEmpty ? profile.id : profile.handle}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Color(0xFFA6A29A), fontSize: 8.5, fontWeight: FontWeight.w700),
+                        style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 8.5, fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: 1),
                       Text(
                         subtitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Color(0xFFA6A29A), fontSize: 8.2, fontWeight: FontWeight.w600),
+                        style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 8.2, fontWeight: FontWeight.w600),
                       ),
                     ],
                   ),

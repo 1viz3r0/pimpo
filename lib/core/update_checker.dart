@@ -7,7 +7,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-const String appVersion = '0.9.12';
+import 'supabase_service.dart';
+
+const String appVersion = '1.0.2';
 
 class UpdateInfo {
   const UpdateInfo({
@@ -79,7 +81,7 @@ class UpdateChecker {
       final String clean = (value ?? '').trim();
       if (clean.isNotEmpty && clean != '0.0.0') return clean;
     } catch (_) {}
-    return '0.9.12';
+    return '1.0.2';
   }
 
   /// Returns the device's primary ABI from the native channel (arm64-v8a,
@@ -102,50 +104,110 @@ class UpdateChecker {
 
   static Future<UpdateInfo?> fetchLatest() async {
     final HttpClient client = HttpClient();
+    Map<String, dynamic>? decoded;
     try {
       final HttpClientRequest request = await client.getUrl(Uri.parse(releasesUrl));
       request.headers.set(HttpHeaders.userAgentHeader, 'pimpo-app/$appVersion');
       request.headers.set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
       final HttpClientResponse response = await request.close().timeout(const Duration(seconds: 10));
-      if (response.statusCode != 200) return null;
-      final String body = await response.transform(utf8.decoder).join().timeout(const Duration(seconds: 10));
-      final Object? decoded = jsonDecode(body);
-      if (decoded is! Map) return null;
-      final String tag = (decoded['tag_name'] ?? '').toString().trim();
-      if (tag.isEmpty) return null;
-      if (pendingInstallTag != null && pendingInstallTag != tag) {
-        pendingInstallPath = null;
-        pendingInstallTag = null;
+      if (response.statusCode == 200) {
+        final String body = await response.transform(utf8.decoder).join().timeout(const Duration(seconds: 10));
+        final Object? raw = jsonDecode(body);
+        if (raw is Map) decoded = Map<String, dynamic>.from(raw);
       }
-      final String htmlUrl = (decoded['html_url'] ?? '').toString().trim();
-      String apkUrl = htmlUrl;
-      final List<Map<String, String>> apks = <Map<String, String>>[];
-      final Object? assets = decoded['assets'];
-      if (assets is List) {
-        for (final Object? asset in assets) {
-          if (asset is! Map) continue;
-          final String assetName = (asset['name'] ?? '').toString().trim();
-          final String download = (asset['browser_download_url'] ?? '').toString().trim();
-          if (download.isEmpty || !assetName.toLowerCase().endsWith('.apk')) continue;
-          apks.add(<String, String>{'name': assetName, 'url': download});
-        }
+    } catch (_) {
+      decoded = null;
+    } finally {
+      client.close(force: true);
+    }
+    if (decoded != null) {
+      final UpdateInfo? direct = await _parseReleaseInfo(decoded);
+      if (direct != null) return direct;
+    }
+    try {
+      final Map<String, dynamic>? fallback = await SupabaseService.fetchAppConfig('latest_release');
+      if (fallback != null) {
+        final UpdateInfo? info = await _parseReleaseInfo(fallback);
+        if (info != null) return info;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<UpdateInfo?> _parseReleaseInfo(Map<String, dynamic> raw) async {
+    Map<String, dynamic> decoded = raw;
+    final Object? nested = decoded['value'];
+    if (nested is Map) {
+      decoded = Map<String, dynamic>.from(nested);
+    } else if (nested is String && nested.trim().isNotEmpty) {
+      try {
+        final Object? parsed = jsonDecode(nested);
+        if (parsed is Map) decoded = Map<String, dynamic>.from(parsed);
+      } catch (_) {}
+    }
+    final String tag = _firstText(<Object?>[
+      decoded['tag_name'],
+      decoded['tag'],
+      decoded['version'],
+      decoded['latest_version'],
+    ]);
+    if (tag.isEmpty) return null;
+    if (pendingInstallTag != null && pendingInstallTag != tag) {
+      pendingInstallPath = null;
+      pendingInstallTag = null;
+    }
+    final String htmlUrl = _firstText(<Object?>[
+      decoded['html_url'],
+      decoded['htmlUrl'],
+      decoded['url'],
+      decoded['release_url'],
+      decoded['page_url'],
+    ]);
+    String apkUrl = _firstText(<Object?>[
+      decoded['apk_url'],
+      decoded['apkUrl'],
+      decoded['download_url'],
+      decoded['downloadUrl'],
+    ]);
+    if (apkUrl.isEmpty) apkUrl = htmlUrl;
+    final List<Map<String, String>> apks = <Map<String, String>>[];
+    final Object? assets = decoded['assets'];
+    if (assets is List) {
+      for (final Object? asset in assets) {
+        if (asset is! Map) continue;
+        final String assetName = (asset['name'] ?? '').toString().trim();
+        final String download = _firstText(<Object?>[
+          asset['browser_download_url'],
+          asset['download_url'],
+          asset['url'],
+        ]);
+        if (download.isEmpty || !assetName.toLowerCase().endsWith('.apk')) continue;
+        apks.add(<String, String>{'name': assetName, 'url': download});
+      }
+      if (apks.isNotEmpty) {
         final String abi = await primaryAbi();
         final String? matched = _matchingApkUrl(apks, abi);
         if (matched != null && matched.isNotEmpty) apkUrl = matched;
       }
-      return UpdateInfo(
-        tagName: tag,
-        name: (decoded['name'] ?? tag).toString().trim(),
-        notes: (decoded['body'] ?? '').toString().trim(),
-        htmlUrl: htmlUrl,
-        apkUrl: apkUrl,
-        apkAssets: apks,
-      );
-    } catch (_) {
-      return null;
-    } finally {
-      client.close(force: true);
     }
+    final String name = _firstText(<Object?>[decoded['name'], decoded['title'], tag]);
+    final String notes = _firstText(<Object?>[decoded['body'], decoded['notes'], decoded['changelog']]);
+    return UpdateInfo(
+      tagName: tag,
+      name: name.isEmpty ? tag : name,
+      notes: notes,
+      htmlUrl: htmlUrl,
+      apkUrl: apkUrl,
+      apkAssets: apks,
+    );
+  }
+
+  static String _firstText(List<Object?> values) {
+    for (final Object? value in values) {
+      final String text = (value ?? '').toString().trim();
+      if (text.isNotEmpty) return text;
+    }
+    return '';
   }
 
   /// Picks the exact split APK matching the device's primary ABI, falling

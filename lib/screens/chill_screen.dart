@@ -16,6 +16,7 @@ import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
 import '../features/v1_pack/chill_social_pack.dart';
+import '../features/v1_pack/motion_kit.dart';
 
 /// Pimpo Chill: multi-library music hub with Discover, Live Radio, My Phone,
 /// Downloads and Playlists. Zero third-party brand names in the UI.
@@ -338,6 +339,11 @@ class _ChillScreenState extends State<ChillScreen> {
         coral: true,
       );
     } else {
+      unawaited(showMotionCheckmark(
+        context,
+        label: 'Downloaded',
+        message: track.title,
+      ));
       showPimpoToast(
         context,
         'Downloaded ${track.title} for offline listening.',
@@ -1058,6 +1064,28 @@ class _ChillScreenState extends State<ChillScreen> {
                 accent: PimpoColors.mint,
                 icon: Icons.graphic_eq_rounded,
               ),
+              Row(
+                children: <Widget>[
+                  OdometerNumber(
+                    value: online.length,
+                    style: context.pMono(
+                      size: 10,
+                      weight: FontWeight.w900,
+                      color: PimpoColors.mint,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    online.length == 1 ? 'listener live now' : 'listeners live now',
+                    style: context.pMono(
+                      size: 8.5,
+                      weight: FontWeight.w700,
+                      color: context.pMuted,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
               if (online.isEmpty)
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -1089,23 +1117,24 @@ class _ChillScreenState extends State<ChillScreen> {
               else
                 SizedBox(
                   height: 122,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    physics: const BouncingScrollPhysics(),
-                    clipBehavior: Clip.none,
+                  child: DepthCarousel(
                     itemCount: online.length,
-                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    viewportFraction: 0.48,
+                    height: 122,
                     itemBuilder: (BuildContext context, int index) {
                       final UserProfile user = online[index];
-                      return _OnlineListenerCard(
-                        user: user,
-                        decoration: _chillCard(context, radius: 16),
-                        onTap: () => unawaited(
-                          showTopUserCard(
-                            context,
-                            widget.controller,
-                            user,
-                            onListenAlong: _listenAlong,
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 3),
+                        child: _OnlineListenerCard(
+                          user: user,
+                          decoration: _chillCard(context, radius: 16),
+                          onTap: () => unawaited(
+                            showTopUserCard(
+                              context,
+                              widget.controller,
+                              user,
+                              onListenAlong: _listenAlong,
+                            ),
                           ),
                         ),
                       );
@@ -1237,7 +1266,7 @@ class _MusicBadge extends StatelessWidget {
   }
 }
 
-class _PlaylistCard extends StatelessWidget {
+class _PlaylistCard extends StatefulWidget {
   const _PlaylistCard({
     required this.playlist,
     required this.activeTrackId,
@@ -1261,10 +1290,18 @@ class _PlaylistCard extends StatelessWidget {
   final ValueChanged<MusicTrack> onRemoveTrack;
 
   @override
+  State<_PlaylistCard> createState() => _PlaylistCardState();
+}
+
+class _PlaylistCardState extends State<_PlaylistCard> {
+  final Set<String> _collapsing = <String>{};
+
+  @override
   Widget build(BuildContext context) {
+    final PimpoPlaylist playlist = widget.playlist;
     return Container(
       padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
-      decoration: decoration,
+      decoration: widget.decoration,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -1297,9 +1334,25 @@ class _PlaylistCard extends StatelessWidget {
                         weight: FontWeight.w800,
                       ),
                     ),
-                    Text(
-                      '${playlist.tracks.length} tracks',
-                      style: context.pMono(size: 8.5, color: context.pMuted),
+                    Row(
+                      children: <Widget>[
+                        OdometerNumber(
+                          value: playlist.tracks.length,
+                          style: context.pMono(
+                            size: 8.5,
+                            weight: FontWeight.w700,
+                            color: context.pMuted,
+                          ),
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          playlist.tracks.length == 1 ? 'track' : 'tracks',
+                          style: context.pMono(
+                            size: 8.5,
+                            color: context.pMuted,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -1309,7 +1362,7 @@ class _PlaylistCard extends StatelessWidget {
                 visualDensity: VisualDensity.compact,
                 iconSize: 18,
                 color: PimpoColors.coral,
-                onPressed: onDelete,
+                onPressed: widget.onDelete,
                 icon: const Icon(Icons.delete_outline_rounded),
               ),
             ],
@@ -1326,7 +1379,7 @@ class _PlaylistCard extends StatelessWidget {
                   height: 30,
                   fontSize: 9.5,
                   expand: true,
-                  onTap: playlist.tracks.isEmpty ? null : onPlayAll,
+                  onTap: playlist.tracks.isEmpty ? null : widget.onPlayAll,
                 ),
               ),
               const SizedBox(width: 6),
@@ -1338,7 +1391,7 @@ class _PlaylistCard extends StatelessWidget {
                   height: 30,
                   fontSize: 9.5,
                   expand: true,
-                  onTap: playlist.tracks.isEmpty ? null : onShuffle,
+                  onTap: playlist.tracks.isEmpty ? null : widget.onShuffle,
                 ),
               ),
             ],
@@ -1352,71 +1405,110 @@ class _PlaylistCard extends StatelessWidget {
               ),
             )
           else
-            for (final MusicTrack track in playlist.tracks)
-              Padding(
-                padding: const EdgeInsets.only(top: 5),
-                child: Material(
-                  color: Colors.transparent,
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () => onPlayTrack(track),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(4, 5, 2, 5),
-                      child: Row(
-                        children: <Widget>[
-                          Icon(
-                            activeTrackId == track.id && playing
-                                ? Icons.graphic_eq_rounded
-                                : (track.isRadio
-                                      ? Icons.radio_rounded
-                                      : Icons.music_note_rounded),
-                            size: 15,
-                            color: activeTrackId == track.id
-                                ? PimpoColors.mint
-                                : context.pMuted,
-                          ),
-                          const SizedBox(width: 7),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+            DragLiftList(
+              itemCount: playlist.tracks.length,
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              buildDefaultDragHandles: false,
+              onReorder: (int oldIndex, int newIndex) {
+                unawaited(PlaylistService.instance.reorderTracks(
+                  playlist.id,
+                  oldIndex,
+                  newIndex,
+                ));
+              },
+              itemBuilder: (BuildContext context, int index) {
+                final MusicTrack track = playlist.tracks[index];
+                final bool collapsing = _collapsing.contains(track.id);
+                return Padding(
+                  key: ValueKey<String>('${playlist.id}-${track.id}'),
+                  padding: const EdgeInsets.only(top: 5),
+                  child: DeleteCollapseItem(
+                    collapsed: collapsing,
+                    onCollapsed: () {
+                      if (!mounted) return;
+                      setState(() => _collapsing.remove(track.id));
+                      widget.onRemoveTrack(track);
+                    },
+                    child: SwipeActionRow(
+                      actions: <SwipeAction>[
+                        SwipeAction(
+                          label: 'Delete',
+                          icon: Icons.delete_outline_rounded,
+                          color: PimpoColors.vermilion,
+                          onTap: () {
+                            if (!mounted) return;
+                            setState(() => _collapsing.add(track.id));
+                          },
+                        ),
+                      ],
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          onTap: () => widget.onPlayTrack(track),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(4, 5, 2, 5),
+                            child: Row(
                               children: <Widget>[
-                                Text(
-                                  track.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: context.pStyle(
-                                    size: 11,
-                                    weight: FontWeight.w700,
+                                Icon(
+                                  widget.activeTrackId == track.id && widget.playing
+                                      ? Icons.graphic_eq_rounded
+                                      : (track.isRadio
+                                            ? Icons.radio_rounded
+                                            : Icons.music_note_rounded),
+                                  size: 15,
+                                  color: widget.activeTrackId == track.id
+                                      ? PimpoColors.mint
+                                      : context.pMuted,
+                                ),
+                                const SizedBox(width: 7),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        track.title,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: context.pStyle(
+                                          size: 11,
+                                          weight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      Text(
+                                        track.artist,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: context.pMono(
+                                          size: 8,
+                                          color: context.pMuted,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                                Text(
-                                  track.artist,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: context.pMono(
-                                    size: 8,
-                                    color: context.pMuted,
+                                ReorderableDragStartListener(
+                                  index: index,
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(6),
+                                    child: Icon(
+                                      Icons.drag_handle_rounded,
+                                      size: 18,
+                                      color: context.pMuted,
+                                    ),
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                          IconButton(
-                            tooltip: 'Remove track',
-                            visualDensity: VisualDensity.compact,
-                            iconSize: 16,
-                            color: PimpoColors.coral,
-                            onPressed: () => onRemoveTrack(track),
-                            icon: const Icon(
-                              Icons.remove_circle_outline_rounded,
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ),
+                );
+              },
+            ),
         ],
       ),
     );

@@ -111,7 +111,7 @@ class PimpoMiniPlayer extends StatelessWidget {
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
-                                    color: Color(0xFFA6A29A),
+                                    color: Color(0xFFA1A1AA),
                                     fontSize: 10,
                                     fontWeight: FontWeight.w600,
                                   ),
@@ -141,7 +141,7 @@ class PimpoMiniPlayer extends StatelessWidget {
                             tooltip: 'Close player',
                             visualDensity: VisualDensity.compact,
                             iconSize: 19,
-                            color: const Color(0xFFA6A29A),
+                            color: const Color(0xFFA1A1AA),
                             onPressed: () => unawaited(player.close()),
                             icon: const Icon(Icons.close_rounded),
                           ),
@@ -220,7 +220,7 @@ class _NowPlayingSheet extends StatelessWidget {
     const Color card = Color(0xFF141418);
     const Color line = Color(0xFF26262E);
     const Color ink = Color(0xFFEDEAE2);
-    const Color muted = Color(0xFFA6A29A);
+    const Color muted = Color(0xFFA1A1AA);
     return SafeArea(
       top: false,
       child: Container(
@@ -579,7 +579,7 @@ class _QueueTile extends StatelessWidget {
               size: 17,
               color: track.isRadio
                   ? const Color(0xFFF43F5E)
-                  : (active ? const Color(0xFF22C55E) : const Color(0xFFA6A29A)),
+                  : (active ? const Color(0xFF22C55E) : const Color(0xFFA1A1AA)),
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -600,7 +600,7 @@ class _QueueTile extends StatelessWidget {
                     '${track.artist}${track.isLocal ? ' · LOCAL' : (track.isRadio ? ' · LIVE' : '')}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Color(0xFFA6A29A), fontSize: 9),
+                    style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 9),
                   ),
                 ],
               ),
@@ -657,7 +657,7 @@ class _AddToPlaylistSheet extends StatelessWidget {
           style: const TextStyle(color: Color(0xFFEDEAE2)),
           decoration: const InputDecoration(
             hintText: 'Playlist name',
-            hintStyle: TextStyle(color: Color(0xFFA6A29A)),
+            hintStyle: TextStyle(color: Color(0xFFA1A1AA)),
           ),
           onSubmitted: (String value) => Navigator.of(dialogContext).pop(value),
         ),
@@ -717,7 +717,7 @@ class _AddToPlaylistSheet extends StatelessWidget {
                     IconButton(
                       visualDensity: VisualDensity.compact,
                       onPressed: () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close_rounded, size: 19, color: Color(0xFFA6A29A)),
+                      icon: const Icon(Icons.close_rounded, size: 19, color: Color(0xFFA1A1AA)),
                     ),
                   ],
                 ),
@@ -725,7 +725,7 @@ class _AddToPlaylistSheet extends StatelessWidget {
                   track.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: Color(0xFFA6A29A), fontSize: 10.5, fontWeight: FontWeight.w600),
+                  style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 10.5, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 10),
                 V8PillButton(
@@ -745,7 +745,7 @@ class _AddToPlaylistSheet extends StatelessWidget {
                     child: Text(
                       'No playlists yet. Create one to start collecting your comfort tracks.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: Color(0xFFA6A29A), fontSize: 11, height: 1.35),
+                      style: TextStyle(color: Color(0xFFA1A1AA), fontSize: 11, height: 1.35),
                     ),
                   )
                 else
@@ -788,7 +788,7 @@ class _AddToPlaylistSheet extends StatelessWidget {
                                         ),
                                         Text(
                                           '${playlist.tracks.length} tracks',
-                                          style: const TextStyle(color: Color(0xFFA6A29A), fontSize: 9.5, fontWeight: FontWeight.w600),
+                                          style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 9.5, fontWeight: FontWeight.w600),
                                         ),
                                       ],
                                     ),

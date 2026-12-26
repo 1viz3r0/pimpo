@@ -21,7 +21,11 @@ import 'core/update_checker.dart';
 import 'core/v8_widgets.dart';
 import 'core/widgets.dart';
 import 'features/v1_pack/chill_social_pack.dart';
+import 'features/v1_pack/compliance_hub.dart';
+import 'features/v1_pack/motion_kit.dart';
 import 'features/v1_pack/safety_privacy_pack.dart';
+import 'features/v1_pack/security_ux_pack.dart';
+import 'features/v1_pack/self_heal_pack.dart';
 import 'screens/activity_screen.dart';
 import 'screens/auth_screens.dart';
 import 'screens/call_screen.dart';
@@ -36,12 +40,18 @@ import 'screens/radar_screen.dart';
 Future<void> main() async {
   await runZonedGuarded<Future<void>>(() async {
     WidgetsFlutterBinding.ensureInitialized();
+    ErrorWidget.builder = pimpoZeroCrashErrorBuilder;
     FlutterError.onError = (FlutterErrorDetails details) {
       FlutterError.presentError(details);
       debugPrint('Pimpo Flutter error: ${details.exceptionAsString()}');
+      unawaited(SecurityUxService.instance.recordCrash(
+        details.exception,
+        details.stack ?? StackTrace.current,
+      ));
     };
     PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
       debugPrint('Pimpo platform error: $error');
+      unawaited(SecurityUxService.instance.recordCrash(error, stack));
       return true;
     };
     SystemChrome.setSystemUIOverlayStyle(
@@ -71,6 +81,7 @@ Future<void> main() async {
     runApp(PimpoApp(controller: controller));
   }, (Object error, StackTrace stack) {
     debugPrint('Pimpo uncaught error: $error');
+    unawaited(SecurityUxService.instance.recordCrash(error, stack));
   });
 }
 
@@ -99,11 +110,13 @@ class _PimpoAppState extends State<PimpoApp> {
     widget.controller.addListener(_onController);
     MusicPlayerService.instance.bind(widget.controller);
     NotificationService.setOnTap(_handleNotificationTap);
+    unawaited(SecurityUxService.instance.bind(widget.controller));
     unawaited(V1SafetyService.instance.bind(widget.controller));
     unawaited(V1ChillService.instance.bind(widget.controller));
     V1Native.onDeviceShake = () {
       final BuildContext? ctx = pimpoNavigatorKey.currentContext;
       if (ctx == null || !ctx.mounted || !widget.controller.isLoggedIn) return;
+      unawaited(HapticFeedback.lightImpact());
       unawaited(showShakeConnectSheet(ctx, widget.controller));
     };
   }
@@ -163,7 +176,7 @@ class _PimpoAppState extends State<PimpoApp> {
       themeMode: c.themeMode,
       scrollBehavior: const _PimpoScrollBehavior(),
       builder: (BuildContext context, Widget? child) {
-        return MediaQuery(
+        final Widget appContent = MediaQuery(
           data: MediaQuery.of(context).copyWith(
             textScaler: TextScaler.linear(c.fontScale),
           ),
@@ -175,7 +188,51 @@ class _PimpoAppState extends State<PimpoApp> {
                   unawaited(handleNotificationPayload(ctx, c, data.payload));
                 }
               },
+              onUnsubscribe: () {
+                final BuildContext? ctx = pimpoNavigatorKey.currentContext;
+                unawaited(c.setBroadcastsUnsubscribed(true).then((_) {
+                  if (ctx != null && ctx.mounted) {
+                    showPimpoToast(ctx, 'Unsubscribed from broadcasts and alerts.');
+                  }
+                }));
+              },
               child: child ?? const SizedBox.shrink(),
+            ),
+          ),
+        );
+        return CallbackShortcuts(
+          bindings: <ShortcutActivator, VoidCallback>{
+            const SingleActivator(LogicalKeyboardKey.escape): () {
+              final NavigatorState? nav = pimpoNavigatorKey.currentState;
+              if (nav != null && nav.canPop()) {
+                unawaited(nav.maybePop());
+              }
+            },
+          },
+          child: Focus(
+            autofocus: true,
+            includeSemantics: false,
+            child: FocusTraversalGroup(
+              child: DarkModeWipeOverlay(
+                isDark: c.isDarkMode,
+                child: ToastStackOverlay(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      appContent,
+                      ConsentBanner(
+                        onSaved: () {
+                          unawaited(PimpoConsent.load().then((PimpoConsent consent) async {
+                            if (c.isLoggedIn) {
+                              await c.setConsentPrefs(consent.toMap());
+                            }
+                          }));
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ),
         );
@@ -235,7 +292,9 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     unawaited(V1Native.startShakeListener());
+    unawaited(V1ChillService.instance.bind(widget.controller));
     final CallService calls = CallService.instance;
+    calls.isBlocked = widget.controller.isBlocked;
     calls.onIncomingCall = _handleIncomingCall;
     calls.onIncomingCancelled = _handleIncomingCancelled;
     calls.startListening(
@@ -264,7 +323,9 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
     final CallService calls = CallService.instance;
     calls.onIncomingCall = null;
     calls.onIncomingCancelled = null;
+    calls.isBlocked = null;
     unawaited(calls.stopListening());
+    V1ChillService.instance.unbind();
     super.dispose();
   }
 
@@ -275,12 +336,20 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       final IncomingCall? pending = CallService.instance.pendingIncoming;
       if (pending != null && !_incomingDialogOpen) {
-        _showIncomingCallDialog(pending);
+        if (widget.controller.isBlocked(pending.callerId)) {
+          unawaited(CallService.instance.declineCall(pending));
+        } else {
+          _showIncomingCallDialog(pending);
+        }
       }
     }
   }
 
   void _handleIncomingCall(IncomingCall call) {
+    if (widget.controller.isBlocked(call.callerId)) {
+      unawaited(CallService.instance.declineCall(call));
+      return;
+    }
     final AppLifecycleState? life = WidgetsBinding.instance.lifecycleState;
     final bool foreground = life == null || life == AppLifecycleState.resumed;
     widget.controller.recordIncomingCall(
@@ -303,6 +372,10 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
 
   Future<void> _showIncomingCallDialog(IncomingCall call) async {
     if (!mounted || _incomingDialogOpen) return;
+    if (widget.controller.isBlocked(call.callerId)) {
+      unawaited(CallService.instance.declineCall(call));
+      return;
+    }
     final UserProfile? profile = widget.controller.profiles[call.callerId];
     final String callerName = call.callerName.trim().isNotEmpty
         ? call.callerName.trim()
@@ -375,7 +448,16 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
           resizeToAvoidBottomInset: true,
           body: Column(
             children: <Widget>[
-              SafeArea(bottom: false, child: _TopBar(controller: c)),
+              SafeArea(
+                bottom: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (!c.cloudSyncOnline) const _OfflineBanner(),
+                    _TopBar(controller: c),
+                  ],
+                ),
+              ),
               if (c.adminMode) _AdminBanner(controller: c),
               if (c.availableUpdate != null)
                 Padding(
@@ -419,13 +501,53 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
                   ),
                 ),
               WalkMeHomeBanner(controller: c),
-              Expanded(child: _pages[tab]!),
+              Expanded(
+                child: ZeroCrashTabGuard(
+                  label: 'tab-$tab',
+                  child: _pages[tab]!,
+                ),
+              ),
               PimpoMiniPlayer(controller: c),
               _BottomNav(controller: c),
             ],
           ),
         );
       },
+    );
+  }
+}
+
+class _OfflineBanner extends StatelessWidget {
+  const _OfflineBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      decoration: BoxDecoration(
+        color: PimpoColors.marigold.withValues(alpha: context.pDark ? 0.18 : 0.14),
+        border: Border(
+          bottom: BorderSide(color: PimpoColors.marigold.withValues(alpha: 0.55), width: 1),
+        ),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const Icon(Icons.cloud_off_rounded, size: 12, color: PimpoColors.marigold),
+          const SizedBox(width: 5),
+          Text(
+            'Offline — reconnecting',
+            style: context.pMono(
+              size: 9,
+              weight: FontWeight.w800,
+              color: context.pInk,
+              letterSpacing: 0.3,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -594,15 +716,20 @@ class _TopBar extends StatelessWidget {
             ),
             const SizedBox(width: 4),
           ],
-          InkWell(
-            borderRadius: BorderRadius.circular(999),
-            onTap: controller.toggleTheme,
-            child: Padding(
-              padding: const EdgeInsets.all(6),
-              child: Icon(
-                controller.isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-                size: 18,
-                color: context.pMuted,
+          Semantics(
+            button: true,
+            label: 'Toggle dark mode',
+            child: InkWell(
+              key: pimpoThemeToggleKey,
+              borderRadius: BorderRadius.circular(999),
+              onTap: controller.toggleTheme,
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Icon(
+                  controller.isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+                  size: 18,
+                  color: context.pMuted,
+                ),
               ),
             ),
           ),

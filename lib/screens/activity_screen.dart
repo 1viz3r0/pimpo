@@ -8,6 +8,7 @@ import '../core/see_more_widgets.dart';
 import '../core/theme.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
+import '../features/v1_pack/motion_kit.dart';
 import 'admin_console.dart';
 import 'call_history_screen.dart';
 
@@ -168,6 +169,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
                     children: <Widget>[
                       for (final ActivityItem item in items)
                         _ActivityTile(
+                          key: ValueKey<String>('activity-${item.id}'),
                           controller: c,
                           item: item,
                           onOpen: () => _openItem(item),
@@ -300,8 +302,9 @@ class _ApprovalTile extends StatelessWidget {
   }
 }
 
-class _ActivityTile extends StatelessWidget {
+class _ActivityTile extends StatefulWidget {
   const _ActivityTile({
+    super.key,
     required this.controller,
     required this.item,
     required this.onOpen,
@@ -313,8 +316,15 @@ class _ActivityTile extends StatelessWidget {
   final VoidCallback onOpen;
   final VoidCallback onDismiss;
 
+  @override
+  State<_ActivityTile> createState() => _ActivityTileState();
+}
+
+class _ActivityTileState extends State<_ActivityTile> {
+  bool _collapsing = false;
+
   (IconData, Color) get _visual {
-    switch (item.type) {
+    switch (widget.item.type) {
       case 'message':
         return (Icons.chat_bubble_rounded, PimpoColors.jade);
       case 'wave':
@@ -341,82 +351,94 @@ class _ActivityTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final ActivityItem item = widget.item;
     final (IconData icon, Color tone) = _visual;
-    return InkWell(
-      borderRadius: BorderRadius.circular(16),
-      onTap: onOpen,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(11, 10, 8, 10),
-        decoration: context.pZineCard(radius: 4),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: tone.withValues(alpha: context.pDark ? 0.15 : 0.10),
-                borderRadius: BorderRadius.circular(11),
+    return DeleteCollapseItem(
+      collapsed: _collapsing,
+      onCollapsed: widget.onDismiss,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: widget.onOpen,
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(11, 10, 8, 10),
+          decoration: context.pZineCard(radius: 4),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: tone.withValues(alpha: context.pDark ? 0.15 : 0.10),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(icon, size: 17, color: tone),
               ),
-              child: Icon(icon, size: 17, color: tone),
-            ),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          item.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: context.pStyle(size: 12, weight: FontWeight.w800),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            item.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.pStyle(size: 12, weight: FontWeight.w800),
+                          ),
                         ),
-                      ),
-                      Text(pimpoAgo(item.createdAt), style: context.pMono(size: 8, color: context.pMuted)),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(item.body, maxLines: 2, overflow: TextOverflow.ellipsis, style: context.pStyle(size: 10.5, color: context.pMuted, height: 1.3)),
-                  if (item.incomingWave && !item.resolved) ...<Widget>[
-                    const SizedBox(height: 7),
-                    V8PillButton(
-                      label: 'Wave back',
-                      icon: Icons.waving_hand_rounded,
-                      color: PimpoColors.vermilion,
-                      filled: true,
-                      height: 27,
-                      fontSize: 9,
-                      onTap: () async {
-                        final bool ok = await controller.waveBack(item);
-                        if (context.mounted) {
-                          showPimpoToast(
-                            context,
-                            ok ? 'Waved back!' : 'Could not wave back right now.',
-                            coral: !ok,
-                          );
-                        }
-                      },
+                        Text(pimpoAgo(item.createdAt), style: context.pMono(size: 8, color: context.pMuted)),
+                      ],
                     ),
+                    const SizedBox(height: 2),
+                    Text(item.body, maxLines: 2, overflow: TextOverflow.ellipsis, style: context.pStyle(size: 10.5, color: context.pMuted, height: 1.3)),
+                    if (item.incomingWave && !item.resolved) ...<Widget>[
+                      const SizedBox(height: 7),
+                      V8PillButton(
+                        label: 'Wave back',
+                        icon: Icons.waving_hand_rounded,
+                        color: PimpoColors.vermilion,
+                        filled: true,
+                        height: 27,
+                        fontSize: 9,
+                        onTap: () async {
+                          final bool ok = await widget.controller.waveBack(item);
+                          if (context.mounted) {
+                            showPimpoToast(
+                              context,
+                              ok ? 'Waved back!' : 'Could not wave back right now.',
+                              coral: !ok,
+                            );
+                          }
+                        },
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
-            InkWell(
-              borderRadius: BorderRadius.circular(999),
-              onTap: onDismiss,
-              child: Padding(
-                padding: const EdgeInsets.all(5),
-                child: Icon(Icons.close_rounded, size: 15, color: context.pMuted),
+              Semantics(
+                button: true,
+                label: 'Dismiss ${item.title}',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: () {
+                    if (!mounted) return;
+                    setState(() => _collapsing = true);
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.all(5),
+                    child: Icon(Icons.close_rounded, size: 15, color: context.pMuted),
+                  ),
+                ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.only(left: 1, top: 3),
-              child: Icon(Icons.chevron_right_rounded, size: 19, color: context.pMuted),
-            ),
-          ],
+              Padding(
+                padding: const EdgeInsets.only(left: 1, top: 3),
+                child: Icon(Icons.chevron_right_rounded, size: 19, color: context.pMuted),
+              ),
+            ],
+          ),
         ),
       ),
     );

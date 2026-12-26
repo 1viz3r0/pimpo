@@ -432,6 +432,29 @@ class SupabaseService {
     }
   }
 
+  /// Calls the account deletion RPC for the signed-in user. Returns an error
+  /// message on failure, or null when the server purge succeeded.
+  static Future<String?> deleteMyAccount() async {
+    if (!_ready) return 'Service unavailable. Check your connection and try again.';
+    final User? user = _client!.auth.currentUser;
+    if (user == null) return 'Sign in to delete your account.';
+    try {
+      await _client!.rpc('delete_my_account').timeout(const Duration(seconds: 15));
+      _setOnline(true);
+      return null;
+    } catch (error) {
+      final String raw = error.toString().toLowerCase();
+      if (raw.contains('network') ||
+          raw.contains('socket') ||
+          raw.contains('failed host lookup') ||
+          raw.contains('timeout')) {
+        _setOnline(false);
+        return 'No internet connection. Reconnect and try again.';
+      }
+      return 'Could not delete your account. Please try again or email support@pimpo.app.';
+    }
+  }
+
   static Future<Map<String, dynamic>?> fetchProfile(String id) async {
     if (!_ready || id.isEmpty) return null;
     try {
@@ -1667,6 +1690,22 @@ class SupabaseService {
     }
   }
 
+  static Future<bool> updateMessageMetaJson(String id, Map<String, dynamic> metaJson) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!
+          .from('circle_messages')
+          .update(<String, dynamic>{'meta_json': metaJson})
+          .eq('id', id)
+          .timeout(const Duration(seconds: 5));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
+    }
+  }
+
   static Future<bool> updateMessageReactions(String id, Map<String, dynamic> reactions) async {
     if (!_ready || id.isEmpty) return false;
     try {
@@ -1915,6 +1954,8 @@ class SupabaseService {
     required String targetType,
     required String targetId,
     required String reason,
+    bool resolved = false,
+    DateTime? resolvedAt,
   }) async {
     if (!_ready || reporterId.isEmpty || targetId.isEmpty) return false;
     try {
@@ -1925,6 +1966,8 @@ class SupabaseService {
         'target_id': targetId,
         'reason': reason,
         'created_at': DateTime.now().toUtc().toIso8601String(),
+        if (resolved) 'resolved': true,
+        if (resolvedAt != null) 'resolved_at': resolvedAt.toUtc().toIso8601String(),
       }).timeout(const Duration(seconds: 6));
       _setOnline(true);
       return true;
@@ -1951,6 +1994,21 @@ class SupabaseService {
     } catch (_) {
       _setOnline(false);
       return const <Map<String, dynamic>>[];
+    }
+  }
+
+  static Future<bool> resolveReport(String id, {DateTime? resolvedAt}) async {
+    if (!_ready || id.isEmpty) return false;
+    try {
+      await _client!.from('reports').update(<String, dynamic>{
+        'resolved': true,
+        'resolved_at': (resolvedAt ?? DateTime.now()).toUtc().toIso8601String(),
+      }).eq('id', id).timeout(const Duration(seconds: 6));
+      _setOnline(true);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
     }
   }
 

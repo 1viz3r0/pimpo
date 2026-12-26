@@ -6,7 +6,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show Clipboard, ClipboardData;
+import 'package:flutter/services.dart' show Clipboard, ClipboardData, HapticFeedback;
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -169,7 +169,10 @@ class UserProfile {
     this.badges = const <String>[],
     this.ghostedIds = const <String>[],
     this.hiddenChatIds = const <String>[],
+    this.blockedIds = const <String>[],
     this.locationPrecision = 'exact',
+    this.broadcastsUnsubscribed = false,
+    this.consentPrefs = const <String, dynamic>{},
   });
 
   final String id;
@@ -207,7 +210,10 @@ class UserProfile {
   List<String> badges;
   List<String> ghostedIds;
   List<String> hiddenChatIds;
+  List<String> blockedIds;
   String locationPrecision;
+  bool broadcastsUnsubscribed;
+  Map<String, dynamic> consentPrefs;
 
   static UserProfile? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -288,7 +294,10 @@ class UserProfile {
       badges: _v1StringList(m['badges']),
       ghostedIds: _v1StringList(m['ghosted_ids'] ?? m['ghostedIds']),
       hiddenChatIds: _v1StringList(m['hidden_chat_ids'] ?? m['hiddenChatIds']),
+      blockedIds: _v1StringList(m['blocked_ids'] ?? m['blockedIds']),
       locationPrecision: _normalizeV1Precision(m['location_precision'] ?? m['locationPrecision']),
+      broadcastsUnsubscribed: parseBool(m['broadcasts_unsubscribed'] ?? m['broadcastsUnsubscribed']),
+      consentPrefs: _v1MapOrNull(m['consent_prefs'] ?? m['consentPrefs']) ?? <String, dynamic>{},
     );
   }
 
@@ -498,6 +507,8 @@ class AppReport {
     required this.targetId,
     required this.reason,
     required this.createdAt,
+    this.resolved = false,
+    this.resolvedAt,
   });
 
   final String id;
@@ -506,6 +517,8 @@ class AppReport {
   final String targetId;
   final String reason;
   final DateTime createdAt;
+  bool resolved;
+  DateTime? resolvedAt;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
@@ -514,6 +527,8 @@ class AppReport {
         'targetId': targetId,
         'reason': reason,
         'createdAt': createdAt.millisecondsSinceEpoch,
+        'resolved': resolved,
+        'resolvedAt': resolvedAt?.millisecondsSinceEpoch,
       };
 
   static AppReport? fromJson(Object? raw) {
@@ -528,6 +543,17 @@ class AppReport {
     } else if (created != null) {
       when = DateTime.tryParse(created.toString())?.toLocal() ?? when;
     }
+    final Object? resolvedRaw = raw['resolved'];
+    final bool resolved = resolvedRaw == true ||
+        resolvedRaw?.toString().trim().toLowerCase() == 'true' ||
+        resolvedRaw?.toString().trim() == '1';
+    final Object? resolvedAtRaw = raw['resolvedAt'] ?? raw['resolved_at'];
+    DateTime? resolvedAt;
+    if (resolvedAtRaw is num) {
+      resolvedAt = DateTime.fromMillisecondsSinceEpoch(resolvedAtRaw.toInt());
+    } else if (resolvedAtRaw != null) {
+      resolvedAt = DateTime.tryParse(resolvedAtRaw.toString())?.toLocal();
+    }
     return AppReport(
       id: id,
       reporterId: (raw['reporterId'] ?? raw['reporter_id'] ?? '').toString(),
@@ -535,6 +561,8 @@ class AppReport {
       targetId: targetId,
       reason: (raw['reason'] ?? '').toString(),
       createdAt: when,
+      resolved: resolved,
+      resolvedAt: resolvedAt,
     );
   }
 }
@@ -1266,6 +1294,7 @@ class PimpoController extends ChangeNotifier {
   static const String _kDailyActive = 'pimpo_daily_active_v1';
   static const String _kDailyListen = 'pimpo_daily_listen_v1';
   static const String _kStreakDays = 'pimpo_streak_days_v1';
+  static const String _kBroadcastsUnsubscribed = 'v1_broadcasts_unsubscribed';
 
   final SharedPreferences prefs;
   late MeshIdentity identity;
@@ -1372,6 +1401,9 @@ class PimpoController extends ChangeNotifier {
 
   // v0.7.0 presence, notifications, activity, background scan & approvals.
   String _presenceMode = 'online';
+  bool _broadcastsUnsubscribed = false;
+  String? deleteAccountError;
+  bool deleteAccountBusy = false;
   bool backgroundScanEnabled = false;
   bool autoSaveMedia = false;
   DateTime? lastBackgroundScanAt;
@@ -1516,13 +1548,34 @@ class PimpoController extends ChangeNotifier {
   UserProfile? get myProfile => profiles[selfId];
   bool get isAdmin => myProfile?.isAdmin ?? false;
 
+  bool isBlocked(String userId) {
+    final String id = userId.trim();
+    if (id.isEmpty) return false;
+    return profiles[selfId]?.blockedIds.contains(id) ?? false;
+  }
+
+  List<UserProfile> get blockedProfiles {
+    final List<String> ids = profiles[selfId]?.blockedIds ?? const <String>[];
+    if (ids.isEmpty) return const <UserProfile>[];
+    return ids.map((String id) {
+      return profiles[id] ??
+          UserProfile(
+            id: id,
+            handle: '',
+            displayName: 'Blocked neighbour',
+          );
+    }).toList(growable: false);
+  }
+
   /// @1vi Admin Switch — only effective while `is_admin == true`.
   bool get adminMode => isAdmin && _adminMode;
   bool get permissionsComplete => _permissionsComplete;
-  List<PulseStory> get activeStories =>
-      stories.where((PulseStory s) => s.expiresAt == null || s.expiresAt!.isAfter(DateTime.now())).toList(growable: false);
+  List<PulseStory> get activeStories => stories
+      .where((PulseStory s) =>
+          !isBlocked(s.authorId) && (s.expiresAt == null || s.expiresAt!.isAfter(DateTime.now())))
+      .toList(growable: false);
   List<VibeNote> get activeVibeNotes =>
-      vibeNotes.where((VibeNote n) => !n.isExpired).toList(growable: false);
+      vibeNotes.where((VibeNote n) => !n.isExpired && !isBlocked(n.authorId)).toList(growable: false);
   Set<String> get connectedFriendIds {
     final String me = selfId.trim().toLowerCase();
     final Set<String> ids = <String>{me};
@@ -1713,6 +1766,7 @@ class PimpoController extends ChangeNotifier {
 
   String get presenceMode => _presenceMode;
   bool get notificationsMuted => _presenceMode == 'dnd';
+  bool get broadcastsUnsubscribed => _broadcastsUnsubscribed;
   bool get myRealOnline => myProfile?.realOnline ?? false;
   List<ActivityItem> get visibleActivityItems =>
       activityFeed.where((ActivityItem item) => !item.resolved).toList(growable: false);
@@ -1832,6 +1886,7 @@ class PimpoController extends ChangeNotifier {
     final List<String> myGhosted = profiles[selfId]?.ghostedIds ?? const <String>[];
     final List<UserProfile> list = profiles.values.where((UserProfile p) {
       if (p.id == selfId || p.id == identity.id) return false;
+      if (isBlocked(p.id)) return false;
       if (p.locationPrecision == 'hidden') return false;
       if (myGhosted.contains(p.id) || p.ghostedIds.contains(selfId)) return false;
       if (!_validRadarCoord(p.lat, p.lng)) return false;
@@ -1854,6 +1909,7 @@ class PimpoController extends ChangeNotifier {
     final List<String> myGhosted = profiles[selfId]?.ghostedIds ?? const <String>[];
     final List<UserProfile> list = profiles.values.where((UserProfile p) {
       if (p.id == selfId || p.id == identity.id) return false;
+      if (isBlocked(p.id)) return false;
       if (p.locationPrecision == 'hidden') return false;
       if (myGhosted.contains(p.id) || p.ghostedIds.contains(selfId)) return false;
       return !located.contains(p.id);
@@ -1932,6 +1988,22 @@ class PimpoController extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  bool _isHiddenThreadFor(String peerId, String roomId) {
+    final Set<String> hidden = <String>{
+      ...V1SafetyService.instance.hiddenChats,
+      ...?profiles[selfId]?.hiddenChatIds,
+    };
+    if (hidden.isEmpty) return false;
+    final String peer = peerId.trim();
+    final String room = roomId.trim();
+    final List<String> keys = <String>[
+      room,
+      if (peer.isNotEmpty) 'direct-$peer',
+      if (peer.isNotEmpty && peer != selfId) _directRoomId(selfId, peer),
+    ];
+    return keys.any((String key) => key.isNotEmpty && hidden.contains(key));
+  }
+
   Future<void> _startNotificationEngine() async {
     if (!isLoggedIn) return;
     final NotificationEngine engine = NotificationEngine.instance;
@@ -1939,6 +2011,10 @@ class PimpoController extends ChangeNotifier {
         profiles[id]?.handle ?? (id == selfId ? handle : '');
     engine.resolveName = (String id) =>
         profiles[id]?.displayName ?? (id == selfId ? identity.name : '');
+    engine.isBlockedUser = isBlocked;
+    engine.isHiddenThread = _isHiddenThreadFor;
+    engine.isBroadcastsUnsubscribed = () =>
+        _broadcastsUnsubscribed || (profiles[selfId]?.broadcastsUnsubscribed ?? false);
     await engine.start(
       userId: selfId,
       displayName: identity.name,
@@ -1960,6 +2036,7 @@ class PimpoController extends ChangeNotifier {
     awaitingVerification = prefs.getBool(_kAwaitingVerification) ?? false;
     pendingVerificationEmail = prefs.getString(_kPendingEmail) ?? '';
     _presenceMode = pimpoNormalizePresenceMode(prefs.getString(_kPresenceMode));
+    _broadcastsUnsubscribed = prefs.getBool(_kBroadcastsUnsubscribed) ?? false;
     NotificationService.setDnd(notificationsMuted);
     backgroundScanEnabled = prefs.getBool(_kBackgroundScan) ?? false;
     autoSaveMedia = prefs.getBool(_kAutoSaveMedia) ?? false;
@@ -2046,7 +2123,10 @@ class PimpoController extends ChangeNotifier {
       badges: loadedOwn?.badges ?? const <String>[],
       ghostedIds: loadedOwn?.ghostedIds ?? const <String>[],
       hiddenChatIds: loadedOwn?.hiddenChatIds ?? const <String>[],
+      blockedIds: loadedOwn?.blockedIds ?? const <String>[],
       locationPrecision: loadedOwn?.locationPrecision ?? 'exact',
+      broadcastsUnsubscribed: loadedOwn?.broadcastsUnsubscribed ?? _broadcastsUnsubscribed,
+      consentPrefs: loadedOwn?.consentPrefs ?? <String, dynamic>{},
     );
     if (selfId != identity.id) profiles.remove(identity.id);
     SupabaseService.onStatusChanged = (bool online) {
@@ -2315,6 +2395,12 @@ class PimpoController extends ChangeNotifier {
       _str(row['user_id'], _str(row['recipient_id'], row['target_id'])),
     ).trim().toLowerCase();
     if (target.isNotEmpty && target != selfId.trim().toLowerCase()) return false;
+    final bool broadcastTargeted =
+        target.isEmpty && targetType != 'radar_request' && targetType != 'direct';
+    if (broadcastTargeted &&
+        (_broadcastsUnsubscribed || (profiles[selfId]?.broadcastsUnsubscribed ?? false))) {
+      return false;
+    }
     final String activityId = 'admin_$id';
     if (!_adminNotificationIds.add(activityId)) return false;
     if (activityFeed.any((ActivityItem a) => a.id == activityId)) return false;
@@ -2629,12 +2715,28 @@ class PimpoController extends ChangeNotifier {
       hiddenChatIds: row.containsKey('hidden_chat_ids')
           ? _v1StringList(row['hidden_chat_ids'])
           : (existingProfile?.hiddenChatIds ?? const <String>[]),
+      blockedIds: row.containsKey('blocked_ids')
+          ? _v1StringList(row['blocked_ids'])
+          : (existingProfile?.blockedIds ?? const <String>[]),
       locationPrecision: row.containsKey('location_precision')
           ? _normalizeV1Precision(row['location_precision'])
           : (existingProfile?.locationPrecision ?? 'exact'),
+      broadcastsUnsubscribed: row.containsKey('broadcasts_unsubscribed')
+          ? (_bool(row['broadcasts_unsubscribed']) ||
+              _str(row['broadcasts_unsubscribed']).toLowerCase() == 'true')
+          : (own
+              ? (_broadcastsUnsubscribed || (existingProfile?.broadcastsUnsubscribed ?? false))
+              : (existingProfile?.broadcastsUnsubscribed ?? false)),
+      consentPrefs: row.containsKey('consent_prefs')
+          ? (_v1MapOrNull(row['consent_prefs']) ?? <String, dynamic>{})
+          : (existingProfile?.consentPrefs ?? <String, dynamic>{}),
     );
     profiles[id] = profile;
     if (id == selfId) {
+      if (row.containsKey('broadcasts_unsubscribed')) {
+        _broadcastsUnsubscribed = profile.broadcastsUnsubscribed;
+        unawaited(prefs.setBool(_kBroadcastsUnsubscribed, _broadcastsUnsubscribed));
+      }
       _ownCloudRowLoaded = true;
       profileSyncError = null;
       if (lat != null && lng != null) {
@@ -3691,7 +3793,12 @@ class PimpoController extends ChangeNotifier {
     final int index = reports.indexWhere((AppReport r) => r.id == id);
     if (index >= 0) {
       final AppReport old = reports[index];
-      if (old.reason == parsed.reason && old.targetId == parsed.targetId) return false;
+      if (old.reason == parsed.reason &&
+          old.targetId == parsed.targetId &&
+          old.resolved == parsed.resolved &&
+          old.resolvedAt == parsed.resolvedAt) {
+        return false;
+      }
       reports[index] = parsed;
       return true;
     }
@@ -3821,7 +3928,10 @@ class PimpoController extends ChangeNotifier {
         'badges': own.badges,
         'ghosted_ids': own.ghostedIds,
         'hidden_chat_ids': own.hiddenChatIds,
+        'blocked_ids': own.blockedIds,
         'location_precision': own.locationPrecision,
+        'broadcasts_unsubscribed': _broadcastsUnsubscribed || own.broadcastsUnsubscribed,
+        'consent_prefs': own.consentPrefs,
       },
     };
     final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
@@ -4280,8 +4390,21 @@ class PimpoController extends ChangeNotifier {
     if (fields.containsKey('hidden_chat_ids')) {
       own.hiddenChatIds = _v1StringList(fields['hidden_chat_ids']);
     }
+    if (fields.containsKey('blocked_ids')) {
+      own.blockedIds = _v1StringList(fields['blocked_ids']);
+    }
     if (fields.containsKey('location_precision')) {
       own.locationPrecision = _normalizeV1Precision(fields['location_precision']);
+    }
+    if (fields.containsKey('broadcasts_unsubscribed')) {
+      final bool value = _bool(fields['broadcasts_unsubscribed']) ||
+          _str(fields['broadcasts_unsubscribed']).toLowerCase() == 'true';
+      own.broadcastsUnsubscribed = value;
+      _broadcastsUnsubscribed = value;
+      unawaited(prefs.setBool(_kBroadcastsUnsubscribed, value));
+    }
+    if (fields.containsKey('consent_prefs')) {
+      own.consentPrefs = _v1MapOrNull(fields['consent_prefs']) ?? <String, dynamic>{};
     }
     _persistOwnProfile();
     _notify();
@@ -4290,6 +4413,48 @@ class PimpoController extends ChangeNotifier {
     if (!ok) {
       _enqueueOutbox('profile_update', <String, dynamic>{'id': selfId, 'fields': fields});
     }
+  }
+
+  Future<void> setBroadcastsUnsubscribed(bool value) async {
+    _broadcastsUnsubscribed = value;
+    unawaited(prefs.setBool(_kBroadcastsUnsubscribed, value));
+    final UserProfile? own = profiles[selfId];
+    if (own != null) {
+      await updateOwnV1ProfileFields(<String, dynamic>{'broadcasts_unsubscribed': value});
+    } else {
+      _notify();
+    }
+  }
+
+  Future<void> setConsentPrefs(Map<String, dynamic> values) async {
+    final UserProfile? own = profiles[selfId];
+    if (own == null) return;
+    await updateOwnV1ProfileFields(<String, dynamic>{
+      'consent_prefs': Map<String, dynamic>.from(values),
+    });
+  }
+
+  Future<bool> toggleBlocked(String userId) async {
+    final String id = userId.trim();
+    final UserProfile? own = profiles[selfId];
+    if (id.isEmpty || id == selfId || own == null) return false;
+    final List<String> next = List<String>.from(own.blockedIds);
+    if (next.contains(id)) {
+      next.removeWhere((String value) => value == id);
+    } else {
+      next.add(id);
+    }
+    own.blockedIds = next;
+    _persistOwnProfile();
+    _notify();
+    if (isLoggedIn) {
+      final Map<String, dynamic> fields = <String, dynamic>{'blocked_ids': next};
+      final bool ok = await SupabaseService.updateProfileFields(selfId, fields);
+      if (!ok) {
+        _enqueueOutbox('profile_update', <String, dynamic>{'id': selfId, 'fields': fields});
+      }
+    }
+    return true;
   }
 
   CircleThread? ensureDirectThreadFor(String friendId) {
@@ -4401,9 +4566,12 @@ class PimpoController extends ChangeNotifier {
     String avatarUrl = '';
     String area = '';
     List<String> interests = const <String>[];
+    List<String> blockedIds = const <String>[];
     String storedStatus = 'approved';
     bool isAdmin = false;
     bool storedRadar = showOnRadar;
+    bool storedBroadcasts = _broadcastsUnsubscribed;
+    Map<String, dynamic> storedConsent = <String, dynamic>{};
     final String? raw = prefs.getString(_kProfile);
     if (raw != null) {
       try {
@@ -4427,12 +4595,17 @@ class PimpoController extends ChangeNotifier {
             }
             area = _str(map['area']).trim();
             interests = _parseInterestsList(map['interests']);
+            blockedIds = _v1StringList(map['blockedIds'] ?? map['blocked_ids']);
             final String rawStatus = _str(map['status']).trim().toLowerCase();
             if (rawStatus == 'pending' || rawStatus == 'rejected' || rawStatus == 'approved') {
               storedStatus = rawStatus;
             }
             isAdmin = _bool(map['isAdmin']);
             if (map.containsKey('showOnRadar')) storedRadar = _bool(map['showOnRadar'], storedRadar);
+            if (map.containsKey('broadcastsUnsubscribed')) {
+              storedBroadcasts = _bool(map['broadcastsUnsubscribed'], storedBroadcasts);
+            }
+            storedConsent = _v1MapOrNull(map['consentPrefs']) ?? storedConsent;
           }
         }
       } catch (_) {
@@ -4442,6 +4615,8 @@ class PimpoController extends ChangeNotifier {
     handle = loadedHandle;
     if (area.isNotEmpty) myArea = area;
     _cachedOwnStatus = storedStatus;
+    _broadcastsUnsubscribed =
+        prefs.getBool(_kBroadcastsUnsubscribed) ?? storedBroadcasts;
     profiles[selfId] = UserProfile(
       id: selfId,
       handle: loadedHandle,
@@ -4467,6 +4642,9 @@ class PimpoController extends ChangeNotifier {
       realOnline: true,
       realLastSeen: DateTime.now(),
       email: isLoggedIn ? accountEmail : '',
+      blockedIds: blockedIds,
+      broadcastsUnsubscribed: _broadcastsUnsubscribed,
+      consentPrefs: storedConsent,
     );
     if (name != identity.name) {
       identity = MeshIdentity(
@@ -4509,7 +4687,10 @@ class PimpoController extends ChangeNotifier {
           'badges': own.badges,
           'ghostedIds': own.ghostedIds,
           'hiddenChatIds': own.hiddenChatIds,
+          'blockedIds': own.blockedIds,
           'locationPrecision': own.locationPrecision,
+          'broadcastsUnsubscribed': _broadcastsUnsubscribed || own.broadcastsUnsubscribed,
+          'consentPrefs': own.consentPrefs,
         }),
       ),
     );
@@ -5308,6 +5489,9 @@ class PimpoController extends ChangeNotifier {
         email: local?.email ?? (isLoggedIn ? accountEmail : ''),
         nowPlaying: local?.nowPlaying ?? '',
         nowPlayingUrl: local?.nowPlayingUrl ?? '',
+        blockedIds: local?.blockedIds ?? const <String>[],
+        broadcastsUnsubscribed: local?.broadcastsUnsubscribed ?? _broadcastsUnsubscribed,
+        consentPrefs: local?.consentPrefs ?? <String, dynamic>{},
       );
       final bool replaceLocal = local == null || pendingMatches || local.handle.trim().isEmpty;
       if (replaceLocal) {
@@ -5345,6 +5529,7 @@ class PimpoController extends ChangeNotifier {
         'radar_visible': showOnRadar,
         'lat': showOnRadar ? myLat : null,
         'lng': showOnRadar ? myLng : null,
+        'blocked_ids': local?.blockedIds ?? const <String>[],
       };
       final ProfileSyncResult result = await SupabaseService.ensureOwnProfile(
         id: selfId,
@@ -5523,6 +5708,44 @@ class PimpoController extends ChangeNotifier {
 
   Future<bool> rejectFriendRequest(String requestId) => respondToFriendRequest(requestId, false);
 
+  Future<bool> deleteMyAccount() async {
+    if (deleteAccountBusy) return false;
+    if (!isLoggedIn) {
+      deleteAccountError = 'Sign in to delete your account.';
+      _notify();
+      return false;
+    }
+    deleteAccountBusy = true;
+    deleteAccountError = null;
+    _notify();
+    String? rpcError;
+    try {
+      rpcError = await SupabaseService.deleteMyAccount();
+    } catch (_) {
+      rpcError = 'Could not delete your account. Check your connection and try again.';
+    }
+    if (rpcError != null) {
+      deleteAccountError = rpcError;
+      deleteAccountBusy = false;
+      _notify();
+      return false;
+    }
+    try {
+      await signOut();
+    } catch (_) {}
+    try {
+      await prefs.clear();
+    } catch (_) {}
+    try {
+      MediaStorageService.clearLocalCache();
+    } catch (_) {}
+    _broadcastsUnsubscribed = false;
+    deleteAccountBusy = false;
+    deleteAccountError = null;
+    _notify();
+    return true;
+  }
+
   Future<void> signOut() async {
     final String oldId = selfId;
     _logEvent('signout', 'auth', 'Signed out');
@@ -5646,6 +5869,8 @@ class PimpoController extends ChangeNotifier {
       email: old?.email ?? (isLoggedIn ? accountEmail : ''),
       nowPlaying: old?.nowPlaying ?? '',
       nowPlayingUrl: old?.nowPlayingUrl ?? '',
+      broadcastsUnsubscribed: old?.broadcastsUnsubscribed ?? _broadcastsUnsubscribed,
+      consentPrefs: old?.consentPrefs ?? <String, dynamic>{},
     );
     profiles[selfId] = updated;
     await prefs.setString(MeshIdentity.prefsKey, jsonEncode(identity.toJson()));
@@ -5987,6 +6212,36 @@ class PimpoController extends ChangeNotifier {
     return true;
   }
 
+  Future<bool> markViewOnceViewed(String messageId) async {
+    CircleMessage? message;
+    for (final CircleThread thread in threads) {
+      for (final CircleMessage m in thread.messages) {
+        if (m.id == messageId) {
+          message = m;
+          break;
+        }
+      }
+      if (message != null) break;
+    }
+    if (message == null) return false;
+    await MediaStorageService.deleteMedia(messageId);
+    final Map<String, dynamic> meta = Map<String, dynamic>.from(message.metaJson ?? const <String, dynamic>{});
+    final bool alreadyViewed = meta['viewed'] == true || meta['viewed']?.toString().toLowerCase() == 'true';
+    meta['viewed'] = true;
+    message.metaJson = meta;
+    _persistCircles();
+    _notify();
+    if (alreadyViewed) return true;
+    final bool ok = await SupabaseService.updateMessageMetaJson(messageId, meta);
+    if (!ok) {
+      _enqueueOutbox('update_message_meta', <String, dynamic>{
+        'id': messageId,
+        'meta_json': meta,
+      });
+    }
+    return true;
+  }
+
   Future<bool> deleteCircleMessage(String messageId) async {
     CircleThread? owner;
     CircleMessage? message;
@@ -6013,6 +6268,9 @@ class PimpoController extends ChangeNotifier {
 
   Future<bool> reportMessage(String messageId, String reason) => _submitReport('message', messageId, reason);
 
+  Future<bool> reportUser(String userId, [String reason = '']) =>
+      _submitReport('user', userId, reason);
+
   Future<bool> _submitReport(String targetType, String targetId, String reason) async {
     final String clean = reason.trim().isEmpty ? 'Inappropriate content' : reason.trim();
     final String id = newMeshId('rep');
@@ -6033,6 +6291,8 @@ class PimpoController extends ChangeNotifier {
       targetType: targetType,
       targetId: targetId,
       reason: clean,
+      resolved: report.resolved,
+      resolvedAt: report.resolvedAt,
     );
     if (!ok) {
       _enqueueOutbox('insert_report', <String, dynamic>{
@@ -6041,8 +6301,33 @@ class PimpoController extends ChangeNotifier {
         'target_type': targetType,
         'target_id': targetId,
         'reason': clean,
+        'resolved': report.resolved,
+        'resolved_at': report.resolvedAt?.toUtc().toIso8601String(),
       });
     }
+    return true;
+  }
+
+  Future<bool> resolveReport(String id) async {
+    if (!isAdmin || id.isEmpty) return false;
+    final int index = reports.indexWhere((AppReport r) => r.id == id);
+    if (index < 0) return false;
+    final AppReport report = reports[index];
+    if (report.resolved) return true;
+    report.resolved = true;
+    report.resolvedAt = DateTime.now();
+    _notify();
+    final bool ok = await SupabaseService.resolveReport(
+      id,
+      resolvedAt: report.resolvedAt,
+    );
+    if (!ok) {
+      _enqueueOutbox('resolve_report', <String, dynamic>{
+        'id': id,
+        'resolved_at': report.resolvedAt!.toUtc().toIso8601String(),
+      });
+    }
+    _logEvent('admin_report_resolve', 'admin', 'Resolved report $id');
     return true;
   }
 
@@ -6281,6 +6566,20 @@ class PimpoController extends ChangeNotifier {
     if (!_disposed) _notify();
   }
 
+  /// One-tap self-heal: drops dead Realtime channels, reconnects immediately,
+  /// re-subscribes every channel through the cloud sync, flushes queued outbox
+  /// writes, refreshes profile data and re-runs the Radar location sync.
+  Future<void> autoHealSync() async {
+    try {
+      await SupabaseService.unsubscribeRealtime();
+    } catch (_) {}
+    SupabaseService.ensureRealtimeConnected();
+    await forceSync();
+    try {
+      await refreshRadarLocation();
+    } catch (_) {}
+  }
+
   void focusHomePost(String postId) {
     homeFocusPostId = postId.trim().isEmpty ? null : postId.trim();
     homeFocusDropId = null;
@@ -6309,6 +6608,7 @@ class PimpoController extends ChangeNotifier {
     String callerHandle = '',
     bool video = false,
   }) {
+    if (isBlocked(callerId)) return;
     final String who = callerName.trim().isEmpty
         ? (callerHandle.isEmpty ? 'A neighbour' : '@$callerHandle')
         : callerName.trim();
@@ -7031,6 +7331,19 @@ class PimpoController extends ChangeNotifier {
           targetType: _str(payload['target_type']),
           targetId: _str(payload['target_id']),
           reason: _str(payload['reason']),
+          resolved: payload['resolved'] == true,
+          resolvedAt: DateTime.tryParse(_str(payload['resolved_at'])),
+        );
+      case 'resolve_report':
+        return SupabaseService.resolveReport(
+          _str(payload['id']),
+          resolvedAt: DateTime.tryParse(_str(payload['resolved_at'])),
+        );
+      case 'update_message_meta':
+        final Object? rawMeta = payload['meta_json'];
+        return SupabaseService.updateMessageMetaJson(
+          _str(payload['id']),
+          rawMeta is Map ? Map<String, dynamic>.from(rawMeta) : <String, dynamic>{},
         );
       case 'delete_report':
         return SupabaseService.deleteReport(_str(payload['id']));
@@ -8969,6 +9282,7 @@ class PimpoController extends ChangeNotifier {
     if (joined) {
       drop.attendees.removeWhere((HangoutAttendee a) => a.id == selfId);
     } else {
+      unawaited(HapticFeedback.lightImpact());
       drop.attendees.add(
         _attendeeFromId(
           selfId,
@@ -9043,6 +9357,7 @@ class PimpoController extends ChangeNotifier {
   Future<bool> waveUser(UserProfile profile) async {
     if (profile.id.isEmpty || profile.id == selfId) return false;
     if (hasWaved(profile.id)) return false;
+    unawaited(HapticFeedback.lightImpact());
     profiles[profile.id] = profile;
     final DateTime now = DateTime.now();
     _waveCooldowns[profile.id] = now;
@@ -9108,6 +9423,8 @@ class PimpoController extends ChangeNotifier {
     final bool incoming = to == selfId && from != selfId;
     final bool outgoing = from == selfId && to != selfId;
     if (!incoming && !outgoing) return false;
+    if (incoming && isBlocked(from)) return false;
+    if (outgoing && isBlocked(to)) return false;
     final String activityId = 'wave_$id';
     if (activityFeed.any((ActivityItem a) => a.id == activityId)) return false;
     final String fromName = _str(row['from_name']).trim();
@@ -9456,7 +9773,10 @@ class PimpoController extends ChangeNotifier {
     if (tab == 0) {
       return threads
           .where((CircleThread t) =>
-              t.kind == CircleKind.direct && (t.peerId ?? '').isNotEmpty && isFriend(t.peerId!))
+              t.kind == CircleKind.direct &&
+              (t.peerId ?? '').isNotEmpty &&
+              !isBlocked(t.peerId!) &&
+              isFriend(t.peerId!))
           .toList();
     }
     return threads

@@ -1,11 +1,13 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
 import '../core/supabase_service.dart';
 import '../core/theme.dart';
 import '../core/widgets.dart';
+import '../features/v1_pack/compliance_hub.dart';
 
 InputDecoration pimpoFieldDecoration(
   BuildContext context,
@@ -51,13 +53,12 @@ class AuthScreen extends StatefulWidget {
 class _AuthScreenState extends State<AuthScreen> {
   final TextEditingController _email = TextEditingController();
   final TextEditingController _password = TextEditingController();
-  final TextEditingController _name = TextEditingController();
   final TextEditingController _handle = TextEditingController();
-  final TextEditingController _area = TextEditingController();
-  final TextEditingController _bio = TextEditingController();
   bool _signUp = false;
   bool _busy = false;
   bool _obscure = true;
+  bool _acceptedTerms = false;
+  bool _confirmedAge = false;
   String? _error;
   String? _warning;
 
@@ -65,10 +66,7 @@ class _AuthScreenState extends State<AuthScreen> {
   void dispose() {
     _email.dispose();
     _password.dispose();
-    _name.dispose();
     _handle.dispose();
-    _area.dispose();
-    _bio.dispose();
     super.dispose();
   }
 
@@ -84,6 +82,17 @@ class _AuthScreenState extends State<AuthScreen> {
       setState(() => _error = 'Enter your password.');
       return;
     }
+    final String rawHandle = _handle.text.trim().replaceAll(RegExp(r'^@+'), '');
+    if (_signUp) {
+      if (rawHandle.isEmpty) {
+        setState(() => _error = 'Choose a handle.');
+        return;
+      }
+      if (!_acceptedTerms || !_confirmedAge) {
+        setState(() => _error = 'Accept the Terms & Privacy Policy and confirm you are 13 or older.');
+        return;
+      }
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -91,13 +100,14 @@ class _AuthScreenState extends State<AuthScreen> {
     AuthOutcome outcome;
     try {
       if (_signUp) {
+        final String derivedName = rawHandle.replaceAll(RegExp(r'[_]+'), ' ').trim();
         outcome = await widget.controller.signUpWithEmail(
           email: email,
           password: password,
-          handle: _handle.text.trim(),
-          displayName: _name.text.trim(),
-          area: _area.text.trim(),
-          bio: _bio.text.trim(),
+          handle: rawHandle,
+          displayName: derivedName.isEmpty ? rawHandle : derivedName,
+          area: '',
+          bio: '',
         );
       } else {
         outcome = await widget.controller.signInWithEmail(email, password);
@@ -109,6 +119,12 @@ class _AuthScreenState extends State<AuthScreen> {
       );
     }
     if (!mounted) return;
+    if (outcome.ok && _signUp) {
+      unawaited(PimpoConsent.load().then((PimpoConsent consent) {
+        if (consent.decided) return widget.controller.setConsentPrefs(consent.toMap());
+        return Future<void>.value();
+      }));
+    }
     setState(() {
       _busy = false;
       _error = outcome.ok ? null : (outcome.error ?? 'Could not sign in. Please try again.');
@@ -121,7 +137,17 @@ class _AuthScreenState extends State<AuthScreen> {
     return Scaffold(
       backgroundColor: context.pBg,
       body: SafeArea(
-        child: Center(
+        child: FocusTraversalGroup(
+          child: CallbackShortcuts(
+            bindings: <ShortcutActivator, VoidCallback>{
+              const SingleActivator(LogicalKeyboardKey.enter): () {
+                if (!_busy) unawaited(_submit());
+              },
+              const SingleActivator(LogicalKeyboardKey.numpadEnter): () {
+                if (!_busy) unawaited(_submit());
+              },
+            },
+            child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(18, 24, 18, 28),
             child: ConstrainedBox(
@@ -167,19 +193,12 @@ class _AuthScreenState extends State<AuthScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
                         if (_signUp) ...<Widget>[
-                          _label(context, 'Display name'),
-                          TextField(
-                            controller: _name,
-                            textInputAction: TextInputAction.next,
-                            textCapitalization: TextCapitalization.words,
-                            style: context.pStyle(size: 13.5),
-                            decoration: pimpoFieldDecoration(context, 'How people see you'),
-                          ),
-                          const SizedBox(height: 12),
                           _label(context, 'Handle'),
                           TextField(
                             controller: _handle,
                             textInputAction: TextInputAction.next,
+                            autocorrect: false,
+                            onChanged: (_) => setState(() {}),
                             style: context.pStyle(size: 13.5),
                             decoration: pimpoFieldDecoration(context, 'your_handle', prefixText: '@'),
                           ),
@@ -199,14 +218,15 @@ class _AuthScreenState extends State<AuthScreen> {
                         TextField(
                           controller: _password,
                           obscureText: _obscure,
-                          textInputAction: _signUp ? TextInputAction.next : TextInputAction.done,
-                          onSubmitted: (_) => _signUp ? null : _submit(),
+                          textInputAction: TextInputAction.done,
+                          onSubmitted: (_) => unawaited(_submit()),
                           style: context.pStyle(size: 13.5),
                           decoration: pimpoFieldDecoration(
                             context,
                             _signUp ? 'At least 6 characters' : 'Your password',
                             suffixIcon: PimpoIconButton(
                               icon: _obscure ? Icons.visibility_rounded : Icons.visibility_off_rounded,
+                              tooltip: _obscure ? 'Show password' : 'Hide password',
                               size: 32,
                               color: context.pMuted,
                               borderColor: Colors.transparent,
@@ -217,20 +237,11 @@ class _AuthScreenState extends State<AuthScreen> {
                         ),
                         if (_signUp) ...<Widget>[
                           const SizedBox(height: 12),
-                          _label(context, 'Area (optional)'),
-                          TextField(
-                            controller: _area,
-                            textInputAction: TextInputAction.next,
-                            style: context.pStyle(size: 13.5),
-                            decoration: pimpoFieldDecoration(context, 'e.g. Riverside'),
-                          ),
-                          const SizedBox(height: 12),
-                          _label(context, 'Short bio (optional)'),
-                          TextField(
-                            controller: _bio,
-                            maxLines: 2,
-                            style: context.pStyle(size: 13.5),
-                            decoration: pimpoFieldDecoration(context, 'A little about you', maxLines: 2),
+                          SignupConsentGates(
+                            acceptedTerms: _acceptedTerms,
+                            confirmedAge: _confirmedAge,
+                            onTermsChanged: (bool value) => setState(() => _acceptedTerms = value),
+                            onAgeChanged: (bool value) => setState(() => _confirmedAge = value),
                           ),
                         ],
                         if (_error != null) ...<Widget>[
@@ -291,7 +302,13 @@ class _AuthScreenState extends State<AuthScreen> {
                           icon: _signUp ? Icons.person_add_alt_1_rounded : Icons.login_rounded,
                           height: 48,
                           expand: true,
-                          onPressed: _busy ? null : _submit,
+                          onPressed: _busy ||
+                                  (_signUp &&
+                                      !(_acceptedTerms &&
+                                          _confirmedAge &&
+                                          _handle.text.trim().isNotEmpty))
+                              ? null
+                              : _submit,
                         ),
                         if (_signUp) ...<Widget>[
                           const SizedBox(height: 10),
@@ -313,6 +330,24 @@ class _AuthScreenState extends State<AuthScreen> {
                     ),
                   ),
                   const SizedBox(height: 14),
+                  const SizedBox(height: 6),
+                  Center(
+                    child: TextButton.icon(
+                      onPressed: () => unawaited(
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => LegalHubScreen(controller: widget.controller),
+                          ),
+                        ),
+                      ),
+                      icon: const Icon(Icons.balance_rounded, size: 15, color: PimpoColors.cobalt),
+                      label: Text(
+                        'Legal & Privacy Hub',
+                        style: context.pStyle(size: 11, weight: FontWeight.w800, color: PimpoColors.cobalt),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
                   Text(
                     _signUp
                         ? 'After signing up, the owner will approve your account. You can check status anytime.'
@@ -325,6 +360,8 @@ class _AuthScreenState extends State<AuthScreen> {
             ),
           ),
         ),
+          ),
+          ),
       ),
     );
   }

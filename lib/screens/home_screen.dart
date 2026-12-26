@@ -12,8 +12,10 @@ import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
 import '../features/v1_pack/comms_pack.dart';
+import '../features/v1_pack/motion_kit.dart';
 import '../features/v1_pack/safety_privacy_pack.dart';
 import 'chats_screen.dart';
+import 'social_sections.dart';
 
 /// v0.9.5 Home: public Hangout Drops, 60-char Vibe Notes, feed and deep links.
 class HomeScreen extends StatefulWidget {
@@ -131,14 +133,16 @@ class _HomeScreenState extends State<HomeScreen> {
                             children: <Widget>[
                               Container(width: 5, height: 20, color: PimpoColors.cobalt),
                               const SizedBox(width: 7),
-                              Text(
-                                'PIMPO // HOME',
+                              TextDecodeWidget(
+                                text: 'PIMPO // HOME',
                                 style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
                               ),
                             ],
                           ),
                           const SizedBox(height: 12),
                           _Greeting(controller: controller),
+                          const SizedBox(height: 14),
+                          StoriesRail(controller: controller, onOpenProfile: _openProfile),
                           const SizedBox(height: 14),
                           _HangoutDropsSection(
                             controller: controller,
@@ -612,6 +616,29 @@ class _Greeting extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: context.pStyle(size: 22, weight: FontWeight.w800, letterSpacing: -0.5),
               ),
+              const SizedBox(height: 3),
+              Row(
+                children: <Widget>[
+                  OdometerNumber(
+                    value: controller.connectedFriends
+                        .where((UserProfile p) => p.isApproved && !p.isDnd && !p.isPresenceOffline)
+                        .length,
+                    style: context.pMono(size: 9.5, weight: FontWeight.w900, color: PimpoColors.mint),
+                  ),
+                  Text(
+                    ' online · ',
+                    style: context.pMono(size: 9.2, weight: FontWeight.w700, color: context.pMuted),
+                  ),
+                  OdometerNumber(
+                    value: controller.activeStories.length,
+                    style: context.pMono(size: 9.5, weight: FontWeight.w900, color: PimpoColors.vermilion),
+                  ),
+                  Text(
+                    ' active',
+                    style: context.pMono(size: 9.2, weight: FontWeight.w700, color: context.pMuted),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
@@ -876,6 +903,11 @@ class _DropHeroCard extends StatelessWidget {
                   style: context.pMono(size: 8.5, color: context.pMuted),
                 ),
               ),
+              if (joined)
+                const Padding(
+                  padding: EdgeInsets.only(right: 6),
+                  child: AnimatedCheckmark(size: 18, color: PimpoColors.mint),
+                ),
               V8PillButton(
                 label: joined ? "I'm in ✓" : "I'm in",
                 color: joined ? PimpoColors.mint : PimpoColors.cobalt,
@@ -1018,6 +1050,11 @@ class _DropCard extends StatelessWidget {
               const SizedBox(width: 6),
               Text('ends ${pimpoClock(drop.expiresAt.toLocal())}', style: context.pMono(size: 8.5, color: context.pMuted)),
               const Spacer(),
+              if (joined)
+                const Padding(
+                  padding: EdgeInsets.only(right: 5),
+                  child: AnimatedCheckmark(size: 16, color: PimpoColors.mint),
+                ),
               V8PillButton(
                 label: joined ? "I'm in ✓" : "I'm in",
                 color: joined ? PimpoColors.mint : PimpoColors.cobalt,
@@ -1913,47 +1950,28 @@ class _HangoutAttendeesState extends State<_HangoutAttendees> {
   Widget build(BuildContext context) {
     final List<HangoutAttendee> attendees = widget.drop.attendees;
     if (attendees.isEmpty) return const SizedBox.shrink();
-    final int stackCount = attendees.length > 5 ? 5 : attendees.length;
+    final List<AvatarFanItem> fanItems = <AvatarFanItem>[
+      for (final HangoutAttendee a in attendees)
+        AvatarFanItem(
+          id: a.id,
+          name: a.name.isNotEmpty
+              ? a.name
+              : (widget.controller.profiles[a.id]?.displayName ?? 'Neighbour'),
+          imageUrl: a.avatarUrl.isNotEmpty
+              ? a.avatarUrl
+              : (widget.controller.profiles[a.id]?.avatarUrl ?? ''),
+        ),
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Row(
           children: <Widget>[
-            SizedBox(
-              width: 22.0 + (stackCount - 1) * 17.0,
-              height: 26,
-              child: Stack(
-                children: <Widget>[
-                  for (int i = 0; i < stackCount; i++)
-                    Positioned(
-                      left: i * 17.0,
-                      child: Builder(
-                        builder: (BuildContext context) {
-                          final HangoutAttendee a = attendees[i];
-                          final UserProfile? p = widget.controller.profiles[a.id];
-                          final String name = a.name.isNotEmpty
-                              ? a.name
-                              : (p?.displayName ?? 'Neighbour');
-                          final String avatar = a.avatarUrl.isNotEmpty
-                              ? a.avatarUrl
-                              : (p?.avatarUrl ?? '');
-                          return Container(
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              border: Border.all(color: context.pCard, width: 1.5),
-                            ),
-                            child: AvatarCircle(
-                              name: name,
-                              size: 24,
-                              imageUrl: avatar,
-                              cacheKey: a.id,
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                ],
-              ),
+            AvatarFanOut(
+              items: fanItems,
+              size: 24,
+              maxVisible: 5,
+              label: '${attendees.length} hangout attendees',
             ),
             const SizedBox(width: 7),
             InkWell(

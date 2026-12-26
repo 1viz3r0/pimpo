@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/app_state.dart';
@@ -14,6 +15,7 @@ import '../../core/theme.dart';
 import '../../core/track_cover_art.dart';
 import '../../core/v8_widgets.dart';
 import '../../core/widgets.dart';
+import 'motion_kit.dart';
 import 'safety_privacy_pack.dart';
 
 String _v1Str(Object? raw, [String fallback = '']) {
@@ -290,7 +292,22 @@ class _HangoutChatScreenState extends State<HangoutChatScreen> {
                   style: context.pMono(size: 8.5, weight: FontWeight.w900, color: context.pMuted),
                 ),
               ),
-              PimpoBadge(label: '${attendees.length} IN', color: PimpoColors.mint, fontSize: 8),
+              if (attendees.isNotEmpty)
+                AvatarFanOut(
+                  items: <AvatarFanItem>[
+                    for (final HangoutAttendee a in attendees)
+                      AvatarFanItem(
+                        id: a.id,
+                        name: a.id == widget.controller.selfId ? 'You' : a.name,
+                        imageUrl: a.avatarUrl,
+                      ),
+                  ],
+                  size: 26,
+                  maxVisible: 4,
+                  label: '${attendees.length} hangout attendees',
+                )
+              else
+                PimpoBadge(label: '0 IN', color: PimpoColors.mint, fontSize: 8),
             ],
           ),
           const SizedBox(height: 8),
@@ -401,7 +418,14 @@ class _HangoutChatScreenState extends State<HangoutChatScreen> {
                     expand: true,
                     onTap: () async {
                       final bool ok = await c.toggleHangoutJoin(drop.id);
-                      if (!ok && context.mounted) {
+                      if (!context.mounted) return;
+                      if (ok) {
+                        await showMotionCheckmark(
+                          context,
+                          label: "You're in",
+                          message: drop.title,
+                        );
+                      } else {
                         showPimpoToast(context, 'Could not join this hangout.', coral: true);
                       }
                     },
@@ -670,6 +694,7 @@ class V1SwipeReply extends StatelessWidget {
         DismissDirection.endToStart: 0.22,
       },
       confirmDismiss: (DismissDirection direction) async {
+        unawaited(HapticFeedback.lightImpact());
         onReply();
         return false;
       },
@@ -1271,6 +1296,7 @@ class _V1CallFxOverlayState extends State<V1CallFxOverlay> {
   late final CallService _service = widget.service ?? CallService.instance;
   StreamSubscription<CallFx>? _sub;
   final List<_V1FxBurst> _bursts = <_V1FxBurst>[];
+  final List<Timer> _timers = <Timer>[];
   AudioPlayer? _player;
   int _seq = 0;
 
@@ -1283,6 +1309,10 @@ class _V1CallFxOverlayState extends State<V1CallFxOverlay> {
   @override
   void dispose() {
     _sub?.cancel();
+    for (final Timer timer in _timers) {
+      timer.cancel();
+    }
+    _timers.clear();
     final AudioPlayer? p = _player;
     _player = null;
     if (p != null) unawaited(p.dispose());
@@ -1290,19 +1320,20 @@ class _V1CallFxOverlayState extends State<V1CallFxOverlay> {
   }
 
   void _onFx(CallFx fx) {
+    if (!mounted) return;
     final int id = ++_seq;
-    if (mounted) {
-      setState(() => _bursts.add(_V1FxBurst(id: id, fx: fx)));
-    }
+    setState(() => _bursts.add(_V1FxBurst(id: id, fx: fx)));
     final Uint8List? wav = fx.wav;
     if (wav != null && wav.isNotEmpty) {
       unawaited(_playWav(wav));
     }
-    Timer(const Duration(milliseconds: 1900), () {
-      if (mounted) {
-        setState(() => _bursts.removeWhere((_V1FxBurst b) => b.id == id));
-      }
+    late final Timer timer;
+    timer = Timer(const Duration(milliseconds: 1900), () {
+      _timers.remove(timer);
+      if (!mounted) return;
+      setState(() => _bursts.removeWhere((_V1FxBurst b) => b.id == id));
     });
+    _timers.add(timer);
   }
 
   Future<void> _playWav(Uint8List wav) async {

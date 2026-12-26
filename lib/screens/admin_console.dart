@@ -804,10 +804,12 @@ class _AdminConsoleState extends State<AdminConsole> {
 
   Widget _reportsCard(BuildContext context, PimpoController c) {
     final List<AppReport> reports = c.reports;
+    final int openCount = reports.where((AppReport r) => !r.resolved).length;
+    final int resolvedCount = reports.length - openCount;
     return _sectionCard(
       context: context,
       title: 'REPORTS',
-      subtitle: '${reports.length} open',
+      subtitle: '$openCount open · $resolvedCount resolved',
       icon: Icons.flag_rounded,
       color: PimpoColors.persimmon,
       children: <Widget>[
@@ -822,7 +824,11 @@ class _AdminConsoleState extends State<AdminConsole> {
                 decoration: BoxDecoration(
                   color: context.pField,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: context.pLine.withValues(alpha: 0.7)),
+                  border: Border.all(
+                    color: report.resolved
+                        ? PimpoColors.jade.withValues(alpha: 0.45)
+                        : context.pLine.withValues(alpha: 0.7),
+                  ),
                 ),
                 child: Row(
                   children: <Widget>[
@@ -830,25 +836,54 @@ class _AdminConsoleState extends State<AdminConsole> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          Text(
-                            '${report.targetType.toUpperCase()} · ${report.reason}',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: context.pStyle(size: 10, weight: FontWeight.w600),
+                          Row(
+                            children: <Widget>[
+                              PimpoBadge(
+                                label: report.resolved ? 'RESOLVED' : 'OPEN',
+                                color: report.resolved ? PimpoColors.jade : PimpoColors.vermilion,
+                                fontSize: 7.2,
+                              ),
+                              const SizedBox(width: 5),
+                              Expanded(
+                                child: Text(
+                                  '${report.targetType.toUpperCase()} · ${report.reason}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: context.pStyle(size: 10, weight: FontWeight.w600),
+                                ),
+                              ),
+                            ],
                           ),
+                          const SizedBox(height: 2),
                           Text(
-                            'by ${report.reporterId} · ${pimpoAgo(report.createdAt)}',
+                            'by ${report.reporterId} · ${pimpoAgo(report.createdAt)}${report.resolved && report.resolvedAt != null ? ' · resolved ${pimpoAgo(report.resolvedAt!)}' : ''}',
                             style: context.pMono(size: 7.6, color: context.pMuted),
                           ),
                         ],
                       ),
                     ),
-                    V8PillButton(
-                      label: 'Dismiss',
-                      color: PimpoColors.jade,
-                      height: 26,
-                      fontSize: 8.5,
-                      onTap: () => c.deleteReport(report.id),
+                    const SizedBox(width: 6),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: <Widget>[
+                        if (!report.resolved)
+                          V8PillButton(
+                            label: 'Resolve',
+                            icon: Icons.check_circle_rounded,
+                            color: PimpoColors.jade,
+                            height: 26,
+                            fontSize: 8.5,
+                            onTap: () => unawaited(c.resolveReport(report.id)),
+                          ),
+                        if (!report.resolved) const SizedBox(height: 4),
+                        V8PillButton(
+                          label: 'Dismiss',
+                          color: PimpoColors.persimmon,
+                          height: 26,
+                          fontSize: 8.5,
+                          onTap: () => c.deleteReport(report.id),
+                        ),
+                      ],
                     ),
                   ],
                 ),

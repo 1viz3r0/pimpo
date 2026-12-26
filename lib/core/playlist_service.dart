@@ -145,4 +145,24 @@ class PlaylistService extends ChangeNotifier {
     notifyListeners();
     await save();
   }
+
+  Future<void> reorderTracks(
+    String playlistId,
+    int oldIndex,
+    int newIndex,
+  ) async {
+    await load();
+    final int index = playlists.indexWhere((PimpoPlaylist p) => p.id == playlistId);
+    if (index < 0) return;
+    final List<MusicTrack> tracks = playlists[index].tracks;
+    if (oldIndex < 0 || oldIndex >= tracks.length) return;
+    int target = newIndex;
+    if (target < 0) target = 0;
+    if (target >= tracks.length) target = tracks.length - 1;
+    if (target == oldIndex) return;
+    final MusicTrack moved = tracks.removeAt(oldIndex);
+    tracks.insert(target, moved);
+    notifyListeners();
+    await save();
+  }
 }

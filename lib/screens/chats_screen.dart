@@ -23,7 +23,9 @@ import 'call_screen.dart';
 import 'chill_screen.dart';
 import 'contacts_screen.dart';
 import '../features/v1_pack/comms_pack.dart';
+import '../features/v1_pack/motion_kit.dart';
 import '../features/v1_pack/safety_privacy_pack.dart';
+import '../features/v1_pack/security_ux_pack.dart';
 import 'social_sections.dart';
 
 /// Opens the keyboard-safe full-screen chat. No bottom nav, no stacked tabs.
@@ -537,10 +539,12 @@ class _ChatsScreenState extends State<ChatsScreen> {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: _ThreadTile(
+                    key: ValueKey<String>('thread-${thread.id}'),
                     controller: c,
                     thread: thread,
                     onTap: () => openChatDetail(context, c, thread),
                     onLongPress: () => unawaited(_threadActions(context, thread)),
+                    onHide: () => unawaited(V1SafetyService.instance.toggleHiddenChat(thread.id)),
                   ),
                 ),
           ],
@@ -608,21 +612,33 @@ class _RequestCard extends StatelessWidget {
   }
 }
 
-class _ThreadTile extends StatelessWidget {
+class _ThreadTile extends StatefulWidget {
   const _ThreadTile({
+    super.key,
     required this.controller,
     required this.thread,
     required this.onTap,
     this.onLongPress,
+    this.onHide,
   });
 
   final PimpoController controller;
   final CircleThread thread;
   final VoidCallback onTap;
   final VoidCallback? onLongPress;
+  final VoidCallback? onHide;
+
+  @override
+  State<_ThreadTile> createState() => _ThreadTileState();
+}
+
+class _ThreadTileState extends State<_ThreadTile> {
+  bool _collapsing = false;
 
   @override
   Widget build(BuildContext context) {
+    final PimpoController controller = widget.controller;
+    final CircleThread thread = widget.thread;
     final UserProfile? peer = thread.peerId == null ? null : controller.profiles[thread.peerId!];
     final CircleMessage? last = thread.lastMessage;
     final bool direct = thread.kind == CircleKind.direct;
@@ -630,10 +646,10 @@ class _ThreadTile extends StatelessWidget {
     final String preview = last == null
         ? 'No messages'
         : '${last.mine ? 'You: ' : (direct ? '' : '${last.senderName}: ')}${v1MessagePreview(last)}';
-    return InkWell(
+    final Widget tile = InkWell(
       borderRadius: BorderRadius.circular(18),
-      onTap: onTap,
-      onLongPress: onLongPress,
+      onTap: widget.onTap,
+      onLongPress: widget.onLongPress,
       child: Container(
         padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
         decoration: context.pZineCard(radius: 4),
@@ -734,6 +750,33 @@ class _ThreadTile extends StatelessWidget {
         ),
       ),
     );
+    return DeleteCollapseItem(
+      collapsed: _collapsing,
+      onCollapsed: () {
+        final VoidCallback? hide = widget.onHide;
+        if (hide != null) hide();
+      },
+      child: SwipeActionRow(
+        actions: <SwipeAction>[
+          SwipeAction(
+            label: 'Reply',
+            icon: Icons.reply_rounded,
+            color: PimpoColors.cobalt,
+            onTap: widget.onTap,
+          ),
+          SwipeAction(
+            label: 'Hide',
+            icon: Icons.visibility_off_rounded,
+            color: PimpoColors.violet,
+            onTap: () {
+              if (!mounted) return;
+              setState(() => _collapsing = true);
+            },
+          ),
+        ],
+        child: tile,
+      ),
+    );
   }
 }
 
@@ -760,6 +803,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
   final GlobalKey _highlightKey = GlobalKey();
   int _lastCount = 0;
   bool _sending = false;
+  bool _viewOnce = false;
   String? _highlightedId;
   bool _highlightScheduled = false;
   Timer? _highlightTimer;
@@ -946,6 +990,7 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
     if (_sending) return;
     final Uint8List? bytes = await pickPimpoPhotoBytes(context);
     if (bytes == null || bytes.isEmpty || !mounted) return;
+    final bool viewOnce = _viewOnce;
     setState(() => _sending = true);
     final CircleMessage? reply = _replyTarget;
     final CircleMessage? message = await widget.controller.sendCircleMessage(
@@ -953,13 +998,18 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
       '',
       photoBytes: bytes,
       selfDestructSeconds: _disappearSeconds,
+      msgType: viewOnce ? 'view_once' : 'text',
+      metaJson: viewOnce ? <String, dynamic>{'viewed': false} : null,
       replyToId: reply?.id,
       replyPreview: reply == null ? null : v1MessagePreview(reply),
     );
-    if (!mounted) return;
+    if (!mounted || !context.mounted) return;
     setState(() {
       _sending = false;
-      if (message != null) _replyTarget = null;
+      if (message != null) {
+        _replyTarget = null;
+        if (viewOnce) _viewOnce = false;
+      }
     });
     if (message == null) {
       showPimpoToast(context, 'Could not send this photo.', coral: true);
@@ -1512,6 +1562,9 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                                 showSender: !direct && !message.mine,
                                 onLongPress: () => _messageActions(message),
                                 onPlayVoice: () => _toggleVoice(message),
+                                onOpenViewOnce: () => unawaited(
+                                  showViewOncePhotoViewer(context, widget.controller, message),
+                                ),
                                 playing: _playingMessageId == message.id && _playing,
                                 highlighted: highlighted,
                               ),
@@ -1548,6 +1601,39 @@ class _ChatDetailScreenState extends State<ChatDetailScreen> {
                           color: PimpoColors.cobalt,
                           background: context.pField,
                           onTap: canSend && !_sending && !_recording ? () => _sendPhoto(context) : null,
+                        ),
+                        const SizedBox(width: 4),
+                        Tooltip(
+                          message: 'View-once photo (1x)',
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: canSend && !_sending && !_recording
+                                ? () => setState(() => _viewOnce = !_viewOnce)
+                                : null,
+                            child: Container(
+                              width: 34,
+                              height: 38,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: _viewOnce
+                                    ? PimpoColors.vermilion.withValues(alpha: 0.16)
+                                    : context.pField,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: _viewOnce ? PimpoColors.vermilion : context.pLine,
+                                  width: _viewOnce ? 1.4 : context.pBorderWidth,
+                                ),
+                              ),
+                              child: Text(
+                                '1x',
+                                style: context.pMono(
+                                  size: 10,
+                                  weight: FontWeight.w900,
+                                  color: _viewOnce ? PimpoColors.vermilion : context.pMuted,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                         const SizedBox(width: 5),
                         Expanded(
@@ -1618,6 +1704,7 @@ class _MessageBubble extends StatelessWidget {
     required this.onLongPress,
     required this.onPlayVoice,
     required this.playing,
+    this.onOpenViewOnce,
     this.highlighted = false,
   });
 
@@ -1625,6 +1712,7 @@ class _MessageBubble extends StatelessWidget {
   final bool showSender;
   final VoidCallback onLongPress;
   final VoidCallback onPlayVoice;
+  final VoidCallback? onOpenViewOnce;
   final bool playing;
   final bool highlighted;
 
@@ -1634,7 +1722,9 @@ class _MessageBubble extends StatelessWidget {
     final bool seen = message.seenAt != null;
     final bool queued = message.delivery == DeliveryState.queued;
     final bool dedication = message.msgType == 'dedication';
-    final bool hasPhoto = !dedication &&
+    final bool viewOnce = message.msgType == 'view_once';
+    final bool viewOnceViewed = viewOnce && isViewOnceViewed(message);
+    final bool hasPhoto = !dedication && !viewOnce &&
         ((message.photoBase64 ?? '').isNotEmpty ||
             (message.imageUrl ?? '').isNotEmpty ||
             (message.mediaUrl ?? '').isNotEmpty ||
@@ -1643,7 +1733,7 @@ class _MessageBubble extends StatelessWidget {
         ((message.audioBase64 ?? '').isNotEmpty ||
             (message.audioUrl ?? '').isNotEmpty ||
             MediaStorageService.hasMedia(message.id, ext: 'm4a'));
-    final bool hasText = !dedication &&
+    final bool hasText = !dedication && !viewOnce &&
         message.text.trim().isNotEmpty &&
         message.text.trim() != 'Photo' &&
         !(hasAudio && message.text.trim().startsWith('Voice note'));
@@ -1701,6 +1791,64 @@ class _MessageBubble extends StatelessWidget {
                       mine: mine,
                     ),
                   if (dedication) V1DedicationCard(message: message),
+                  if (viewOnce)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(10),
+                        onTap: viewOnceViewed ? null : onOpenViewOnce,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: mine
+                                ? Colors.white.withValues(alpha: 0.14)
+                                : context.pField,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: mine
+                                  ? Colors.white.withValues(alpha: 0.35)
+                                  : context.pLine,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(
+                                viewOnceViewed
+                                    ? Icons.lock_outline_rounded
+                                    : Icons.lock_rounded,
+                                size: 16,
+                                color: mine ? Colors.white : PimpoColors.vermilion,
+                              ),
+                              const SizedBox(width: 7),
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Text(
+                                    'View Once Photo',
+                                    style: context.pStyle(
+                                      size: 11.5,
+                                      weight: FontWeight.w800,
+                                      color: mine ? Colors.white : context.pInk,
+                                    ),
+                                  ),
+                                  Text(
+                                    viewOnceViewed ? 'Opened' : 'Tap to view once',
+                                    style: context.pMono(
+                                      size: 8,
+                                      color: mine
+                                          ? Colors.white.withValues(alpha: 0.72)
+                                          : context.pMuted,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   if (hasPhoto) ...<Widget>[
                     ClipRRect(
                       borderRadius: BorderRadius.circular(context.pDark ? 12 : 3),
@@ -1816,7 +1964,7 @@ class _MessageBubble extends StatelessWidget {
                               style: context.pMono(
                                 size: 7.2,
                                 weight: FontWeight.w900,
-                                color: seen ? PimpoColors.cobalt : const Color(0xFF55524C),
+                                color: seen ? PimpoColors.cobalt : context.pMuted,
                               ),
                             ),
                           ),

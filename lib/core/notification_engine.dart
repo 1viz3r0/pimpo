@@ -16,6 +16,7 @@ class NotificationBannerData {
     required this.payload,
     required this.kind,
     required this.at,
+    this.broadcast = false,
   });
 
   final String title;
@@ -23,6 +24,7 @@ class NotificationBannerData {
   final String payload;
   final String kind; // message | wave | call | admin
   final DateTime at;
+  final bool broadcast;
 }
 
 /// Dual-engine notification listener for Pimpo (v0.9.11).
@@ -52,6 +54,9 @@ class NotificationEngine {
   /// Optional profile lookups wired by PimpoController.
   String Function(String userId)? resolveHandle;
   String Function(String userId)? resolveName;
+  bool Function(String userId)? isBlockedUser;
+  bool Function(String peerId, String roomId)? isHiddenThread;
+  bool Function()? isBroadcastsUnsubscribed;
 
   String _userId = '';
   String _me = '';
@@ -114,6 +119,30 @@ class NotificationEngine {
     return 'neighbour';
   }
 
+  bool _isBlocked(String userId) {
+    try {
+      return isBlockedUser?.call(userId) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _isHidden(String peerId, String roomId) {
+    try {
+      return isHiddenThread?.call(peerId, roomId) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool _broadcastsOff() {
+    try {
+      return isBroadcastsUnsubscribed?.call() ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   bool _claim(String key) {
     if (!_notifiedIds.add(key)) return false;
     if (_notifiedIds.length > 1200) {
@@ -129,6 +158,7 @@ class NotificationEngine {
     required String title,
     required String body,
     required String payload,
+    bool broadcast = false,
   }) {
     if (!_claim(key)) return;
     switch (kind) {
@@ -146,6 +176,7 @@ class NotificationEngine {
         payload: payload,
         kind: kind,
         at: DateTime.now(),
+        broadcast: broadcast,
       );
     }
   }
@@ -159,6 +190,14 @@ class NotificationEngine {
     final String recipientId = _norm(row['recipient_id']);
     if (recipientId.isEmpty || recipientId != me) return;
     if (senderId.isEmpty || senderId == me) return;
+    if (_isBlocked(senderId)) return;
+    final String roomId = _firstNonEmpty(<Object?>[
+      row['room_id'],
+      row['roomId'],
+      row['thread_id'],
+      row['threadId'],
+    ]);
+    final bool hidden = _isHidden(senderId, roomId);
     final String senderName = (row['sender_name'] ?? '').toString().trim();
     final String senderHandle = _handleFor(senderId, senderName);
     final String rawText = (row['content'] ?? '').toString().trim();
@@ -168,12 +207,15 @@ class NotificationEngine {
         ? rawText
         : (audio.isNotEmpty ? 'Voice note' : (media.isNotEmpty ? 'Photo' : 'New message'));
     final String preview = text.length > 140 ? '${text.substring(0, 140)}…' : text;
-    final String title = senderName.isNotEmpty ? senderName : '@$senderHandle';
+    final String title = hidden
+        ? 'Pimpo'
+        : (senderName.isNotEmpty ? senderName : '@$senderHandle');
+    final String body = hidden ? 'New private message' : '@$senderHandle: $preview';
     _emit(
       key: 'msg:$id',
       kind: 'message',
       title: title,
-      body: '@$senderHandle: $preview',
+      body: body,
       payload: 'messages',
     );
   }
@@ -186,6 +228,7 @@ class NotificationEngine {
     final String from = _norm(row['from_user_id']);
     final String to = _norm(row['to_user_id']);
     if (to != me || from.isEmpty || from == me) return;
+    if (_isBlocked(from)) return;
     final String rawHandle = (row['from_handle'] ?? '').toString().trim();
     final String rawName = (row['from_name'] ?? '').toString().trim();
     final String handle = _cleanHandle(rawHandle.isNotEmpty ? rawHandle : _handleFor(from, rawName));
@@ -208,6 +251,7 @@ class NotificationEngine {
     final String caller = _norm(row['caller_id']);
     final String callee = _norm(row['callee_id']);
     if (callee != me || caller.isEmpty || caller == me) return;
+    if (_isBlocked(caller)) return;
     final Map<String, dynamic> payload = _decodePayload(row['payload'] ?? row['data']);
     final bool video = _bool(payload['video']) ||
         _norm(payload['media']) == 'video' ||
@@ -239,6 +283,12 @@ class NotificationEngine {
       row['target_user_id'] ?? row['user_id'] ?? row['recipient_id'] ?? row['target_id'],
     );
     if (target.isNotEmpty && target != me) return;
+    final String targetType = _norm(row['target_type'] ?? row['targetType']);
+    final bool broadcast = target.isEmpty && targetType != 'radar_request';
+    if (broadcast && _broadcastsOff()) {
+      _claim('admin:$id');
+      return;
+    }
     final String titleRaw = (row['title'] ?? '').toString().trim();
     final String title = titleRaw.isEmpty ? 'Admin notice' : titleRaw;
     final String body = _firstNonEmpty(<Object?>[
@@ -253,6 +303,7 @@ class NotificationEngine {
       title: '📢 $title',
       body: body.isEmpty ? 'Tap to open Pimpo.' : body,
       payload: 'admin:$id',
+      broadcast: broadcast,
     );
   }
 

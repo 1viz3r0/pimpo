@@ -133,6 +133,7 @@ class CallService extends ChangeNotifier {
   final StreamController<CallFx> _fxController = StreamController<CallFx>.broadcast();
   MediaStream? _screenStream;
   bool screenSharing = false;
+  bool _mediaProjectionActive = false;
   final Map<String, List<RTCIceCandidate>> _pendingIce = <String, List<RTCIceCandidate>>{};
   final Map<String, bool> _remoteDescSet = <String, bool>{};
   final Map<String, String> _peerNames = <String, String>{};
@@ -162,6 +163,15 @@ class CallService extends ChangeNotifier {
 
   void Function(IncomingCall call)? onIncomingCall;
   void Function(String callId)? onIncomingCancelled;
+  bool Function(String userId)? isBlocked;
+
+  bool _isBlocked(String userId) {
+    try {
+      return isBlocked?.call(userId) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// v0.9.12: loads optional TURN relay config from `public.app_config`
   /// (`key = 'webrtc_turn'`) and merges it with the free STUN servers.
@@ -467,6 +477,7 @@ class CallService extends ChangeNotifier {
     String from = (payload['from'] ?? row['from_user_id'] ?? '').toString().trim();
     if (from.isEmpty) from = callerId != me ? callerId : calleeId;
     if (from.isEmpty || from == me) return;
+    if (_isBlocked(from) && type != 'offer') return;
     switch (type) {
       case 'offer':
         _handleOffer(signalId, rowCallId, callerId, calleeId, from, payload);
@@ -549,21 +560,32 @@ class CallService extends ChangeNotifier {
       return false;
     }
     MediaStream? display;
+    bool projectionStarted = false;
     try {
+      projectionStarted = await _startMediaProjectionService();
+      _mediaProjectionActive = projectionStarted;
       display = await navigator.mediaDevices
           .getDisplayMedia(<String, dynamic>{'video': true, 'audio': false})
           .timeout(const Duration(seconds: 12));
       final List<MediaStreamTrack> tracks = display.getVideoTracks();
       if (tracks.isEmpty) {
         await _safeDisposeStream(display);
+        if (projectionStarted) {
+          _mediaProjectionActive = false;
+          unawaited(_stopMediaProjectionService());
+        }
         return false;
+      }
+      final MediaStreamTrack screenTrack = tracks.first;
+      if (projectionStarted) {
+        unawaited(_bindMediaProjectionCallback(screenTrack.id ?? ''));
       }
       _screenStream = display;
       for (final RTCRtpConnectionEntry entry in _videoSenderEntries()) {
         final RTCRtpSender? sender = entry.sender;
         if (sender == null) continue;
         try {
-          await sender.replaceTrack(tracks.first);
+          await sender.replaceTrack(screenTrack);
         } catch (_) {}
       }
       screenSharing = true;
@@ -573,6 +595,10 @@ class CallService extends ChangeNotifier {
       return true;
     } catch (_) {
       if (display != null) await _safeDisposeStream(display);
+      if (projectionStarted || _mediaProjectionActive) {
+        _mediaProjectionActive = false;
+        unawaited(_stopMediaProjectionService());
+      }
       screenSharing = false;
       lastError = 'Screen share is unavailable on this device.';
       notifyListeners();
@@ -581,7 +607,12 @@ class CallService extends ChangeNotifier {
   }
 
   Future<void> stopScreenShare() async {
-    if (!screenSharing && _screenStream == null) return;
+    final bool hadProjection = _mediaProjectionActive;
+    _mediaProjectionActive = false;
+    if (!screenSharing && _screenStream == null) {
+      if (hadProjection) unawaited(_stopMediaProjectionService());
+      return;
+    }
     screenSharing = false;
     MediaStreamTrack? cameraTrack;
     final MediaStream? local = _localStream;
@@ -599,8 +630,37 @@ class CallService extends ChangeNotifier {
     final MediaStream? display = _screenStream;
     _screenStream = null;
     await _safeDisposeStream(display);
+    if (hadProjection) unawaited(_stopMediaProjectionService());
     unawaited(_setNativeScreenSharing(false));
     notifyListeners();
+  }
+
+  Future<bool> _startMediaProjectionService() async {
+    try {
+      final bool? ok = await const MethodChannel('pimpo/native')
+          .invokeMethod<bool>('startMediaProjectionService')
+          .timeout(const Duration(seconds: 12));
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _bindMediaProjectionCallback(String trackId) async {
+    try {
+      await const MethodChannel('pimpo/native').invokeMethod<bool>(
+        'bindMediaProjectionCallback',
+        <String, dynamic>{'trackId': trackId},
+      ).timeout(const Duration(seconds: 4));
+    } catch (_) {}
+  }
+
+  Future<void> _stopMediaProjectionService() async {
+    try {
+      await const MethodChannel('pimpo/native')
+          .invokeMethod<bool>('stopMediaProjectionService')
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
   }
 
   Future<void> _setNativeScreenSharing(bool sharing) async {
@@ -628,6 +688,15 @@ class CallService extends ChangeNotifier {
   ) {
     final String me = _userId ?? '';
     if (me.isEmpty || from.isEmpty || from == me) return;
+    if (_isBlocked(from)) {
+      unawaited(_insertSignal(
+        targetCallId: rowCallId,
+        targetPeerId: from,
+        type: 'decline',
+        payload: <String, dynamic>{'from': me, 'blocked': true},
+      ));
+      return;
+    }
     if (inCall) {
       unawaited(_insertSignal(
         targetCallId: rowCallId,

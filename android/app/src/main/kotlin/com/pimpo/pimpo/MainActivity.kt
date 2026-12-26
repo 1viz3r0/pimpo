@@ -14,11 +14,15 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.biometrics.BiometricPrompt
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -34,6 +38,7 @@ import java.io.FileOutputStream
 class MainActivity : FlutterActivity() {
     companion object {
         private const val REQUEST_PICK_MP3 = 4711
+        private const val REQUEST_MEDIA_PROJECTION = 4712
     }
 
     private var pendingMp3Result: MethodChannel.Result? = null
@@ -45,6 +50,11 @@ class MainActivity : FlutterActivity() {
     private var shakeListener: SensorEventListener? = null
     private var lastShakeAt: Long = 0L
     private var biometricInFlight: Boolean = false
+    private var pendingMediaProjectionResult: MethodChannel.Result? = null
+    private var mediaProjection: MediaProjection? = null
+    private var mediaProjectionCallback: MediaProjection.Callback? = null
+    private var mediaProjectionServiceActive: Boolean = false
+    private var mediaProjectionStopHandled: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,6 +62,14 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        pendingMediaProjectionResult = null
+        mediaProjectionStopHandled = true
+        clearMediaProjectionCallback()
+        stopProjectionServiceInternal()
+        try {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } catch (_: Exception) {
+        }
         stopShakeListener()
         val receiver = mediaReceiver
         mediaReceiver = null
@@ -220,6 +238,185 @@ class MainActivity : FlutterActivity() {
                 startService(intent)
             }
         } catch (_: Exception) {
+        }
+    }
+
+    private fun setSecureScreen(enabled: Boolean) {
+        try {
+            if (enabled) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun fieldIn(clazz: Class<*>, name: String): java.lang.reflect.Field? {
+        var current: Class<*>? = clazz
+        while (current != null) {
+            try {
+                val field = current.getDeclaredField(name)
+                field.isAccessible = true
+                return field
+            } catch (_: Exception) {
+            }
+            current = current.superclass
+        }
+        return null
+    }
+
+    private fun getUserMediaImpl(): Any? {
+        return try {
+            val pluginClass = Class.forName("com.cloudwebrtc.webrtc.FlutterWebRTCPlugin")
+            val plugin = fieldIn(pluginClass, "sharedSingleton")?.get(null) ?: return null
+            val handler = fieldIn(plugin.javaClass, "methodCallHandler")?.get(plugin) ?: return null
+            fieldIn(handler.javaClass, "getUserMediaImpl")?.get(handler)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun injectMediaProjectionConsent(data: Intent): Boolean {
+        return try {
+            val impl = getUserMediaImpl() ?: return false
+            val field = fieldIn(impl.javaClass, "mediaProjectionData") ?: return false
+            field.set(impl, data)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun clearMediaProjectionCallback() {
+        val projection = mediaProjection
+        val callback = mediaProjectionCallback
+        mediaProjection = null
+        mediaProjectionCallback = null
+        if (projection != null && callback != null) {
+            try {
+                projection.unregisterCallback(callback)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun stopProjectionServiceInternal() {
+        if (mediaProjectionServiceActive) {
+            try {
+                val intent = Intent(this, PimpoKeepAliveService::class.java).apply {
+                    action = PimpoKeepAliveService.ACTION_STOP_PROJECTION
+                }
+                startKeepAliveIntent(intent)
+            } catch (_: Exception) {
+            }
+        }
+        mediaProjectionServiceActive = false
+    }
+
+    private fun handleMediaProjectionStopped() {
+        if (mediaProjectionStopHandled) return
+        mediaProjectionStopHandled = true
+        clearMediaProjectionCallback()
+        stopProjectionServiceInternal()
+        try {
+            nativeChannel?.invokeMethod("onMediaProjectionStopped", null)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun bindMediaProjectionCallback(trackId: String): Boolean {
+        if (trackId.isBlank()) return false
+        return try {
+            val impl = getUserMediaImpl() ?: return false
+            val info = try {
+                impl.javaClass.getMethod("getCapturerInfo", String::class.java).invoke(impl, trackId)
+            } catch (_: Throwable) {
+                return false
+            } ?: return false
+            val capturer = fieldIn(info.javaClass, "capturer")?.get(info) ?: return false
+            val projection = fieldIn(capturer.javaClass, "mediaProjection")?.get(capturer) as? MediaProjection
+                ?: return false
+            clearMediaProjectionCallback()
+            mediaProjection = projection
+            mediaProjectionStopHandled = false
+            val callback = object : MediaProjection.Callback() {
+                override fun onStop() {
+                    super.onStop()
+                    handleMediaProjectionStopped()
+                }
+            }
+            mediaProjectionCallback = callback
+            projection.registerCallback(callback, Handler(Looper.getMainLooper()))
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun startMediaProjectionService(result: MethodChannel.Result) {
+        if (pendingMediaProjectionResult != null) {
+            result.success(false)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+            result.success(false)
+            return
+        }
+        try {
+            val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+            if (manager == null) {
+                result.success(false)
+                return
+            }
+            pendingMediaProjectionResult = result
+            startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_MEDIA_PROJECTION)
+        } catch (error: Exception) {
+            pendingMediaProjectionResult = null
+            try {
+                result.error("PROJECTION_FAILED", error.message, null)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun stopMediaProjectionService() {
+        mediaProjectionStopHandled = true
+        clearMediaProjectionCallback()
+        stopProjectionServiceInternal()
+    }
+
+    private fun handleMediaProjectionResult(resultCode: Int, data: Intent?) {
+        val result = pendingMediaProjectionResult ?: return
+        pendingMediaProjectionResult = null
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            try {
+                result.success(false)
+            } catch (_: Exception) {
+            }
+            return
+        }
+        if (!injectMediaProjectionConsent(data)) {
+            try {
+                result.success(false)
+            } catch (_: Exception) {
+            }
+            return
+        }
+        try {
+            val intent = Intent(this, PimpoKeepAliveService::class.java).apply {
+                action = PimpoKeepAliveService.ACTION_START_PROJECTION
+            }
+            startKeepAliveIntent(intent)
+            mediaProjectionServiceActive = true
+            mediaProjectionStopHandled = false
+            result.success(true)
+        } catch (error: Exception) {
+            mediaProjectionServiceActive = false
+            try {
+                result.error("PROJECTION_START_FAILED", error.message, null)
+            } catch (_: Exception) {
+            }
         }
     }
 
@@ -570,6 +767,26 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(true)
                     }
+                    "setSecureScreen" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        runOnUiThread {
+                            setSecureScreen(enabled)
+                            result.success(true)
+                        }
+                    }
+                    "startMediaProjectionService" -> startMediaProjectionService(result)
+                    "stopMediaProjectionService" -> {
+                        runOnUiThread {
+                            stopMediaProjectionService()
+                            result.success(true)
+                        }
+                    }
+                    "bindMediaProjectionCallback" -> {
+                        val trackId = call.argument<String>("trackId")
+                            ?: call.argument<String>("track_id")
+                            ?: ""
+                        result.success(bindMediaProjectionCallback(trackId))
+                    }
                     else -> result.notImplemented()
                 }
             } catch (_: Exception) {
@@ -583,6 +800,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_MEDIA_PROJECTION) {
+            handleMediaProjectionResult(resultCode, data)
+            return
+        }
         if (requestCode != REQUEST_PICK_MP3) return
         val result = pendingMp3Result
         pendingMp3Result = null

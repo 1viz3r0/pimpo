@@ -8,11 +8,16 @@ import '../core/media_storage_service.dart';
 import '../core/notification_service.dart';
 import '../core/photo_picker.dart';
 import '../core/see_more_widgets.dart';
+import '../core/supabase_service.dart';
 import '../core/theme.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
 import '../features/v1_pack/chill_social_pack.dart';
+import '../features/v1_pack/compliance_hub.dart';
+import '../features/v1_pack/motion_kit.dart';
 import '../features/v1_pack/safety_privacy_pack.dart';
+import '../features/v1_pack/security_ux_pack.dart';
+import '../features/v1_pack/self_heal_pack.dart';
 import 'admin_console.dart';
 import 'chats_screen.dart';
 import 'contacts_screen.dart';
@@ -114,6 +119,56 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
     }
   }
 
+  Future<void> _setBroadcastsUnsubscribed(bool value) async {
+    await controller.setBroadcastsUnsubscribed(value);
+    if (!mounted) return;
+    showPimpoToast(
+      context,
+      value ? 'Unsubscribed from Broadcasts & Alerts.' : 'Broadcasts and alerts re-enabled.',
+    );
+  }
+
+  Future<bool> _deleteMyAccountDirect() async {
+    final PimpoController c = controller;
+    if (!c.isLoggedIn) return false;
+    final dynamic client = SupabaseService.client;
+    if (client == null) {
+      c.deleteAccountError = 'Service unavailable. Check your connection and try again.';
+      return false;
+    }
+    try {
+      await client.rpc('delete_my_account').timeout(const Duration(seconds: 15));
+    } catch (_) {
+      c.deleteAccountError = 'Could not delete your account. Check your connection and try again.';
+      return false;
+    }
+    try {
+      await c.signOut();
+    } catch (_) {}
+    try {
+      await c.prefs.clear();
+    } catch (_) {}
+    try {
+      MediaStorageService.clearLocalCache();
+    } catch (_) {}
+    return true;
+  }
+
+  Future<void> _openDeleteAccount(BuildContext context) async {
+    final bool deleted = await showDeleteAccountFlow(
+      context,
+      controller,
+      onDelete: _deleteMyAccountDirect,
+    );
+    if (deleted && context.mounted) {
+      showMotionCheckmark(
+        context,
+        label: 'Account deleted',
+        message: 'Local preferences and cache were wiped.',
+      );
+    }
+  }
+
   Future<void> _signOut(BuildContext context) async {
     final bool confirm = await showV8Confirm(
       context,
@@ -142,15 +197,18 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
             Row(
               children: <Widget>[
                 Expanded(
-                  child: Row(
-                    children: <Widget>[
-                      Container(width: 5, height: 20, color: PimpoColors.cobalt),
-                      const SizedBox(width: 7),
-                      Text(
-                        'PIMPO // ME',
-                        style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
-                      ),
-                    ],
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: <Widget>[
+                        Container(width: 5, height: 20, color: PimpoColors.cobalt),
+                        const SizedBox(width: 7),
+                        Text(
+                          'PIMPO // ME',
+                          style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 if (c.isAdmin)
@@ -175,7 +233,10 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      GestureDetector(
+                      Semantics(
+                        button: true,
+                        label: 'Change profile photo',
+                        child: GestureDetector(
                         onTap: _uploadingAvatar ? null : _pickAvatar,
                         child: Stack(
                           clipBehavior: Clip.none,
@@ -217,6 +278,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
                             ),
                           ],
                         ),
+                      ),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
@@ -265,11 +327,20 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
                   const SizedBox(height: 11),
                   Row(
                     children: <Widget>[
-                      if ((own?.area ?? c.myArea).trim().isNotEmpty)
-                        PimpoBadge(label: (own?.area ?? c.myArea).toUpperCase(), color: PimpoColors.mint, icon: Icons.place_rounded)
-                      else
-                        const PimpoBadge(label: 'AREA NOT SET', color: PimpoColors.marigold, icon: Icons.place_outlined),
-                      const Spacer(),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: <Widget>[
+                              if ((own?.area ?? c.myArea).trim().isNotEmpty)
+                                PimpoBadge(label: (own?.area ?? c.myArea).toUpperCase(), color: PimpoColors.mint, icon: Icons.place_rounded)
+                              else
+                                const PimpoBadge(label: 'AREA NOT SET', color: PimpoColors.marigold, icon: Icons.place_outlined),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
                       V8PillButton(
                         label: 'Edit',
                         icon: Icons.edit_rounded,
@@ -386,6 +457,76 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
                         ),
                       ],
                     ),
+                  ),
+                  SelfHealDiagnosticsCard(controller: c),
+                  _SettingRow(
+                    icon: Icons.privacy_tip_rounded,
+                    title: 'Privacy & Safety Hub',
+                    subtitle: 'Screenshot shield, blocked users, cache & crash log',
+                    accent: PimpoColors.cobalt,
+                    onTap: () => unawaited(
+                      showPrivacySafetyHub(
+                        context,
+                        c,
+                        onAppLock: () => showV1AppLockDialog(context),
+                        onLocationPrecision: () => showLocationPrecisionSheet(context, c),
+                      ),
+                    ),
+                  ),
+                  _SettingRow(
+                    icon: Icons.balance_rounded,
+                    title: 'Legal & Privacy Hub',
+                    subtitle: 'Privacy, terms, refund, cookies, operator, SDK audit & licenses',
+                    accent: PimpoColors.cobalt,
+                    onTap: () => unawaited(
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => LegalHubScreen(controller: c),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                    child: Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: <Widget>[
+                        for (final (String id, String label) in <(String, String)>[
+                          ('privacy', 'Privacy Policy'),
+                          ('terms', 'Terms'),
+                          ('refund', 'Refund/Free Policy'),
+                          ('cookies', 'Cookie Policy'),
+                          ('operator', 'Operator Details'),
+                          ('sdk_permissions', 'SDK Audit'),
+                          ('licenses', 'Asset License Notice'),
+                        ])
+                          _LegalQuickButton(
+                            label: label,
+                            onTap: () => unawaited(showLegalDocument(context, id, controller: c)),
+                          ),
+                      ],
+                    ),
+                  ),
+                  _SettingRow(
+                    icon: Icons.unsubscribe_rounded,
+                    title: 'Unsubscribe Broadcasts',
+                    subtitle: c.broadcastsUnsubscribed
+                        ? 'Unsubscribed · optional broadcasts are off'
+                        : 'Optional broadcasts and alerts are on',
+                    accent: PimpoColors.vermilion,
+                    trailing: PimpoToggle(
+                      value: c.broadcastsUnsubscribed,
+                      activeColor: PimpoColors.vermilion,
+                      onChanged: (bool value) => unawaited(_setBroadcastsUnsubscribed(value)),
+                    ),
+                  ),
+                  _SettingRow(
+                    icon: Icons.delete_forever_rounded,
+                    title: 'Delete My Account & Data',
+                    subtitle: 'Two-step confirmation · wipes account, preferences, cache & signs out',
+                    accent: PimpoColors.vermilion,
+                    onTap: () => unawaited(_openDeleteAccount(context)),
                   ),
                   _SettingRow(
                     icon: Icons.lock_rounded,
@@ -532,7 +673,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
             const SizedBox(height: 10),
             Center(
               child: Text(
-                'PIMPO v${c.installedVersion}+26',
+                'PIMPO v${c.installedVersion}+28',
                 style: context.pMono(size: 8.5, color: context.pMuted),
               ),
             ),
@@ -544,7 +685,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
 }
 
 Future<void> _showAboutPimpoSheet(BuildContext context, String version) async {
-  final String cleanVersion = version.trim().isEmpty ? '1.0.0' : version.trim();
+  final String cleanVersion = version.trim().isEmpty ? '1.0.2' : version.trim();
   await showModalBottomSheet<void>(
     context: context,
     backgroundColor: Colors.transparent,
@@ -741,6 +882,40 @@ class _Stat extends StatelessWidget {
           const SizedBox(height: 1),
           Text(label, style: context.pStyle(size: 9.5, color: context.pMuted)),
         ],
+      ),
+    );
+  }
+}
+
+class _LegalQuickButton extends StatelessWidget {
+  const _LegalQuickButton({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'Open $label',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: BoxDecoration(
+              color: context.pField,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: PimpoColors.cobalt.withValues(alpha: 0.55)),
+            ),
+            child: Text(
+              label,
+              style: context.pMono(size: 8.6, weight: FontWeight.w800, color: PimpoColors.cobalt),
+            ),
+          ),
+        ),
       ),
     );
   }

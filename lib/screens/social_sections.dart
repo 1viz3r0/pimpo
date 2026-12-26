@@ -8,6 +8,7 @@ import '../core/see_more_widgets.dart';
 import '../core/theme.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
+import '../features/v1_pack/motion_kit.dart';
 
 /// v0.9.12: "Viewed by" sheet listing every viewer with avatar, @handle and
 /// timestamp. Live-updates from the controller.
@@ -53,14 +54,36 @@ Future<void> showStoryViewersSheet(
                       const Icon(Icons.visibility_rounded, size: 17, color: PimpoColors.cobalt),
                       const SizedBox(width: 7),
                       Expanded(
-                        child: Text(
-                          'VIEWED BY (${viewers.length})',
-                          style: context.pMono(
-                            size: 11,
-                            weight: FontWeight.w900,
-                            color: context.pInk,
-                            letterSpacing: 0.8,
-                          ),
+                        child: Row(
+                          children: <Widget>[
+                            Text(
+                              'VIEWED BY (',
+                              style: context.pMono(
+                                size: 11,
+                                weight: FontWeight.w900,
+                                color: context.pInk,
+                                letterSpacing: 0.8,
+                              ),
+                            ),
+                            OdometerNumber(
+                              value: viewers.length,
+                              style: context.pMono(
+                                size: 11,
+                                weight: FontWeight.w900,
+                                color: context.pInk,
+                                letterSpacing: 0.8,
+                              ),
+                            ),
+                            Text(
+                              ')',
+                              style: context.pMono(
+                                size: 11,
+                                weight: FontWeight.w900,
+                                color: context.pInk,
+                                letterSpacing: 0.8,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                       PimpoIconButton(
@@ -71,6 +94,26 @@ Future<void> showStoryViewersSheet(
                       ),
                     ],
                   ),
+                  if (viewers.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 8),
+                    AvatarFanOut(
+                      items: <AvatarFanItem>[
+                        for (final StoryViewer viewer in viewers)
+                          AvatarFanItem(
+                            id: viewer.id,
+                            name: viewer.name.isNotEmpty
+                                ? viewer.name
+                                : (controller.profiles[viewer.id]?.displayName ?? 'Neighbour'),
+                            imageUrl: viewer.avatarUrl.isNotEmpty
+                                ? viewer.avatarUrl
+                                : (controller.profiles[viewer.id]?.avatarUrl ?? ''),
+                          ),
+                      ],
+                      size: 28,
+                      maxVisible: 6,
+                      label: '${viewers.length} story viewers',
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   if (viewers.isEmpty)
                     Padding(
@@ -372,7 +415,28 @@ class StoriesRail extends StatelessWidget {
                               InkWell(
                                 borderRadius: BorderRadius.circular(999),
                                 onTap: () => showStoryViewersSheet(sheetContext, controller, live.id),
-                                child: PimpoBadge(label: '${live.views} VIEWS', color: PimpoColors.jade),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: PimpoColors.jade.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: PimpoColors.jade.withValues(alpha: 0.55)),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      OdometerNumber(
+                                        value: live.views,
+                                        style: context.pMono(size: 8.5, weight: FontWeight.w900, color: PimpoColors.jade),
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        'VIEWS',
+                                        style: context.pMono(size: 8.5, weight: FontWeight.w900, color: PimpoColors.jade),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
                               ZineStamp(
                                 label: 'VIEWED BY',
@@ -439,103 +503,118 @@ class StoriesRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final List<PulseStory> stories = controller.friendStories;
-    return SizedBox(
+    return DepthCarousel(
       height: 132,
-      child: ListView.builder(
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
-        clipBehavior: Clip.none,
-        itemCount: stories.length + 1,
-        itemBuilder: (BuildContext context, int index) {
-          if (index == 0) {
-            return Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: InkWell(
-                onTap: () => _compose(context),
-                child: ZinePolaroid(
-                  width: 88,
-                  height: 130,
-                  caption: Text(
-                    'ADD STORY',
-                    style: context.pMono(size: 8, weight: FontWeight.w900, color: PimpoColors.inkShadow, letterSpacing: 0.3),
-                  ),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: context.pDark ? const Color(0xFF141418) : PimpoColors.highlighter,
-                      border: context.pDark
-                          ? Border.all(color: PimpoColors.highlighter, width: 1.5)
-                          : null,
-                    ),
-                    child: Center(
-                      child: Icon(
-                        Icons.add_a_photo_rounded,
-                        size: 26,
-                        color: context.pDark ? PimpoColors.highlighter : PimpoColors.inkShadow,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            );
-          }
-          final PulseStory story = stories[index - 1];
-          final UserProfile? author = controller.profiles[story.authorId];
-          final Widget? photo = buildPimpoPhoto(
-            photoBase64: story.photoBase64,
-            imageUrl: story.imageUrl,
-            mediaUrl: story.mediaUrl,
-            cacheId: story.id,
-          );
+      itemCount: stories.length + 1,
+      viewportFraction: 0.32,
+      padEnds: false,
+      itemBuilder: (BuildContext context, int index) {
+        if (index == 0) {
           return Padding(
-            padding: EdgeInsets.only(right: index == stories.length ? 0 : 10),
+            padding: const EdgeInsets.only(right: 10),
             child: InkWell(
-              onTap: () => _view(context, story),
+              onTap: () => _compose(context),
               child: ZinePolaroid(
-                width: 92,
+                width: 88,
                 height: 130,
-                caption: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      story.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.pStyle(size: 9.5, weight: FontWeight.w800, color: PimpoColors.inkShadow),
-                    ),
-                    Text(
-                      '${story.expiresAt == null ? story.timeLabel : 'ends ${pimpoClock(story.expiresAt!.toLocal())}'} · ${story.views} views',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: context.pMono(size: 7.2, weight: FontWeight.w700, color: const Color(0xFF55524C)),
-                    ),
-                  ],
+                caption: Text(
+                  'ADD STORY',
+                  style: context.pMono(size: 8, weight: FontWeight.w900, color: PimpoColors.inkShadow, letterSpacing: 0.3),
                 ),
-                child: photo != null
-                    ? SizedBox.expand(child: photo)
-                    : Container(
-                        color: PimpoColors.inkShadow,
-                        padding: const EdgeInsets.all(8),
-                        child: Center(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              AvatarCircle(
-                                name: story.name,
-                                size: 38,
-                                imageUrl: author?.avatarUrl ?? '',
-                                cacheKey: author?.id ?? story.authorId,
-                              ),
-                              const SizedBox(height: 6),
-                              Icon(Icons.auto_awesome_rounded, size: 15, color: PimpoColors.highlighter),
-                            ],
-                          ),
-                        ),
-                      ),
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: context.pDark ? const Color(0xFF141418) : PimpoColors.highlighter,
+                    border: context.pDark
+                        ? Border.all(color: PimpoColors.highlighter, width: 1.5)
+                        : null,
+                  ),
+                  child: Center(
+                    child: Icon(
+                      Icons.add_a_photo_rounded,
+                      size: 26,
+                      color: context.pDark ? PimpoColors.highlighter : PimpoColors.inkShadow,
+                    ),
+                  ),
+                ),
               ),
             ),
           );
-        },
-      ),
+        }
+        final PulseStory story = stories[index - 1];
+        final UserProfile? author = controller.profiles[story.authorId];
+        final Widget? photo = buildPimpoPhoto(
+          photoBase64: story.photoBase64,
+          imageUrl: story.imageUrl,
+          mediaUrl: story.mediaUrl,
+          cacheId: story.id,
+        );
+        return Padding(
+          padding: EdgeInsets.only(right: index == stories.length ? 0 : 10),
+          child: InkWell(
+            onTap: () => _view(context, story),
+            child: ZinePolaroid(
+              width: 92,
+              height: 130,
+              caption: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    story.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: context.pStyle(size: 9.5, weight: FontWeight.w800, color: PimpoColors.inkShadow),
+                  ),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          story.expiresAt == null ? story.timeLabel : 'ends ${pimpoClock(story.expiresAt!.toLocal())}',
+                          style: context.pMono(size: 7.2, weight: FontWeight.w700, color: context.pMuted),
+                        ),
+                        Text(
+                          ' · ',
+                          style: context.pMono(size: 7.2, weight: FontWeight.w700, color: context.pMuted),
+                        ),
+                        OdometerNumber(
+                          value: story.views,
+                          style: context.pMono(size: 7.2, weight: FontWeight.w700, color: context.pMuted),
+                        ),
+                        Text(
+                          ' views',
+                          style: context.pMono(size: 7.2, weight: FontWeight.w700, color: context.pMuted),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              child: photo != null
+                  ? SizedBox.expand(child: photo)
+                  : Container(
+                      color: PimpoColors.inkShadow,
+                      padding: const EdgeInsets.all(8),
+                      child: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            AvatarCircle(
+                              name: story.name,
+                              size: 38,
+                              imageUrl: author?.avatarUrl ?? '',
+                              cacheKey: author?.id ?? story.authorId,
+                            ),
+                            const SizedBox(height: 6),
+                            Icon(Icons.auto_awesome_rounded, size: 15, color: PimpoColors.highlighter),
+                          ],
+                        ),
+                      ),
+                    ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -553,10 +632,17 @@ class StoryArt extends StatelessWidget {
       mediaUrl: story.mediaUrl,
       cacheId: story.id,
     );
-    return Container(
-      width: double.infinity,
-      color: image != null ? PimpoColors.inkShadow : PimpoColors.highlighter,
-      child: image ??
+    final String storyLabel = story.name.trim().isEmpty
+        ? 'Story image'
+        : 'Story from ${story.name.trim()}${story.text.trim().isEmpty ? '' : ': ${story.text.trim()}'}';
+    return Semantics(
+      image: true,
+      label: storyLabel,
+      child: ExcludeSemantics(
+        child: Container(
+          width: double.infinity,
+          color: image != null ? PimpoColors.inkShadow : PimpoColors.highlighter,
+          child: image ??
           Padding(
               padding: const EdgeInsets.all(22),
               child: Column(
@@ -574,6 +660,8 @@ class StoryArt extends StatelessWidget {
                 ],
               ),
             ),
+        ),
+      ),
     );
   }
 }

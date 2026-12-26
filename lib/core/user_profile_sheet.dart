@@ -32,6 +32,56 @@ Future<void> _v1ToggleGhost(BuildContext context, UserProfile current) async {
   );
 }
 
+Future<void> _v1ToggleBlocked(
+  BuildContext context,
+  PimpoController controller,
+  UserProfile current,
+) async {
+  final bool wasBlocked = controller.isBlocked(current.id);
+  final bool confirm = await showV8Confirm(
+    context,
+    title: wasBlocked ? 'Unblock ${current.displayName}?' : 'Block ${current.displayName}?',
+    message: wasBlocked
+        ? 'They will be able to message you and appear in your Radar, Chats, Waves and Stories again.'
+        : 'They will be hidden from your Radar, Chats, Waves and Stories, and their incoming calls will be rejected.',
+    confirmLabel: wasBlocked ? 'Unblock' : 'Block',
+    destructive: !wasBlocked,
+  );
+  if (!confirm || !context.mounted) return;
+  final bool ok = await controller.toggleBlocked(current.id);
+  if (!context.mounted) return;
+  final bool nowBlocked = controller.isBlocked(current.id);
+  showPimpoToast(
+    context,
+    ok
+        ? (nowBlocked ? '${current.displayName} blocked.' : '${current.displayName} unblocked.')
+        : 'Could not update blocked users.',
+    coral: !ok,
+  );
+}
+
+Future<void> _v1ReportUser(
+  BuildContext context,
+  PimpoController controller,
+  UserProfile current,
+) async {
+  final bool confirm = await showV8Confirm(
+    context,
+    title: 'Report ${current.displayName}?',
+    message: 'Send this profile to the admin team for review.',
+    confirmLabel: 'Report',
+    destructive: false,
+  );
+  if (!confirm || !context.mounted) return;
+  final bool ok = await controller.reportUser(current.id, 'Reported from profile');
+  if (!context.mounted) return;
+  showPimpoToast(
+    context,
+    ok ? 'Report submitted.' : 'Could not submit report.',
+    coral: !ok,
+  );
+}
+
 Future<void> _v1DedicateToProfile(
   BuildContext context,
   PimpoController controller,
@@ -244,6 +294,7 @@ class _UserProfileSheet extends StatelessWidget {
               final bool own = current.id == controller.selfId || current.id == controller.identity.id;
               final bool friend = controller.isFriend(current.id);
               final bool ghosted = V1SafetyService.instance.isGhosted(current.id);
+              final bool blocked = controller.isBlocked(current.id);
               final bool outgoing = controller.hasPendingOutgoingTo(current.id);
               final bool incoming = controller.hasPendingIncomingFrom(current.id);
               final String handle = current.handle.trim();
@@ -486,6 +537,35 @@ class _UserProfileSheet extends StatelessWidget {
                               ),
                             ),
                           ],
+                        ],
+                      ),
+                      const SizedBox(height: 7),
+                      Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: V8PillButton(
+                              label: blocked ? 'Unblock' : 'Block',
+                              icon: blocked ? Icons.lock_open_rounded : Icons.block_rounded,
+                              color: PimpoColors.persimmon,
+                              filled: blocked,
+                              height: 36,
+                              fontSize: 10,
+                              expand: true,
+                              onTap: () => unawaited(_v1ToggleBlocked(context, controller, current)),
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: V8PillButton(
+                              label: 'Report',
+                              icon: Icons.flag_rounded,
+                              color: PimpoColors.marigold,
+                              height: 36,
+                              fontSize: 10,
+                              expand: true,
+                              onTap: () => unawaited(_v1ReportUser(context, controller, current)),
+                            ),
+                          ),
                         ],
                       ),
                     ],
@@ -751,6 +831,7 @@ class _TopUserCard extends StatelessWidget {
           final bool ownCard = current.id == controller.selfId || current.id == controller.identity.id;
           final bool friendCard = controller.isFriend(current.id);
           final bool ghostedCard = V1SafetyService.instance.isGhosted(current.id);
+          final bool blockedCard = controller.isBlocked(current.id);
           final String handle = current.handle.trim();
           final String bio = current.bio.trim();
           final String nowPlaying = current.nowPlaying.trim();
@@ -973,6 +1054,35 @@ class _TopUserCard extends StatelessWidget {
                           ),
                         ),
                       ],
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: V8PillButton(
+                          label: blockedCard ? 'Unblock' : 'Block',
+                          icon: blockedCard ? Icons.lock_open_rounded : Icons.block_rounded,
+                          color: PimpoColors.persimmon,
+                          filled: blockedCard,
+                          height: 34,
+                          fontSize: 10,
+                          expand: true,
+                          onTap: () => unawaited(_v1ToggleBlocked(context, controller, current)),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: V8PillButton(
+                          label: 'Report',
+                          icon: Icons.flag_rounded,
+                          color: PimpoColors.marigold,
+                          height: 34,
+                          fontSize: 10,
+                          expand: true,
+                          onTap: () => unawaited(_v1ReportUser(context, controller, current)),
+                        ),
+                      ),
                     ],
                   ),
                 ],

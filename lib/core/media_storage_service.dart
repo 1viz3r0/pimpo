@@ -302,6 +302,59 @@ class MediaStorageService {
     } catch (_) {}
   }
 
+  /// Deletes cached local media files for a message (e.g. after a view-once
+  /// photo is opened). Never touches remote storage.
+  static Future<bool> deleteMedia(String id, {List<String> exts = const <String>['jpg', 'm4a']}) async {
+    if (!_ready || id.trim().isEmpty) return false;
+    bool removed = false;
+    for (final String ext in exts) {
+      try {
+        final File file = mediaFile(id, ext: ext);
+        if (file.existsSync()) {
+          file.deleteSync();
+          removed = true;
+        }
+      } catch (_) {}
+    }
+    return removed;
+  }
+
+  /// Total size in bytes of `documents/pimpo_cache` for the diagnostics card.
+  static int cacheSizeBytes() {
+    if (!_ready) return 0;
+    try {
+      if (!_cacheDir.existsSync()) return 0;
+      int total = 0;
+      for (final FileSystemEntity entity in _cacheDir.listSync(recursive: true, followLinks: false)) {
+        if (entity is File) {
+          try {
+            total += entity.lengthSync();
+          } catch (_) {}
+        }
+      }
+      return total;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Clears `documents/pimpo_cache` (including cached media and local snapshots)
+  /// and recreates the empty cache directories. Returns false if storage is
+  /// unavailable or deletion failed.
+  static bool clearLocalCache() {
+    if (!_ready) return false;
+    try {
+      if (_cacheDir.existsSync()) _cacheDir.deleteSync(recursive: true);
+      _cacheDir.createSync(recursive: true);
+      if (!_mediaDir.existsSync()) _mediaDir.createSync(recursive: true);
+      _feed = <String, dynamic>{};
+      _chats = <String, dynamic>{};
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static void saveAvatarBytes(String userId, Uint8List bytes) {
     if (userId.trim().isEmpty || bytes.isEmpty) return;
     saveMediaBytes('avatar_${sanitizeId(userId)}', bytes, ext: 'jpg');

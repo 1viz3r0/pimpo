@@ -28,7 +28,7 @@ class PimpoColors {
   static const Color borderDark = Color(0xFF26262E);
   static const Color fieldDark = Color(0xFF101014);
   static const Color textDark = Color(0xFFEDEAE2);
-  static const Color mutedDark = Color(0xFFA6A29A);
+  static const Color mutedDark = Color(0xFFA1A1AA);
 
   // Light tokens (Newsprint).
   static const Color bgLight = Color(0xFFF2EFE9);
@@ -37,7 +37,7 @@ class PimpoColors {
   static const Color borderLight = Color(0xFF111111);
   static const Color fieldLightColor = Color(0xFFFFFFFF);
   static const Color textLight = Color(0xFF111111);
-  static const Color mutedLight = Color(0xFF55524C);
+  static const Color mutedLight = Color(0xFF4B5563);
   static const Color darkCard = cardDark;
   static const Color darkCardAlt = cardAltDark;
 

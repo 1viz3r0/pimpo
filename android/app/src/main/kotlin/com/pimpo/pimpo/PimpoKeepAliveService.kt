@@ -25,6 +25,8 @@ class PimpoKeepAliveService : Service() {
         const val ACTION_UPDATE_MEDIA = "com.pimpo.pimpo.keepalive.UPDATE_MEDIA"
         const val ACTION_STOP = "com.pimpo.pimpo.keepalive.STOP"
         const val ACTION_SCREEN_SHARE = "com.pimpo.pimpo.keepalive.SCREEN_SHARE"
+        const val ACTION_START_PROJECTION = "com.pimpo.pimpo.keepalive.START_PROJECTION"
+        const val ACTION_STOP_PROJECTION = "com.pimpo.pimpo.keepalive.STOP_PROJECTION"
         const val ACTION_MEDIA = "com.pimpo.pimpo.MEDIA_ACTION"
         const val EXTRA_TITLE = "title"
         const val EXTRA_ARTIST = "artist"
@@ -45,6 +47,7 @@ class PimpoKeepAliveService : Service() {
     private var mediaDurationMs: Long = 0L
     private var hasMedia: Boolean = false
     private var screenSharing: Boolean = false
+    private var mediaProjectionActive: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -59,12 +62,21 @@ class PimpoKeepAliveService : Service() {
                 hasMedia = false
                 mediaPlaying = false
                 screenSharing = false
+                mediaProjectionActive = false
                 stopForegroundCompat()
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_SCREEN_SHARE -> {
                 screenSharing = intent.getBooleanExtra(EXTRA_SHARING, false)
+                startForegroundCompat()
+            }
+            ACTION_START_PROJECTION -> {
+                mediaProjectionActive = true
+                startForegroundCompat()
+            }
+            ACTION_STOP_PROJECTION -> {
+                mediaProjectionActive = false
                 startForegroundCompat()
             }
             ACTION_UPDATE_MEDIA -> {
@@ -115,7 +127,7 @@ class PimpoKeepAliveService : Service() {
 
     private fun foregroundTypes(): Int {
         val media = hasMedia && mediaPlaying
-        val projection = screenSharing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val projection = mediaProjectionActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         if (Build.VERSION.SDK_INT >= 34) {
             var type = ServiceInfo.FOREGROUND_SERVICE_TYPE_REMOTE_MESSAGING
             if (media) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK

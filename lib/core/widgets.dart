@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
+import '../features/v1_pack/motion_kit.dart';
 import 'media_storage_service.dart';
 import 'theme.dart';
 
@@ -24,20 +25,26 @@ class PimpoLogo extends StatelessWidget {
   Widget build(BuildContext context) {
     final double height = iconSize;
     final double width = showWordmark ? iconSize * 1.12 : iconSize;
-    return Container(
-      width: width,
-      height: height,
-      padding: EdgeInsets.all(iconSize * 0.055),
-      clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: const Color(0xFF0A0A0A),
-        borderRadius: BorderRadius.circular(iconSize * 0.24),
-        border: Border.all(color: const Color(0xFF232326), width: 1),
-      ),
-      child: Image.asset(
-        'assets/images/pimpo_logo.jpg',
-        fit: BoxFit.contain,
-        filterQuality: FilterQuality.high,
+    return Semantics(
+      image: true,
+      label: 'Pimpo logo',
+      child: ExcludeSemantics(
+        child: Container(
+          width: width,
+          height: height,
+          padding: EdgeInsets.all(iconSize * 0.055),
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: const Color(0xFF0A0A0A),
+            borderRadius: BorderRadius.circular(iconSize * 0.24),
+            border: Border.all(color: const Color(0xFF232326), width: 1),
+          ),
+          child: Image.asset(
+            'assets/images/pimpo_logo.jpg',
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.high,
+          ),
+        ),
       ),
     );
   }
@@ -540,8 +547,13 @@ class PimpoIconButton extends StatelessWidget {
         ),
       ),
     );
-    if (tooltip == null) return button;
-    return Tooltip(message: tooltip!, child: button);
+    final Widget semanticButton = Semantics(
+      button: true,
+      label: tooltip ?? 'Icon button',
+      child: button,
+    );
+    if (tooltip == null) return semanticButton;
+    return Tooltip(message: tooltip!, child: semanticButton);
   }
 }
 
@@ -659,6 +671,15 @@ class AvatarCircle extends StatelessWidget {
 
   Widget _initialsAvatarForPlaceholder() => _AvatarInitials(name: name, size: size, palette: palette);
 
+  Widget _withSemantics(Widget child) {
+    final String clean = name.trim();
+    return Semantics(
+      image: true,
+      label: clean.isEmpty ? 'User avatar' : '$clean avatar',
+      child: ExcludeSemantics(child: child),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final String key = cacheKey.trim().isNotEmpty
@@ -666,28 +687,30 @@ class AvatarCircle extends StatelessWidget {
         : MediaStorageService.avatarUserIdFromUrl(imageUrl);
     if (key.isNotEmpty) {
       final Uint8List? cached = MediaStorageService.readAvatarBytes(key);
-      if (cached != null) return _imageBytes(cached);
+      if (cached != null) return _withSemantics(_imageBytes(cached));
     }
     final String url = imageUrl.trim();
     if (url.isNotEmpty) {
-      return ClipOval(
-        child: Image.network(
-          url,
-          width: size,
-          height: size,
-          fit: BoxFit.cover,
-          gaplessPlayback: true,
-          errorBuilder: (_, __, ___) {
-            final Uint8List? legacy = _decodeAvatar();
-            if (legacy != null) return _imageBytes(legacy);
-            return _initialsAvatar(context);
-          },
+      return _withSemantics(
+        ClipOval(
+          child: Image.network(
+            url,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            errorBuilder: (_, __, ___) {
+              final Uint8List? legacy = _decodeAvatar();
+              if (legacy != null) return _imageBytes(legacy);
+              return _initialsAvatar(context);
+            },
+          ),
         ),
       );
     }
     final Uint8List? bytes = _decodeAvatar();
-    if (bytes != null) return _imageBytes(bytes);
-    return _initialsAvatar(context);
+    if (bytes != null) return _withSemantics(_imageBytes(bytes));
+    return _withSemantics(_initialsAvatar(context));
   }
 
   Widget _initialsAvatar(BuildContext context) {
@@ -1171,6 +1194,10 @@ class _WaveformPlayerState extends State<WaveformPlayer> {
 // -----------------------------------------------------------------------------
 
 void showPimpoToast(BuildContext context, String message, {bool coral = false}) {
+  if (ToastStackOverlay.isMounted) {
+    ToastStackOverlay.show(message, coral: coral);
+    return;
+  }
   final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
   final Color accent = coral ? PimpoColors.persimmon : PimpoColors.jade;
   final double screenWidth = MediaQuery.sizeOf(context).width;

@@ -12,6 +12,7 @@ import '../../core/theme.dart';
 import '../../core/track_cover_art.dart';
 import '../../core/v8_widgets.dart';
 import '../../core/widgets.dart';
+import 'motion_kit.dart';
 import 'safety_privacy_pack.dart';
 
 List<String> _v1StringList(Object? raw) {
@@ -229,18 +230,45 @@ class V1ChillService extends ChangeNotifier {
 
   Future<void> bind(PimpoController c) async {
     if (_bound && identical(_controller, c)) return;
-    _roomsChannel?.unsubscribe();
-    _playlistsChannel?.unsubscribe();
+    if (_bound) unbind();
     _controller = c;
     _bound = true;
     sleepEndsAt = null;
     sleepMinutes = 0;
     await fetchRooms();
     await fetchPlaylists();
+    if (!_bound || !identical(_controller, c)) return;
     _subscribeRealtime();
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) => _onTick());
     unawaited(evaluateBadges(c));
+  }
+
+  /// Cancels the 1s timer and unsubscribes realtime channels. Safe to call
+  /// repeatedly (shell dispose / logout).
+  void unbind() {
+    _timer?.cancel();
+    _timer = null;
+    final RealtimeChannel? rooms = _roomsChannel;
+    final RealtimeChannel? playlists = _playlistsChannel;
+    _roomsChannel = null;
+    _playlistsChannel = null;
+    try {
+      rooms?.unsubscribe();
+    } catch (_) {}
+    try {
+      playlists?.unsubscribe();
+    } catch (_) {}
+    _controller = null;
+    _bound = false;
+    sleepEndsAt = null;
+    sleepMinutes = 0;
+  }
+
+  @override
+  void dispose() {
+    unbind();
+    super.dispose();
   }
 
   Future<void> fetchRooms() async {
@@ -599,6 +627,18 @@ class V1ChillService extends ChangeNotifier {
 
   Future<void> removeTrackFromPlaylist(V1SharedPlaylist p, String trackId) async {
     p.tracks.removeWhere((MusicTrack t) => t.id == trackId);
+    notifyListeners();
+    await _upsertPlaylist(p);
+  }
+
+  Future<void> reorderTracksInPlaylist(V1SharedPlaylist p, int oldIndex, int newIndex) async {
+    if (oldIndex < 0 || oldIndex >= p.tracks.length) return;
+    int target = newIndex;
+    if (target < 0) target = 0;
+    if (target >= p.tracks.length) target = p.tracks.length - 1;
+    if (target == oldIndex) return;
+    final MusicTrack moved = p.tracks.removeAt(oldIndex);
+    p.tracks.insert(target, moved);
     notifyListeners();
     await _upsertPlaylist(p);
   }
@@ -1038,7 +1078,28 @@ class _ChillRoomsSheetState extends State<_ChillRoomsSheet> {
                                 style: context.pMono(size: 9, weight: FontWeight.w900, color: PimpoColors.cobalt),
                               ),
                             ),
-                            PimpoBadge(label: '${active.members.length} listening', color: PimpoColors.mint),
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                OdometerNumber(
+                                  value: active.members.length,
+                                  style: context.pMono(
+                                    size: 9,
+                                    weight: FontWeight.w900,
+                                    color: PimpoColors.mint,
+                                  ),
+                                ),
+                                const SizedBox(width: 3),
+                                Text(
+                                  'listening',
+                                  style: context.pMono(
+                                    size: 8.5,
+                                    weight: FontWeight.w800,
+                                    color: PimpoColors.mint,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ],
                         ),
                         const SizedBox(height: 6),
@@ -1047,17 +1108,20 @@ class _ChillRoomsSheetState extends State<_ChillRoomsSheet> {
                           style: context.pStyle(size: 13, weight: FontWeight.w800),
                         ),
                         const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: <Widget>[
-                            for (final String id in active.members.take(8))
-                              PimpoBadge(
-                                label: id == c.selfId ? 'You' : (c.profiles[id]?.displayName ?? 'Listener'),
-                                color: PimpoColors.violet,
-                                fontSize: 8,
+                        AvatarFanOut(
+                          items: <AvatarFanItem>[
+                            for (final String id in active.members)
+                              AvatarFanItem(
+                                id: id,
+                                name: id == c.selfId
+                                    ? 'You'
+                                    : (c.profiles[id]?.displayName ?? 'Listener'),
+                                imageUrl: c.profiles[id]?.avatarUrl ?? '',
                               ),
                           ],
+                          size: 26,
+                          maxVisible: 6,
+                          label: '${active.members.length} active room members',
                         ),
                         const SizedBox(height: 9),
                         Row(
@@ -1121,14 +1185,41 @@ class _ChillRoomsSheetState extends State<_ChillRoomsSheet> {
                 const SizedBox(height: 6),
                 Flexible(
                   child: list.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          child: Center(
-                            child: Text(
-                              'No live rooms yet. Host one and friends can join from Chill.',
-                              textAlign: TextAlign.center,
-                              style: context.pStyle(size: 11, color: context.pMuted),
-                            ),
+                      ? Container(
+                          width: double.infinity,
+                          margin: const EdgeInsets.symmetric(vertical: 8),
+                          padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
+                          decoration: BoxDecoration(
+                            color: context.pField,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: context.pLine),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              const Icon(Icons.podcasts_rounded, size: 26, color: PimpoColors.cobalt),
+                              const SizedBox(height: 6),
+                              Text(
+                                'No live rooms yet',
+                                style: context.pStyle(size: 12, weight: FontWeight.w800),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                'Start one and friends can tune in from Chill.',
+                                textAlign: TextAlign.center,
+                                style: context.pStyle(size: 10.5, color: context.pMuted),
+                              ),
+                              const SizedBox(height: 10),
+                              V8PillButton(
+                                label: _busy ? 'Starting…' : 'Start a Live Room',
+                                icon: Icons.play_circle_fill_rounded,
+                                color: PimpoColors.cobalt,
+                                filled: true,
+                                height: 32,
+                                fontSize: 10,
+                                onTap: _busy ? null : _host,
+                              ),
+                            ],
                           ),
                         )
                       : ListView(
@@ -1152,7 +1243,34 @@ class _ChillRoomsSheetState extends State<_ChillRoomsSheet> {
                                         child: Column(
                                           crossAxisAlignment: CrossAxisAlignment.start,
                                           children: <Widget>[
-                                            Text('${r.hostName} · ${r.members.length} listening', maxLines: 1, overflow: TextOverflow.ellipsis, style: context.pStyle(size: 11.5, weight: FontWeight.w800)),
+                                            Row(
+                                              children: <Widget>[
+                                                Flexible(
+                                                  child: Text(
+                                                    r.hostName,
+                                                    maxLines: 1,
+                                                    overflow: TextOverflow.ellipsis,
+                                                    style: context.pStyle(size: 11.5, weight: FontWeight.w800),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 4),
+                                                Text('·', style: context.pStyle(size: 11.5, weight: FontWeight.w800)),
+                                                const SizedBox(width: 4),
+                                                OdometerNumber(
+                                                  value: r.members.length,
+                                                  style: context.pMono(
+                                                    size: 9,
+                                                    weight: FontWeight.w900,
+                                                    color: PimpoColors.cobalt,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 3),
+                                                Text(
+                                                  'listening',
+                                                  style: context.pStyle(size: 10.5, weight: FontWeight.w700, color: context.pMuted),
+                                                ),
+                                              ],
+                                            ),
                                             Text(
                                               r.trackTitle.isEmpty ? 'Waiting for track' : '${r.trackTitle} · ${r.trackArtist}',
                                               maxLines: 1,
@@ -1206,10 +1324,13 @@ class _SharedPlaylistsSheet extends StatefulWidget {
 
 class _SharedPlaylistsSheetState extends State<_SharedPlaylistsSheet> {
   final TextEditingController _name = TextEditingController();
+  final FocusNode _nameFocus = FocusNode();
+  final Set<String> _collapsingTracks = <String>{};
   bool _busy = false;
 
   @override
   void dispose() {
+    _nameFocus.dispose();
     _name.dispose();
     super.dispose();
   }
@@ -1316,6 +1437,7 @@ class _SharedPlaylistsSheetState extends State<_SharedPlaylistsSheet> {
                       Expanded(
                         child: TextField(
                           controller: _name,
+                          focusNode: _nameFocus,
                           maxLength: 48,
                           decoration: const InputDecoration(hintText: 'New shared playlist name', counterText: '', isDense: true),
                         ),
@@ -1335,14 +1457,46 @@ class _SharedPlaylistsSheetState extends State<_SharedPlaylistsSheet> {
                   const SizedBox(height: 8),
                   Flexible(
                     child: list.isEmpty
-                        ? Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 18),
-                            child: Center(
-                              child: Text(
-                                'No shared playlists yet. Create one, invite friends, and add tracks.',
-                                textAlign: TextAlign.center,
-                                style: context.pStyle(size: 11, color: context.pMuted),
-                              ),
+                        ? Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.symmetric(vertical: 8),
+                            padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
+                            decoration: BoxDecoration(
+                              color: context.pField,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: context.pLine),
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                const Icon(Icons.queue_music_rounded, size: 26, color: PimpoColors.violet),
+                                const SizedBox(height: 6),
+                                Text('No shared playlists yet', style: context.pStyle(size: 12, weight: FontWeight.w800)),
+                                const SizedBox(height: 3),
+                                Text(
+                                  'Create one, invite friends, and add tracks together.',
+                                  textAlign: TextAlign.center,
+                                  style: context.pStyle(size: 10.5, color: context.pMuted),
+                                ),
+                                const SizedBox(height: 10),
+                                V8PillButton(
+                                  label: _busy ? 'Creating…' : 'Create Playlist',
+                                  icon: Icons.add_rounded,
+                                  color: PimpoColors.violet,
+                                  filled: true,
+                                  height: 32,
+                                  fontSize: 10,
+                                  onTap: _busy
+                                      ? null
+                                      : () {
+                                          if (_name.text.trim().isEmpty) {
+                                            _nameFocus.requestFocus();
+                                          } else {
+                                            unawaited(_create());
+                                          }
+                                        },
+                                ),
+                              ],
                             ),
                           )
                         : ListView(
@@ -1367,9 +1521,26 @@ class _SharedPlaylistsSheetState extends State<_SharedPlaylistsSheet> {
                                               crossAxisAlignment: CrossAxisAlignment.start,
                                               children: <Widget>[
                                                 Text(p.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: context.pStyle(size: 12.5, weight: FontWeight.w800)),
-                                                Text(
-                                                  '${p.tracks.length} tracks · ${p.memberIds.length} members${p.ownerId == c.selfId ? ' · yours' : ''}',
-                                                  style: context.pMono(size: 8.5, color: context.pMuted),
+                                                Row(
+                                                  children: <Widget>[
+                                                    OdometerNumber(
+                                                      value: p.tracks.length,
+                                                      style: context.pMono(size: 8.5, color: context.pMuted),
+                                                    ),
+                                                    Text(' tracks · ', style: context.pMono(size: 8.5, color: context.pMuted)),
+                                                    OdometerNumber(
+                                                      value: p.memberIds.length,
+                                                      style: context.pMono(size: 8.5, color: context.pMuted),
+                                                    ),
+                                                    Flexible(
+                                                      child: Text(
+                                                        ' members${p.ownerId == c.selfId ? ' · yours' : ''}',
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow.ellipsis,
+                                                        style: context.pMono(size: 8.5, color: context.pMuted),
+                                                      ),
+                                                    ),
+                                                  ],
                                                 ),
                                               ],
                                             ),
@@ -1419,26 +1590,68 @@ class _SharedPlaylistsSheetState extends State<_SharedPlaylistsSheet> {
                                       ),
                                       if (p.tracks.isNotEmpty) ...<Widget>[
                                         const SizedBox(height: 7),
-                                        for (final MusicTrack t in p.tracks)
-                                          Row(
-                                            children: <Widget>[
-                                              Expanded(
-                                                child: Text(
-                                                  '• ${t.title} · ${t.artist}',
-                                                  maxLines: 1,
-                                                  overflow: TextOverflow.ellipsis,
-                                                  style: context.pStyle(size: 10.5, color: context.pMuted),
+                                        DragLiftList(
+                                          itemCount: p.tracks.length,
+                                          shrinkWrap: true,
+                                          physics: const NeverScrollableScrollPhysics(),
+                                          buildDefaultDragHandles: false,
+                                          onReorder: (int oldIndex, int newIndex) {
+                                            unawaited(svc.reorderTracksInPlaylist(p, oldIndex, newIndex));
+                                          },
+                                          itemBuilder: (BuildContext context, int index) {
+                                            final MusicTrack t = p.tracks[index];
+                                            final String collapseKey = '${p.id}:${t.id}';
+                                            return Padding(
+                                              key: ValueKey<String>(collapseKey),
+                                              padding: const EdgeInsets.only(bottom: 3),
+                                              child: DeleteCollapseItem(
+                                                collapsed: _collapsingTracks.contains(collapseKey),
+                                                onCollapsed: () {
+                                                  if (!mounted) return;
+                                                  setState(() => _collapsingTracks.remove(collapseKey));
+                                                  unawaited(svc.removeTrackFromPlaylist(p, t.id));
+                                                },
+                                                child: SwipeActionRow(
+                                                  actions: <SwipeAction>[
+                                                    SwipeAction(
+                                                      label: 'Delete',
+                                                      icon: Icons.close_rounded,
+                                                      color: PimpoColors.vermilion,
+                                                      onTap: () {
+                                                        if (!mounted) return;
+                                                        setState(() => _collapsingTracks.add(collapseKey));
+                                                      },
+                                                    ),
+                                                  ],
+                                                  actionWidth: 58,
+                                                  child: Container(
+                                                    color: context.pField,
+                                                    padding: const EdgeInsets.fromLTRB(4, 3, 2, 3),
+                                                    child: Row(
+                                                      children: <Widget>[
+                                                        Expanded(
+                                                          child: Text(
+                                                            '• ${t.title} · ${t.artist}',
+                                                            maxLines: 1,
+                                                            overflow: TextOverflow.ellipsis,
+                                                            style: context.pStyle(size: 10.5, color: context.pMuted),
+                                                          ),
+                                                        ),
+                                                        ReorderableDragStartListener(
+                                                          index: index,
+                                                          child: Padding(
+                                                            padding: const EdgeInsets.all(3),
+                                                            child: Icon(Icons.drag_handle_rounded, size: 15, color: context.pMuted),
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
                                                 ),
                                               ),
-                                              InkWell(
-                                                onTap: () => unawaited(svc.removeTrackFromPlaylist(p, t.id)),
-                                                child: const Padding(
-                                                  padding: EdgeInsets.all(3),
-                                                  child: Icon(Icons.close_rounded, size: 15, color: PimpoColors.vermilion),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
+                                            );
+                                          },
+                                        ),
                                       ],
                                     ],
                                   ),
@@ -1938,17 +2151,21 @@ class _WeeklyWrappedSheetState extends State<_WeeklyWrappedSheet> {
               children: <Widget>[
                 const Icon(Icons.auto_awesome_rounded, size: 17, color: PimpoColors.highlighter),
                 const SizedBox(width: 6),
-                Text('WEEKLY PIMPO WRAPPED', style: context.pMono(size: 10.5, weight: FontWeight.w900)),
+                TextDecodeWidget(
+                  text: 'WEEKLY PIMPO WRAPPED',
+                  style: context.pMono(size: 10.5, weight: FontWeight.w900),
+                ),
                 const Spacer(),
                 PimpoIconButton(icon: Icons.close_rounded, size: 28, onTap: () => Navigator.of(context).pop()),
               ],
             ),
             const SizedBox(height: 8),
             Expanded(
-              child: PageView(
+              child: DepthCarousel(
                 controller: _page,
+                itemCount: slides.length,
                 onPageChanged: (int i) => setState(() => _pageIndex = i),
-                children: slides,
+                itemBuilder: (BuildContext context, int index) => slides[index],
               ),
             ),
             const SizedBox(height: 8),

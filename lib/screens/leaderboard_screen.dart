@@ -6,6 +6,7 @@ import '../core/app_state.dart';
 import '../core/theme.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
+import '../features/v1_pack/motion_kit.dart';
 
 /// Daily time-spent user leaderboard: pinned personal rank card, 3 ranking
 /// tabs, Top 3 podium and full ranked list updated live from controller.
@@ -312,15 +313,30 @@ class _YourRankCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 3),
-                Text(
-                  '#$rank · ${formatSpan(activeSec)} today · $streakDays-day streak',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: context.pStyle(
-                    size: 12,
-                    weight: FontWeight.w800,
-                    color: context.pInk,
-                  ),
+                Row(
+                  children: <Widget>[
+                    OdometerNumber(
+                      value: rank,
+                      prefix: '#',
+                      style: context.pStyle(
+                        size: 12,
+                        weight: FontWeight.w800,
+                        color: context.pInk,
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        ' · ${formatSpan(activeSec)} today · $streakDays-day streak',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.pStyle(
+                          size: 12,
+                          weight: FontWeight.w800,
+                          color: context.pInk,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 2),
                 Text(
@@ -390,8 +406,9 @@ class _Podium extends StatelessWidget {
               color: medal,
               borderRadius: BorderRadius.circular(999),
             ),
-            child: Text(
-              '#$rank',
+            child: OdometerNumber(
+              value: rank,
+              prefix: '#',
               style: context.pMono(
                 size: 9,
                 weight: FontWeight.w900,
@@ -494,8 +511,9 @@ class _RankRow extends StatelessWidget {
         children: <Widget>[
           SizedBox(
             width: 30,
-            child: Text(
-              '#$rank',
+            child: OdometerNumber(
+              value: rank,
+              prefix: '#',
               style: context.pMono(
                 size: 10,
                 weight: FontWeight.w900,

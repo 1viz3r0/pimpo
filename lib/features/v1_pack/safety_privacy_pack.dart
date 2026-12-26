@@ -14,6 +14,8 @@ import '../../core/supabase_service.dart';
 import '../../core/theme.dart';
 import '../../core/v8_widgets.dart';
 import '../../core/widgets.dart';
+import 'motion_kit.dart';
+import 'security_ux_pack.dart';
 
 /// Native bridge for Pimpo v1.0.0 (`pimpo/native`).
 class V1Native {
@@ -31,6 +33,10 @@ class V1Native {
         if (call.method == 'onDeviceShake') {
           try {
             onDeviceShake?.call();
+          } catch (_) {}
+        } else if (call.method == 'onMediaProjectionStopped') {
+          try {
+            SecurityUxService.instance.onNativeMediaProjectionStopped();
           } catch (_) {}
         }
         return null;
@@ -93,7 +99,8 @@ class V1SafetyService extends ChangeNotifier {
   static final V1SafetyService instance = V1SafetyService._();
 
   static const String _kAppLock = 'v1_app_lock_enabled';
-  static const String _kPin = 'v1_app_lock_pin';
+  static const String _kLegacyPin = 'v1_app_lock_pin';
+  static const String _kPinHash = 'v1_app_lock_pin_hash';
   static const String _kHidden = 'v1_hidden_chats';
   static const String _kPrecision = 'v1_location_precision';
   static const String _kNearbyCooldown = 'v1_nearby_cooldowns';
@@ -142,7 +149,18 @@ class V1SafetyService extends ChangeNotifier {
     final SharedPreferences? p = _prefs;
     if (p == null) return;
     appLockEnabled = p.getBool(_kAppLock) ?? false;
-    pin = (p.getString(_kPin) ?? '').trim();
+    final String storedHash = (p.getString(_kPinHash) ?? '').trim();
+    final String legacyPlain = (p.getString(_kLegacyPin) ?? '').trim();
+    if (storedHash.isNotEmpty) {
+      pin = storedHash;
+      if (legacyPlain.isNotEmpty) await p.remove(_kLegacyPin);
+    } else if (legacyPlain.isNotEmpty) {
+      pin = hashPin(legacyPlain);
+      await p.setString(_kPinHash, pin);
+      await p.remove(_kLegacyPin);
+    } else {
+      pin = '';
+    }
     _hiddenChats
       ..clear()
       ..addAll(p.getStringList(_kHidden) ?? const <String>[]);
@@ -223,9 +241,14 @@ class V1SafetyService extends ChangeNotifier {
     return ok;
   }
 
-  bool unlockWithPin(String value) {
+  bool verifyPin(String value) {
     final String clean = value.replaceAll(RegExp(r'[^0-9]'), '');
-    if (pin.isNotEmpty && clean == pin) {
+    if (pin.isEmpty || clean.isEmpty) return false;
+    return hashPin(clean) == pin;
+  }
+
+  bool unlockWithPin(String value) {
+    if (verifyPin(value)) {
       _unlocked = true;
       notifyListeners();
       return true;
@@ -233,11 +256,19 @@ class V1SafetyService extends ChangeNotifier {
     return false;
   }
 
+  void markUnlocked() {
+    if (!_unlocked) {
+      _unlocked = true;
+      notifyListeners();
+    }
+  }
+
   Future<void> enableAppLock(String newPin) async {
-    pin = newPin.trim();
+    pin = hashPin(newPin);
     appLockEnabled = true;
     _unlocked = true;
-    await _prefs?.setString(_kPin, pin);
+    await _prefs?.setString(_kPinHash, pin);
+    await _prefs?.remove(_kLegacyPin);
     await _prefs?.setBool(_kAppLock, true);
     notifyListeners();
   }
@@ -250,8 +281,9 @@ class V1SafetyService extends ChangeNotifier {
   }
 
   Future<void> setPin(String newPin) async {
-    pin = newPin.trim();
-    await _prefs?.setString(_kPin, pin);
+    pin = hashPin(newPin);
+    await _prefs?.setString(_kPinHash, pin);
+    await _prefs?.remove(_kLegacyPin);
     notifyListeners();
   }
 
@@ -259,6 +291,18 @@ class V1SafetyService extends ChangeNotifier {
     if (!appLockEnabled) return;
     _unlocked = false;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _widgetDebounce?.cancel();
+    _widgetDebounce = null;
+    try {
+      MusicPlayerService.instance.removeListener(_onMusicChanged);
+    } catch (_) {}
+    final PimpoController? c = _controller;
+    if (c != null) c.removeListener(_onController);
+    super.dispose();
   }
 
   Future<void> toggleHiddenChat(String threadId) async {
@@ -364,7 +408,7 @@ class V1SafetyService extends ChangeNotifier {
 Future<bool> requireV1Auth(BuildContext context) async {
   final V1SafetyService svc = V1SafetyService.instance;
   if (await V1Native.authenticateBiometric()) {
-    if (svc.appLockEnabled) svc.unlockWithPin(svc.pin);
+    if (svc.appLockEnabled) svc.markUnlocked();
     return true;
   }
   if (!context.mounted) return false;
@@ -403,7 +447,7 @@ Future<bool> requireV1Auth(BuildContext context) async {
                   await svc.setPin(value);
                   if (svc.appLockEnabled) svc.unlockWithPin(value);
                   if (dialogContext.mounted) Navigator.of(dialogContext).pop(true);
-                } else if (svc.pin == value) {
+                } else if (svc.verifyPin(value)) {
                   if (svc.appLockEnabled) svc.unlockWithPin(value);
                   if (dialogContext.mounted) Navigator.of(dialogContext).pop(true);
                 } else {
@@ -771,6 +815,9 @@ Future<void> showHiddenChatsSheet(
   ValueChanged<CircleThread>? onOpen,
 }) async {
   final V1SafetyService svc = V1SafetyService.instance;
+  await SecurityUxService.instance.pushSecureScope('hidden_chats');
+  try {
+  if (!context.mounted) return;
   await showModalBottomSheet<void>(
     context: context,
     backgroundColor: Colors.transparent,
@@ -807,14 +854,42 @@ Future<void> showHiddenChatsSheet(
                   ),
                   const SizedBox(height: 9),
                   if (list.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 18),
-                      child: Center(
-                        child: Text(
-                          'No hidden chats. Long-press any chat and choose Hide Chat.',
-                          textAlign: TextAlign.center,
-                          style: context.pStyle(size: 11, color: context.pMuted),
-                        ),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
+                      decoration: BoxDecoration(
+                        color: sheetContext.pField,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: sheetContext.pLine),
+                      ),
+                      child: Column(
+                        children: <Widget>[
+                          const Icon(Icons.lock_outline_rounded, size: 24, color: PimpoColors.cobalt),
+                          const SizedBox(height: 6),
+                          Text(
+                            'No hidden chats',
+                            style: sheetContext.pStyle(size: 12, weight: FontWeight.w800),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            'Long-press any chat and choose Hide Chat to tuck it behind this lock.',
+                            textAlign: TextAlign.center,
+                            style: sheetContext.pStyle(size: 10.5, color: sheetContext.pMuted, height: 1.3),
+                          ),
+                          const SizedBox(height: 10),
+                          V8PillButton(
+                            label: 'Browse Chats',
+                            icon: Icons.chat_bubble_rounded,
+                            color: PimpoColors.cobalt,
+                            filled: true,
+                            height: 32,
+                            fontSize: 10,
+                            onTap: () {
+                              Navigator.of(sheetContext).pop();
+                              controller.selectTab(1);
+                            },
+                          ),
+                        ],
                       ),
                     )
                   else
@@ -823,51 +898,12 @@ Future<void> showHiddenChatsSheet(
                         shrinkWrap: true,
                         children: <Widget>[
                           for (final CircleThread t in list)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 7),
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(10),
-                                onTap: () {
-                                  if (onOpen != null) {
-                                    Navigator.of(sheetContext).pop();
-                                    onOpen(t);
-                                  }
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
-                                  decoration: BoxDecoration(
-                                    color: sheetContext.pField,
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: sheetContext.pLine),
-                                  ),
-                                  child: Row(
-                                    children: <Widget>[
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: <Widget>[
-                                            Text(t.title, style: context.pStyle(size: 12, weight: FontWeight.w800)),
-                                            Text(
-                                              t.lastMessage?.text ?? 'No messages',
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: context.pStyle(size: 10, color: context.pMuted),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      V8PillButton(
-                                        label: 'Unhide',
-                                        icon: Icons.visibility_rounded,
-                                        color: PimpoColors.cobalt,
-                                        height: 28,
-                                        fontSize: 9,
-                                        onTap: () => unawaited(svc.toggleHiddenChat(t.id)),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
+                            _HiddenChatRow(
+                              key: ValueKey<String>('hidden-${t.id}'),
+                              thread: t,
+                              svc: svc,
+                              sheetContext: sheetContext,
+                              onOpen: onOpen,
                             ),
                         ],
                       ),
@@ -880,6 +916,91 @@ Future<void> showHiddenChatsSheet(
       );
     },
   );
+  } finally {
+    await SecurityUxService.instance.popSecureScope('hidden_chats');
+  }
+}
+
+class _HiddenChatRow extends StatefulWidget {
+  const _HiddenChatRow({
+    super.key,
+    required this.thread,
+    required this.svc,
+    required this.sheetContext,
+    this.onOpen,
+  });
+
+  final CircleThread thread;
+  final V1SafetyService svc;
+  final BuildContext sheetContext;
+  final ValueChanged<CircleThread>? onOpen;
+
+  @override
+  State<_HiddenChatRow> createState() => _HiddenChatRowState();
+}
+
+class _HiddenChatRowState extends State<_HiddenChatRow> {
+  bool _collapsing = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final CircleThread t = widget.thread;
+    final BuildContext sheetContext = widget.sheetContext;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 7),
+      child: DeleteCollapseItem(
+        collapsed: _collapsing,
+        onCollapsed: () => unawaited(widget.svc.toggleHiddenChat(t.id)),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () {
+            final ValueChanged<CircleThread>? onOpen = widget.onOpen;
+            if (onOpen != null) {
+              Navigator.of(sheetContext).pop();
+              onOpen(t);
+            }
+          },
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
+            decoration: BoxDecoration(
+              color: sheetContext.pField,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: sheetContext.pLine),
+            ),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(t.title, style: context.pStyle(size: 12, weight: FontWeight.w800)),
+                      Text(
+                        t.lastMessage?.text ?? 'No messages',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.pStyle(size: 10, color: context.pMuted),
+                      ),
+                    ],
+                  ),
+                ),
+                V8PillButton(
+                  label: 'Unhide',
+                  icon: Icons.visibility_rounded,
+                  color: PimpoColors.cobalt,
+                  height: 28,
+                  fontSize: 9,
+                  onTap: () {
+                    if (!mounted) return;
+                    setState(() => _collapsing = true);
+                  },
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 Future<void> showShakeConnectSheet(BuildContext context, PimpoController controller) async {
@@ -1247,6 +1368,16 @@ class V1WalkService extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    _gpsTimer?.cancel();
+    _ticker = null;
+    _gpsTimer = null;
+    _controller = null;
+    super.dispose();
+  }
 }
 
 class WalkMeHomeBanner extends StatelessWidget {
@@ -1319,7 +1450,13 @@ class WalkMeHomeBanner extends StatelessWidget {
                   fontSize: 9.5,
                   onTap: () async {
                     await svc.markSafe();
-                    if (context.mounted) showPimpoToast(context, 'Marked safe. Walk closed.');
+                    if (!context.mounted) return;
+                    unawaited(showMotionCheckmark(
+                      context,
+                      label: "You're safe",
+                      message: 'Walk home closed.',
+                    ));
+                    showPimpoToast(context, 'Marked safe. Walk closed.');
                   },
                 ),
             ],
