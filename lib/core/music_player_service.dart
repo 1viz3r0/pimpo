@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'app_state.dart';
+import 'download_service.dart';
+import 'stream_resolver.dart';
 
 enum RepeatMode { off, all, one }
 
@@ -32,6 +34,7 @@ class MusicPlayerService extends ChangeNotifier {
   bool _syncing = false;
   String _lastPublished = '';
   String _lastPublishedUrl = '';
+  String? _lastLoggedTrackId;
 
   bool playing = false;
   Duration position = Duration.zero;
@@ -303,10 +306,30 @@ class MusicPlayerService extends ChangeNotifier {
     notifyListeners();
     try {
       await _player.stop();
-      if (track.localPath.isNotEmpty) {
-        await _player.setSource(DeviceFileSource(track.localPath));
+      String localPath = track.localPath.trim();
+      if (localPath.isEmpty) {
+        try {
+          localPath = DownloadService.instance.findDownloaded(track.id)?.localPath.trim() ?? '';
+        } catch (_) {
+          localPath = '';
+        }
+      }
+      bool hasLocalFile = false;
+      if (localPath.isNotEmpty) {
+        try {
+          hasLocalFile = await File(localPath).exists();
+        } catch (_) {
+          hasLocalFile = false;
+        }
+      }
+      if (hasLocalFile) {
+        await _player.setSource(DeviceFileSource(localPath));
       } else {
-        await _player.setSource(UrlSource(track.audioUrl));
+        final String rawUrl = track.audioUrl.trim();
+        final String finalUrl = (track.isRadio || track.isLiveStream)
+            ? rawUrl
+            : await StreamResolver.resolveForPlayback(rawUrl);
+        await _player.setSource(UrlSource(finalUrl.isEmpty ? rawUrl : finalUrl));
       }
       try {
         await _player.setPlaybackRate(playbackSpeed);
@@ -314,6 +337,13 @@ class MusicPlayerService extends ChangeNotifier {
       if (start) {
         await _player.resume();
         playing = true;
+        final PimpoController? controller = _controller;
+        if (controller != null) {
+          final bool changed =
+              _lastLoggedTrackId != null && _lastLoggedTrackId != track.id;
+          _lastLoggedTrackId = track.id;
+          controller.recordMusicPlayed(track, changed: changed);
+        }
       } else {
         playing = false;
       }

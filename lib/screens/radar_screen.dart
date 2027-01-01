@@ -122,7 +122,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
           },
           child: ListView(
             physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 24),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
             children: <Widget>[
               Row(
                 children: <Widget>[
@@ -524,9 +524,9 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
       decoration: BoxDecoration(
-        color: const Color(0xFF141418),
+        color: const Color(0xFF13131A),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF26262E)),
+        border: Border.all(color: const Color(0xFF272733)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -600,9 +600,9 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
               width: double.infinity,
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: const Color(0xFF1C1C22),
+                color: const Color(0xFF1C1C26),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFF26262E)),
+                border: Border.all(color: const Color(0xFF272733)),
               ),
               child: Text(
                 emptyText,
@@ -850,9 +850,9 @@ class _RadarDot extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
             decoration: BoxDecoration(
-              color: const Color(0xFF0B0B0E).withValues(alpha: 0.82),
+              color: const Color(0xFF09090D).withValues(alpha: 0.82),
               borderRadius: BorderRadius.circular(5),
-              border: Border.all(color: const Color(0xFF26262E)),
+              border: Border.all(color: const Color(0xFF272733)),
             ),
             child: Text(
               pimpoFormatExactMeters(distanceMeters),
@@ -907,9 +907,9 @@ class _RadarPersonTile extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.fromLTRB(9, 8, 9, 8),
         decoration: BoxDecoration(
-          color: const Color(0xFF1C1C22),
+          color: const Color(0xFF1C1C26),
           borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: const Color(0xFF26262E)),
+          border: Border.all(color: const Color(0xFF272733)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -930,7 +930,7 @@ class _RadarPersonTile extends StatelessWidget {
                       bottom: -1,
                       child: Container(
                         padding: const EdgeInsets.all(2),
-                        decoration: const BoxDecoration(color: Color(0xFF1C1C22), shape: BoxShape.circle),
+                        decoration: const BoxDecoration(color: Color(0xFF1C1C26), shape: BoxShape.circle),
                         child: PresenceDot(state: pimpoPresenceInfo(profile).state, size: 8),
                       ),
                     ),

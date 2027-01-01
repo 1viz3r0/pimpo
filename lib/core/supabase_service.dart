@@ -189,6 +189,52 @@ class SupabaseService {
       }
     } catch (_) {}
   }
+
+  /// v1.1: refreshes an expiring auth session and pushes the fresh access token
+  /// into the Realtime socket so subscriptions survive long background sleeps.
+  static Future<String?> refreshRealtimeAuth() async {
+    try {
+      final SupabaseClient? client = _client;
+      if (client == null) return null;
+      Session? session = client.auth.currentSession;
+      final int? expiresAt = session?.expiresAt;
+      final bool expiring = expiresAt == null ||
+          DateTime.fromMillisecondsSinceEpoch(expiresAt * 1000)
+              .isBefore(DateTime.now().add(const Duration(seconds: 30)));
+      if (expiring && (session?.refreshToken ?? '').isNotEmpty) {
+        try {
+          final AuthResponse response = await client.auth.refreshSession();
+          session = response.session ?? client.auth.currentSession;
+        } catch (_) {
+          session = client.auth.currentSession ?? session;
+        }
+      }
+      final String token = (session?.accessToken ?? '').trim();
+      if (token.isNotEmpty) {
+        try {
+          await client.realtime.setAuth(token);
+        } catch (_) {}
+        return token;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// v1.1: drops cached realtime channels and re-opens them on resume.
+  static void resubscribeRealtime() {
+    final SupabaseClient? client = _client;
+    final SupabaseRowHandler? handler = onRow;
+    if (client == null || handler == null) return;
+    final List<RealtimeChannel> old = List<RealtimeChannel>.from(_channels);
+    _channels.clear();
+    _realtimeStarted = false;
+    for (final RealtimeChannel channel in old) {
+      try {
+        unawaited(client.removeChannel(channel));
+      } catch (_) {}
+    }
+    subscribeRealtime(handler: handler);
+  }
   static SupabaseClient? get client => _client;
   static User? get currentUser => _ready ? _client!.auth.currentUser : null;
   static String? get currentUserId => currentUser?.id;
@@ -722,7 +768,7 @@ class SupabaseService {
     final String cleanSummary = summary.trim();
     if (cleanEvent.isEmpty || cleanCategory.isEmpty || cleanSummary.isEmpty) return;
     try {
-      await _client!.from('activity_logs').insert(<String, dynamic>{
+      await safeInsert('activity_logs', <String, dynamic>{
         'id': id != null && id.isNotEmpty ? id : _uuidV4(),
         'user_id': (userId ?? '').trim(),
         'handle': (handle ?? '').trim(),
@@ -733,8 +779,7 @@ class SupabaseService {
         'presence_mode': presenceMode,
         'device_name': deviceName,
         'created_at': DateTime.now().toUtc().toIso8601String(),
-      }).timeout(const Duration(seconds: 6));
-      _setOnline(true);
+      }, upsert: false);
     } catch (_) {
       // Activity logging must never break user actions.
     }
@@ -923,15 +968,14 @@ class SupabaseService {
   }) async {
     if (!_ready || id.isEmpty || fromUserId.isEmpty || toUserId.isEmpty) return false;
     try {
-      await _client!.from('waves').insert(<String, dynamic>{
+      await safeInsert('waves', <String, dynamic>{
         'id': id,
         'from_user_id': fromUserId,
         'from_name': fromName,
         'from_handle': fromHandle,
         'to_user_id': toUserId,
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
-      }).timeout(const Duration(seconds: 6));
-      _setOnline(true);
+      }, upsert: false);
       return true;
     } catch (_) {
       _setOnline(false);
@@ -1171,25 +1215,150 @@ class SupabaseService {
     }
   }
 
-  /// Upserts a row, dropping columns that older schemas do not have yet.
-  static Future<void> _upsertWithFallback(String table, Map<String, dynamic> row) async {
-    final Map<String, dynamic> current = Map<String, dynamic>.from(row);
-    for (int attempt = 0; attempt < 16; attempt++) {
+  /// v1.x-only optional columns that older app versions or older Supabase
+  /// schemas may not know about. They are stripped automatically on retry.
+  static const List<String> _optionalV1Keys = <String>[
+    'msg_type',
+    'meta_json',
+    'reply_to_id',
+    'reply_preview',
+    'category',
+    'target_id',
+    'target_user_id',
+  ];
+
+  static bool _isUnknownColumnError(Object error) {
+    final String raw = error.toString();
+    if (raw.contains('42703') || raw.contains('PGRST204')) return true;
+    final String lower = raw.toLowerCase();
+    return lower.contains("could not find the '") && lower.contains('column');
+  }
+
+  static String? _missingColumnName(Object error) {
+    final RegExpMatch? missing =
+        RegExp(r"Could not find the '([^']+)' column").firstMatch(error.toString());
+    return missing?.group(1);
+  }
+
+  /// v1.1: ensures every payload keeps the legacy core fields populated next
+  /// to v1.x-only fields so older clients can still parse the row.
+  static Map<String, dynamic> _withLegacyCoreFields(String table, Map<String, dynamic> payload) {
+    final Map<String, dynamic> row = Map<String, dynamic>.from(payload);
+    final String now = DateTime.now().toUtc().toIso8601String();
+    row['created_at'] ??= now;
+    switch (table) {
+      case 'circle_messages':
+        if ((row['kind'] ?? '').toString().trim().isEmpty) row['kind'] = 'dm';
+        row['room_id'] ??= '';
+        row['sender_id'] ??= '';
+        row['sender_name'] ??= '';
+        row['recipient_id'] ??= null;
+        row['content'] ??= '';
+        break;
+      case 'waves':
+        row['from_name'] ??= '';
+        row['from_handle'] ??= '';
+        row['from_user_id'] ??= '';
+        row['to_user_id'] ??= '';
+        break;
+      case 'activity_logs':
+        row['id'] ??= _uuidV4();
+        row['category'] ??= 'social';
+        row['event_type'] ??= 'activity';
+        row['summary'] ??= '';
+        row['user_id'] ??= '';
+        row['handle'] ??= '';
+        break;
+      case 'admin_notifications':
+        row['sender_id'] ??= '';
+        row['title'] ??= '';
+        row['body'] ??= '';
+        row['target_type'] ??= row['target_user_id'] == null ? 'broadcast' : 'direct';
+        row['user_id'] ??= row['target_user_id'];
+        row['recipient_id'] ??= row['target_user_id'];
+        row['message'] ??= row['body'];
+        break;
+      case 'hangout_drops':
+        row['note'] ??= '';
+        row['attendees'] ??= <Map<String, dynamic>>[];
+        row['expires_at'] ??= DateTime.now()
+            .toUtc()
+            .add(const Duration(hours: 24))
+            .toIso8601String();
+        break;
+      case 'stories':
+        row['caption'] ??= '';
+        row['mood'] ??= '';
+        row['views_count'] ??= 0;
+        row['expires_at'] ??= DateTime.now()
+            .toUtc()
+            .add(const Duration(hours: 24))
+            .toIso8601String();
+        break;
+      case 'music_tracks':
+        row['audio_url'] ??= row['url'] ?? row['public_url'] ?? '';
+        row['url'] ??= row['audio_url'];
+        row['public_url'] ??= row['audio_url'];
+        break;
+    }
+    return row;
+  }
+
+  /// v1.1: cross-version safe insert/upsert. Populates legacy core fields,
+  /// retries after stripping optional v1.x keys on 42703/PGRST204 errors.
+  static Future<void> safeInsert(
+    String table,
+    Map<String, dynamic> payload, {
+    bool upsert = true,
+    String? onConflict,
+  }) async {
+    if (!_ready) throw StateError('Supabase unavailable');
+    final Map<String, dynamic> row = _withLegacyCoreFields(table, payload);
+    for (int attempt = 0; attempt < 20; attempt++) {
       try {
-        await _client!.from(table).upsert(current).timeout(const Duration(seconds: 6));
+        if (upsert) {
+          if (onConflict != null && onConflict.trim().isNotEmpty) {
+            await _client!
+                .from(table)
+                .upsert(row, onConflict: onConflict.trim())
+                .timeout(const Duration(seconds: 6));
+          } else {
+            await _client!.from(table).upsert(row).timeout(const Duration(seconds: 6));
+          }
+        } else {
+          await _client!.from(table).insert(row).timeout(const Duration(seconds: 6));
+        }
+        _setOnline(true);
         return;
       } catch (error) {
-        final RegExpMatch? missing =
-            RegExp(r"Could not find the '([^']+)' column").firstMatch(error.toString());
-        final String? column = missing?.group(1);
-        if (column != null && column != 'id' && current.length > 1 && current.containsKey(column)) {
-          current.remove(column);
-          continue;
+        if (!_isUnknownColumnError(error)) rethrow;
+        final String? missing = _missingColumnName(error);
+        bool removed = false;
+        if (missing != null &&
+            missing != 'id' &&
+            row.containsKey(missing) &&
+            row.length > 1) {
+          row.remove(missing);
+          removed = true;
         }
-        rethrow;
+        if (!removed) {
+          for (final String key in _optionalV1Keys) {
+            if (row.containsKey(key) && row.length > 1) {
+              row.remove(key);
+              removed = true;
+              break;
+            }
+          }
+        }
+        if (!removed) rethrow;
       }
     }
     throw StateError('Could not write $table row.');
+  }
+
+  /// Upserts a row, dropping columns that older schemas do not have yet.
+  static Future<void> _upsertWithFallback(String table, Map<String, dynamic> row) async {
+    await safeInsert(table, row);
   }
 
   /// Inserts the user's profile only if it does not already exist.
@@ -1441,15 +1610,14 @@ class SupabaseService {
   }) async {
     if (!_ready) return false;
     try {
-      await _client!.from('pulse_comments').upsert(<String, dynamic>{
+      await safeInsert('pulse_comments', <String, dynamic>{
         'id': id,
         'post_id': postId,
         'author_id': authorId,
         'author_name': authorName,
         'content': content,
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
-      }).timeout(const Duration(seconds: 5));
-      _setOnline(true);
+      });
       return true;
     } catch (_) {
       _setOnline(false);
@@ -1599,7 +1767,7 @@ class SupabaseService {
   }) async {
     if (!_ready || id.isEmpty) return false;
     try {
-      await _client!.from('rooms').upsert(<String, dynamic>{
+      await safeInsert('rooms', <String, dynamic>{
         'id': id,
         'name': name,
         'topic': topic,
@@ -1607,8 +1775,7 @@ class SupabaseService {
         'kind': kind,
         'members': members,
         'created_at': (createdAt ?? DateTime.now()).toUtc().toIso8601String(),
-      }).timeout(const Duration(seconds: 5));
-      _setOnline(true);
+      });
       return true;
     } catch (_) {
       _setOnline(false);
@@ -1906,15 +2073,7 @@ class SupabaseService {
         'status': 'pending',
         'created_at': DateTime.now().toUtc().toIso8601String(),
       };
-      final List<dynamic> inserted = await _client!
-          .from('friend_requests')
-          .insert(row)
-          .select()
-          .timeout(const Duration(seconds: 6));
-      _setOnline(true);
-      for (final dynamic item in inserted) {
-        if (item is Map) return Map<String, dynamic>.from(item);
-      }
+      await safeInsert('friend_requests', row, upsert: false);
       return row;
     } catch (_) {
       _setOnline(false);
@@ -1959,7 +2118,7 @@ class SupabaseService {
   }) async {
     if (!_ready || reporterId.isEmpty || targetId.isEmpty) return false;
     try {
-      await _client!.from('reports').insert(<String, dynamic>{
+      await safeInsert('reports', <String, dynamic>{
         'id': id != null && id.isNotEmpty ? id : _uuidV4(),
         'reporter_id': reporterId,
         'target_type': targetType,
@@ -1968,8 +2127,7 @@ class SupabaseService {
         'created_at': DateTime.now().toUtc().toIso8601String(),
         if (resolved) 'resolved': true,
         if (resolvedAt != null) 'resolved_at': resolvedAt.toUtc().toIso8601String(),
-      }).timeout(const Duration(seconds: 6));
-      _setOnline(true);
+      }, upsert: false);
       return true;
     } catch (_) {
       _setOnline(false);
@@ -2096,7 +2254,7 @@ class SupabaseService {
   }) async {
     if (!_ready || id.isEmpty) return false;
     try {
-      await _client!.from('hangout_drops').upsert(<String, dynamic>{
+      await safeInsert('hangout_drops', <String, dynamic>{
         'id': id,
         'author_id': authorId,
         'author_name': authorName,
@@ -2107,8 +2265,7 @@ class SupabaseService {
         'attendees': attendees,
         'created_at': createdAt.toUtc().toIso8601String(),
         'expires_at': expiresAt.toUtc().toIso8601String(),
-      }).timeout(const Duration(seconds: 5));
-      _setOnline(true);
+      });
       return true;
     } catch (_) {
       _setOnline(false);
@@ -2501,23 +2658,13 @@ class SupabaseService {
       'participants': participants,
       'started_at': startedAt.toUtc().toIso8601String(),
     };
-    for (int attempt = 0; attempt < 5; attempt++) {
-      try {
-        await _client!.from('call_logs').insert(row).timeout(const Duration(seconds: 6));
-        _setOnline(true);
-        return true;
-      } catch (error) {
-        final RegExpMatch? missing =
-            RegExp(r"Could not find the '([^']+)' column").firstMatch(error.toString());
-        final String? column = missing?.group(1);
-        if (column != null && row.length > 4 && row.containsKey(column)) {
-          row.remove(column);
-          continue;
-        }
-        return false;
-      }
+    try {
+      await safeInsert('call_logs', row, upsert: false);
+      return true;
+    } catch (_) {
+      _setOnline(false);
+      return false;
     }
-    return false;
   }
 
   /// Updates call lifecycle fields on every `call_logs` row matching [callId].

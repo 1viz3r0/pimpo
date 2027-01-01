@@ -2,11 +2,15 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../features/v1_pack/chill_social_pack.dart';
+import '../features/v1_pack/comms_pack.dart';
 import '../screens/admin_console.dart';
 import '../screens/call_screen.dart';
 import '../screens/chats_screen.dart';
+import '../screens/social_sections.dart';
 import 'app_state.dart';
 import 'call_service.dart';
+import 'music_player_service.dart';
 import 'theme.dart';
 import 'update_checker.dart';
 import 'user_profile_sheet.dart';
@@ -33,6 +37,22 @@ Future<void> handleNotificationPayload(
     return;
   }
   if (clean == 'sync' || clean == 'scanning') return;
+  if (clean == 'radar') {
+    controller.selectTab(3);
+    return;
+  }
+  if (clean.startsWith('story:')) {
+    await _openStoryById(context, controller, clean.substring('story:'.length).trim());
+    return;
+  }
+  if (clean.startsWith('chill:')) {
+    await _openChill(context, controller, roomId: clean.substring('chill:'.length).trim());
+    return;
+  }
+  if (clean.startsWith('hangout:')) {
+    await _openHangout(context, controller, clean.substring('hangout:'.length).trim());
+    return;
+  }
   if (clean.startsWith('activity:')) {
     final String id = clean.substring('activity:'.length).trim();
     for (final ActivityItem item in controller.activityFeed) {
@@ -40,6 +60,25 @@ Future<void> handleNotificationPayload(
         await openActivityItem(context, controller, item);
         return;
       }
+    }
+    if (id.startsWith('dedication_')) {
+      final String msgId = id.substring('dedication_'.length).trim();
+      for (final ActivityItem item in controller.activityFeed) {
+        if (item.type == 'dedication' && item.targetId == msgId) {
+          await openActivityItem(context, controller, item);
+          return;
+        }
+      }
+      controller.selectTab(4);
+      return;
+    }
+    if (id.startsWith('story_')) {
+      await _openStoryById(context, controller, id.substring('story_'.length).trim());
+      return;
+    }
+    if (id.startsWith('hangout_')) {
+      await _openHangout(context, controller, id.substring('hangout_'.length).trim());
+      return;
     }
     return;
   }
@@ -106,6 +145,40 @@ Future<void> openActivityItem(
         controller.selectTab(0);
       }
       return;
+    case 'story':
+    case 'story_view':
+    case 'story_react':
+      await _openStoryById(context, controller, item.targetId);
+      return;
+    case 'music':
+      await _openChill(context, controller, trackId: item.targetId);
+      return;
+    case 'chill_room':
+      await _openChill(context, controller, roomId: item.targetId);
+      return;
+    case 'dedication':
+      if (item.threadId.isNotEmpty) {
+        final CircleThread? thread = controller.threadById(item.threadId);
+        if (thread != null) {
+          openChatDetail(context, controller, thread, highlightMessageId: item.targetId);
+          return;
+        }
+      }
+      if (item.profileId.isNotEmpty && controller.profiles.containsKey(item.profileId)) {
+        _openProfile(context, controller, item.profileId);
+        return;
+      }
+      controller.selectTab(4);
+      return;
+    case 'hangout':
+    case 'hangout_join':
+    case 'hangout_chat':
+      final String hangoutId = item.targetId.isNotEmpty ? item.targetId : item.postId;
+      await _openHangout(context, controller, hangoutId);
+      return;
+    case 'walk_alert':
+      controller.selectTab(3);
+      return;
     case 'post':
       final String id = item.targetId.isNotEmpty ? item.targetId : item.postId;
       if (id.isNotEmpty) {
@@ -152,6 +225,154 @@ Future<void> openActivityItem(
       }
       controller.openActivity(item);
   }
+}
+
+Future<void> _openStoryById(
+  BuildContext context,
+  PimpoController controller,
+  String storyId,
+) async {
+  final String id = storyId.trim();
+  controller.selectTab(0);
+  if (id.isEmpty) return;
+  PulseStory? story;
+  for (final PulseStory s in controller.stories) {
+    if (s.id == id) {
+      story = s;
+      break;
+    }
+  }
+  if (story == null) return;
+  await openStoryViewer(context, controller, story);
+}
+
+/// v1.1: 1-tap story viewer used by Activity rows and notification payloads.
+Future<void> openStoryViewer(
+  BuildContext context,
+  PimpoController controller,
+  PulseStory story,
+) async {
+  controller.viewStory(story.id);
+  if (!context.mounted) return;
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (BuildContext sheetContext) {
+      return SafeArea(
+        top: false,
+        child: Container(
+          height: MediaQuery.sizeOf(sheetContext).height * 0.72,
+          margin: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: sheetContext.pCard,
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(color: sheetContext.pLine),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Expanded(child: StoryArt(story: story)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      story.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: sheetContext.pStyle(size: 14.5, weight: FontWeight.w800),
+                    ),
+                    if (story.text.trim().isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 5),
+                      Text(
+                        story.text,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: sheetContext.pStyle(size: 13, color: sheetContext.pInk, height: 1.4),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+Future<void> _openChill(
+  BuildContext context,
+  PimpoController controller, {
+  String roomId = '',
+  String trackId = '',
+}) async {
+  controller.selectTab(4);
+  final V1ChillService svc = V1ChillService.instance;
+  final String rid = roomId.trim();
+  if (rid.isNotEmpty) {
+    V1ChillRoom? room;
+    for (final V1ChillRoom r in svc.rooms) {
+      if (r.id == rid) {
+        room = r;
+        break;
+      }
+    }
+    if (room == null) {
+      try {
+        await svc.fetchRooms();
+      } catch (_) {}
+      for (final V1ChillRoom r in svc.rooms) {
+        if (r.id == rid) {
+          room = r;
+          break;
+        }
+      }
+    }
+    if (room != null) {
+      await svc.joinRoom(room);
+      return;
+    }
+  }
+  final String tid = trackId.trim();
+  if (tid.isNotEmpty) {
+    for (final MusicTrack track in controller.musicTracks) {
+      if (track.id == tid) {
+        unawaited(MusicPlayerService.instance.playTrack(track));
+        return;
+      }
+    }
+  }
+}
+
+Future<void> _openHangout(
+  BuildContext context,
+  PimpoController controller,
+  String hangoutId,
+) async {
+  final String id = hangoutId.trim();
+  HangoutDrop? drop;
+  if (id.isNotEmpty) {
+    for (final HangoutDrop d in controller.hangoutDrops) {
+      if (d.id == id) {
+        drop = d;
+        break;
+      }
+    }
+  }
+  if (drop == null) {
+    controller.selectTab(0);
+    return;
+  }
+  await Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => HangoutChatScreen(controller: controller, drop: drop!),
+    ),
+  );
 }
 
 CircleThread? _directThreadFor(PimpoController controller, String userId) {

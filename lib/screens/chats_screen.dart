@@ -405,7 +405,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
           onRefresh: c.refresh,
           child: ListView(
           physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 22),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 22),
           children: <Widget>[
             Row(
               children: <Widget>[
@@ -473,38 +473,42 @@ class _ChatsScreenState extends State<ChatsScreen> {
               const SizedBox(height: 4),
               _FriendsVibeRail(controller: c, onOpenProfile: _openProfile),
               const SizedBox(height: 8),
-              Wrap(
-                spacing: 7,
-                runSpacing: 6,
-                children: <Widget>[
-                  V8PillButton(
-                    label: 'Vibe Note',
-                    icon: Icons.music_note_rounded,
-                    color: PimpoColors.marigold,
-                    height: 30,
-                    fontSize: 9.5,
-                    onTap: _addVibeNote,
-                  ),
-                  V8PillButton(
-                    label: 'Listening',
-                    icon: Icons.headphones_rounded,
-                    color: PimpoColors.violet,
-                    height: 30,
-                    fontSize: 9.5,
-                    onTap: () => showNowPlayingSheet(context, c),
-                  ),
-                  V8PillButton(
-                    label: 'Chill Lounge',
-                    icon: Icons.nightlife_rounded,
-                    color: PimpoColors.cobalt,
-                    filled: true,
-                    height: 30,
-                    fontSize: 9.5,
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(builder: (_) => ChillScreen(controller: c)),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                physics: const BouncingScrollPhysics(),
+                child: Row(
+                  children: <Widget>[
+                    V8PillButton(
+                      label: 'Vibe Note',
+                      icon: Icons.music_note_rounded,
+                      color: PimpoColors.marigold,
+                      height: 30,
+                      fontSize: 9.5,
+                      onTap: _addVibeNote,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 7),
+                    V8PillButton(
+                      label: 'Listening',
+                      icon: Icons.headphones_rounded,
+                      color: PimpoColors.violet,
+                      height: 30,
+                      fontSize: 9.5,
+                      onTap: () => showNowPlayingSheet(context, c),
+                    ),
+                    const SizedBox(width: 7),
+                    V8PillButton(
+                      label: 'Chill Lounge',
+                      icon: Icons.nightlife_rounded,
+                      color: PimpoColors.cobalt,
+                      filled: true,
+                      height: 30,
+                      fontSize: 9.5,
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(builder: (_) => ChillScreen(controller: c)),
+                      ),
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 10),
             ] else
@@ -2385,7 +2389,7 @@ class _ChillRailTile extends StatelessWidget {
               width: 102,
               padding: const EdgeInsets.fromLTRB(8, 8, 8, 7),
               decoration: BoxDecoration(
-                color: const Color(0xFF141418),
+                color: const Color(0xFF13131A),
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: PimpoColors.cobalt.withValues(alpha: 0.75)),
               ),
@@ -2414,9 +2418,9 @@ class _ChillRailTile extends StatelessWidget {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF0B0B0E),
+                      color: const Color(0xFF09090D),
                       borderRadius: BorderRadius.circular(5),
-                      border: Border.all(color: const Color(0xFF26262E)),
+                      border: Border.all(color: const Color(0xFF272733)),
                     ),
                     child: const Text(
                       'AD-FREE MP3',
@@ -2573,7 +2577,7 @@ class _VibeSpeechBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool dark = context.pDark;
-    final Color bubble = dark ? const Color(0xFF1C1C22) : Colors.white;
+    final Color bubble = dark ? const Color(0xFF1C1C26) : Colors.white;
     final Color line = dark ? const Color(0xFFFDE047) : PimpoColors.inkShadow;
     return GestureDetector(
       onTap: onTap,

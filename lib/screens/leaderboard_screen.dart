@@ -499,12 +499,12 @@ class _RankRow extends StatelessWidget {
       decoration: BoxDecoration(
         color: isSelf
             ? PimpoColors.cobalt.withValues(alpha: context.pDark ? 0.18 : 0.10)
-            : (context.pDark ? const Color(0xFF141418) : context.pCard),
+            : (context.pDark ? const Color(0xFF13131A) : context.pCard),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
           color: isSelf
               ? PimpoColors.cobalt.withValues(alpha: 0.65)
-              : (context.pDark ? const Color(0xFF26262E) : context.pLine),
+              : (context.pDark ? const Color(0xFF272733) : context.pLine),
         ),
       ),
       child: Row(

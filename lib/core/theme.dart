@@ -21,11 +21,11 @@ class PimpoColors {
   static const Color jade = mint;
   static const Color marigold = Color(0xFFEAB308);
 
-  // Dark tokens (Charcoal Ink).
-  static const Color bgDark = Color(0xFF0B0B0E);
-  static const Color cardDark = Color(0xFF141418);
-  static const Color cardAltDark = Color(0xFF1C1C22);
-  static const Color borderDark = Color(0xFF26262E);
+  // Dark tokens (Obsidian Dark, v1.1).
+  static const Color bgDark = Color(0xFF09090D);
+  static const Color cardDark = Color(0xFF13131A);
+  static const Color cardAltDark = Color(0xFF1C1C26);
+  static const Color borderDark = Color(0xFF272733);
   static const Color fieldDark = Color(0xFF101014);
   static const Color textDark = Color(0xFFEDEAE2);
   static const Color mutedDark = Color(0xFFA1A1AA);
@@ -208,7 +208,7 @@ ThemeData _buildTheme({
     dialogTheme: DialogThemeData(
       backgroundColor: card,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       titleTextStyle: TextStyle(
         fontFamily: 'BricolageGrotesque',
         fontSize: 16,

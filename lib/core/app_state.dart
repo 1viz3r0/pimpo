@@ -226,8 +226,8 @@ class UserProfile {
 
   static UserProfile? fromJson(Object? raw) {
     if (raw is! Map) return null;
-    final Map<String, dynamic> m = Map<String, dynamic>.from(raw);
-    final String id = (m['id'] ?? '').toString().trim();
+    final Map<String, dynamic> m = _v1MapOrNull(raw) ?? <String, dynamic>{};
+    final String id = m['id']?.toString().trim() ?? '';
     if (id.isEmpty) return null;
     DateTime? parseDate(Object? value) {
       if (value == null) return null;
@@ -379,28 +379,83 @@ class ActivityItem {
 
   static ActivityItem? fromJson(Object? raw) {
     if (raw is! Map) return null;
-    final String id = (raw['id'] ?? '').toString().trim();
-    final String type = (raw['type'] ?? '').toString().trim();
+    final Map<String, dynamic> m = Map<String, dynamic>.from(raw);
+    final String id = m['id']?.toString().trim() ?? '';
+    final String type = m['type']?.toString().trim() ?? '';
     if (id.isEmpty || type.isEmpty) return null;
-    final Object? when = raw['createdAt'];
+    final Object? when = m['createdAt'] ?? m['created_at'];
     final DateTime createdAt = when is num
         ? DateTime.fromMillisecondsSinceEpoch(when.toInt())
         : (DateTime.tryParse(when?.toString() ?? '') ?? DateTime.now());
     return ActivityItem(
       id: id,
       type: type,
-      category: (raw['category'] ?? 'social').toString(),
-      title: (raw['title'] ?? '').toString(),
-      body: (raw['body'] ?? '').toString(),
+      category: m['category']?.toString() ?? 'social',
+      title: m['title']?.toString() ?? '',
+      body: m['body']?.toString() ?? '',
       createdAt: createdAt,
-      handle: (raw['handle'] ?? '').toString(),
-      profileId: (raw['profileId'] ?? '').toString(),
-      threadId: (raw['threadId'] ?? '').toString(),
-      postId: (raw['postId'] ?? '').toString(),
-      friendRequestId: (raw['friendRequestId'] ?? '').toString(),
-      targetId: (raw['targetId'] ?? '').toString(),
-      incomingWave: raw['incomingWave'] == true,
-      resolved: raw['resolved'] == true,
+      handle: m['handle']?.toString() ?? '',
+      profileId: m['profileId']?.toString() ?? '',
+      threadId: m['threadId']?.toString() ?? '',
+      postId: m['postId']?.toString() ?? '',
+      friendRequestId: m['friendRequestId']?.toString() ?? '',
+      targetId: m['targetId']?.toString() ?? '',
+      incomingWave: m['incomingWave'] == true,
+      resolved: m['resolved'] == true,
+    );
+  }
+}
+
+/// v1.1: hardened cloud `waves` row parser shared across app versions.
+class Wave {
+  const Wave({
+    required this.id,
+    required this.fromUserId,
+    required this.fromName,
+    required this.fromHandle,
+    required this.toUserId,
+    required this.createdAt,
+  });
+
+  final String id;
+  final String fromUserId;
+  final String fromName;
+  final String fromHandle;
+  final String toUserId;
+  final DateTime createdAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'from_user_id': fromUserId,
+        'from_name': fromName,
+        'from_handle': fromHandle,
+        'to_user_id': toUserId,
+        'created_at': createdAt.millisecondsSinceEpoch,
+      };
+
+  static Wave? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final Map<String, dynamic> m = Map<String, dynamic>.from(raw);
+    final String id = m['id']?.toString().trim() ?? '';
+    final String from =
+        (m['from_user_id'] ?? m['fromUserId'] ?? m['from'] ?? '').toString().trim();
+    final String to =
+        (m['to_user_id'] ?? m['toUserId'] ?? m['to'] ?? '').toString().trim();
+    if (id.isEmpty || from.isEmpty || to.isEmpty) return null;
+    final Object? created = m['created_at'] ?? m['createdAt'];
+    DateTime createdAt = DateTime.now();
+    if (created is num) {
+      createdAt = DateTime.fromMillisecondsSinceEpoch(created.toInt());
+    } else if (created != null) {
+      createdAt = DateTime.tryParse(created.toString())?.toLocal() ?? createdAt;
+    }
+    return Wave(
+      id: id,
+      fromUserId: from,
+      fromName: (m['from_name'] ?? m['fromName'] ?? '').toString(),
+      fromHandle: (m['from_handle'] ?? m['fromHandle'] ?? '').toString(),
+      toUserId: to,
+      createdAt: createdAt,
     );
   }
 }
@@ -651,9 +706,10 @@ class StoryViewer {
 
   static StoryViewer? fromJson(Object? raw) {
     if (raw is! Map) return null;
-    final String id = (raw['id'] ?? raw['user_id'] ?? '').toString().trim();
+    final Map<String, dynamic> m = _v1MapOrNull(raw) ?? <String, dynamic>{};
+    final String id = (m['id'] ?? m['user_id'] ?? '').toString().trim();
     if (id.isEmpty) return null;
-    final Object? viewed = raw['viewed_at'] ?? raw['viewedAt'];
+    final Object? viewed = m['viewed_at'] ?? m['viewedAt'];
     DateTime? at;
     if (viewed is num) {
       at = DateTime.fromMillisecondsSinceEpoch(viewed.toInt());
@@ -662,9 +718,9 @@ class StoryViewer {
     }
     return StoryViewer(
       id: id,
-      handle: (raw['handle'] ?? '').toString().trim(),
-      name: (raw['name'] ?? raw['display_name'] ?? '').toString().trim(),
-      avatarUrl: (raw['avatar_url'] ?? raw['avatarUrl'] ?? '').toString().trim(),
+      handle: m['handle']?.toString().trim() ?? '',
+      name: (m['name'] ?? m['display_name'])?.toString().trim() ?? '',
+      avatarUrl: (m['avatar_url'] ?? m['avatarUrl'])?.toString().trim() ?? '',
       viewedAt: at,
     );
   }
@@ -708,6 +764,68 @@ class PulseStory {
   final String mood;
   final bool demo;
   final List<StoryViewer> viewers;
+
+  static PulseStory? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final Map<String, dynamic> m = Map<String, dynamic>.from(raw);
+    final String id = m['id']?.toString().trim() ?? '';
+    if (id.isEmpty) return null;
+    final Object? expiresRaw = m['expires_at'] ?? m['expiresAt'];
+    DateTime? expiresAt;
+    if (expiresRaw is num) {
+      expiresAt = DateTime.fromMillisecondsSinceEpoch(expiresRaw.toInt());
+    } else if (expiresRaw != null) {
+      expiresAt = DateTime.tryParse(expiresRaw.toString())?.toLocal();
+    }
+    final List<StoryViewer> viewers = <StoryViewer>[];
+    final Object? rawViewers = m['viewers'];
+    if (rawViewers is List) {
+      for (final Object? item in rawViewers) {
+        final StoryViewer? v = StoryViewer.fromJson(item);
+        if (v != null) viewers.add(v);
+      }
+    } else if (rawViewers is String && rawViewers.trim().startsWith('[')) {
+      try {
+        final Object? decoded = jsonDecode(rawViewers);
+        if (decoded is List) {
+          for (final Object? item in decoded) {
+            final StoryViewer? v = StoryViewer.fromJson(item);
+            if (v != null) viewers.add(v);
+          }
+        }
+      } catch (_) {}
+    }
+    final String caption = (m['caption'] ?? m['text'] ?? '').toString();
+    final Object? viewsRaw = m['views'] ?? m['views_count'];
+    final int views = viewsRaw is num
+        ? viewsRaw.toInt()
+        : int.tryParse(viewsRaw?.toString() ?? '') ?? 0;
+    final Object? accentRaw = m['accent'];
+    final int accent = accentRaw is num
+        ? accentRaw.toInt()
+        : (accentRaw?.toString().hashCode.abs() ?? id.hashCode.abs()) % 5;
+    return PulseStory(
+      id: id,
+      name: (m['name'] ?? m['author_name'] ?? 'Neighbour').toString(),
+      tag: (m['tag'] ?? m['mood'] ?? 'Live story').toString(),
+      title: (m['title'] ??
+              (caption.length > 42 ? '${caption.substring(0, 42)}…' : caption))
+          .toString(),
+      text: caption,
+      timeLabel: (m['timeLabel'] ?? m['time_label'] ?? 'just now').toString(),
+      accent: accent.abs(),
+      authorId: (m['author_id'] ?? m['authorId'] ?? '').toString(),
+      authorHandle: (m['author_handle'] ?? m['authorHandle'] ?? '').toString(),
+      imageUrl: (m['image_url'] ?? m['imageUrl'])?.toString(),
+      mediaUrl: (m['media_url'] ?? m['mediaUrl'])?.toString(),
+      photoBase64: (m['photo_base64'] ?? m['photoBase64'])?.toString(),
+      views: views,
+      expiresAt: expiresAt,
+      mood: (m['mood'] ?? '').toString(),
+      demo: m['demo'] == true || m['demo']?.toString() == 'true',
+      viewers: viewers,
+    );
+  }
 }
 
 /// v0.8.0: 60-character expiring status note.
@@ -756,13 +874,14 @@ class HangoutAttendee {
 
   static HangoutAttendee? fromJson(Object? raw) {
     if (raw is! Map) return null;
-    final String id = (raw['id'] ?? raw['user_id'] ?? '').toString().trim();
+    final Map<String, dynamic> m = _v1MapOrNull(raw) ?? <String, dynamic>{};
+    final String id = (m['id'] ?? m['user_id'] ?? '').toString().trim();
     if (id.isEmpty) return null;
     return HangoutAttendee(
       id: id,
-      handle: (raw['handle'] ?? '').toString().trim(),
-      name: (raw['name'] ?? raw['display_name'] ?? '').toString().trim(),
-      avatarUrl: (raw['avatar_url'] ?? raw['avatarUrl'] ?? '').toString().trim(),
+      handle: m['handle']?.toString().trim() ?? '',
+      name: (m['name'] ?? m['display_name'])?.toString().trim() ?? '',
+      avatarUrl: (m['avatar_url'] ?? m['avatarUrl'])?.toString().trim() ?? '',
     );
   }
 }
@@ -797,6 +916,53 @@ class HangoutDrop {
   bool hasAttendee(String userId) =>
       attendees.any((HangoutAttendee a) => a.id == userId);
   bool get isExpired => !expiresAt.isAfter(DateTime.now());
+
+  static HangoutDrop? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final Map<String, dynamic> m = Map<String, dynamic>.from(raw);
+    final String id = m['id']?.toString().trim() ?? '';
+    if (id.isEmpty) return null;
+    DateTime parseDate(Object? value, DateTime fallback) {
+      if (value is num) return DateTime.fromMillisecondsSinceEpoch(value.toInt());
+      return DateTime.tryParse(value?.toString() ?? '')?.toLocal() ?? fallback;
+    }
+    final DateTime now = DateTime.now();
+    final DateTime createdAt = parseDate(m['created_at'] ?? m['createdAt'], now);
+    final DateTime expiresAt = parseDate(
+      m['expires_at'] ?? m['expiresAt'],
+      createdAt.add(const Duration(hours: 6)),
+    );
+    final List<HangoutAttendee> attendees = <HangoutAttendee>[];
+    final Object? rawAttendees = m['attendees'];
+    if (rawAttendees is List) {
+      for (final Object? item in rawAttendees) {
+        final HangoutAttendee? a = HangoutAttendee.fromJson(item);
+        if (a != null) attendees.add(a);
+      }
+    } else if (rawAttendees is String && rawAttendees.trim().startsWith('[')) {
+      try {
+        final Object? decoded = jsonDecode(rawAttendees);
+        if (decoded is List) {
+          for (final Object? item in decoded) {
+            final HangoutAttendee? a = HangoutAttendee.fromJson(item);
+            if (a != null) attendees.add(a);
+          }
+        }
+      } catch (_) {}
+    }
+    return HangoutDrop(
+      id: id,
+      authorId: (m['author_id'] ?? m['authorId'] ?? '').toString(),
+      authorName: (m['author_name'] ?? m['authorName'] ?? 'Neighbour').toString(),
+      authorHandle: (m['author_handle'] ?? m['authorHandle'] ?? '').toString(),
+      title: m['title']?.toString() ?? '',
+      place: m['place']?.toString() ?? '',
+      note: m['note']?.toString() ?? '',
+      createdAt: createdAt,
+      expiresAt: expiresAt,
+      attendees: attendees,
+    );
+  }
 }
 
 /// v0.9.5: shared music track (Supabase `music_tracks` or local MP3).
@@ -867,9 +1033,10 @@ class MusicTrack {
 
   static MusicTrack? fromJson(Object? raw) {
     if (raw is! Map) return null;
-    final String id = (raw['id'] ?? '').toString().trim();
+    final Map<String, dynamic> r = _v1MapOrNull(raw) ?? <String, dynamic>{};
+    final String id = r['id']?.toString().trim() ?? '';
     if (id.isEmpty) return null;
-    final Object? created = raw['created_at'] ?? raw['createdAt'];
+    final Object? created = r['created_at'] ?? r['createdAt'];
     DateTime when = DateTime.now();
     if (created is num) {
       if (created.isFinite) {
@@ -878,7 +1045,7 @@ class MusicTrack {
     } else if (created != null) {
       when = DateTime.tryParse(created.toString())?.toLocal() ?? when;
     }
-    final Object? rawDuration = raw['duration_ms'];
+    final Object? rawDuration = r['duration_ms'] ?? r['durationMs'];
     int durationMs = 0;
     if (rawDuration is num) {
       if (rawDuration.isFinite) durationMs = rawDuration.toInt();
@@ -886,23 +1053,25 @@ class MusicTrack {
       final double? parsed = double.tryParse(rawDuration?.toString().trim() ?? '');
       if (parsed != null && parsed.isFinite) durationMs = parsed.toInt();
     }
+    bool flag(Object? value) => value == true || value?.toString().trim().toLowerCase() == 'true';
+    final String audio = (r['audio_url'] ?? r['audioUrl'] ?? r['url'] ?? r['public_url'] ?? '').toString();
     return MusicTrack(
       id: id,
-      title: (raw['title'] ?? 'Untitled').toString(),
-      artist: (raw['artist'] ?? 'Unknown artist').toString(),
-      audioUrl: (raw['audio_url'] ?? raw['audioUrl'] ?? raw['url'] ?? raw['public_url'] ?? '').toString(),
-      uploadedBy: (raw['uploaded_by'] ?? raw['uploadedBy'] ?? raw['user_id'] ?? '').toString(),
-      uploaderName: (raw['uploader_name'] ?? raw['uploaderName'] ?? '').toString(),
+      title: r['title']?.toString() ?? 'Untitled',
+      artist: r['artist']?.toString() ?? 'Unknown artist',
+      audioUrl: audio,
+      uploadedBy: (r['uploaded_by'] ?? r['uploadedBy'] ?? r['user_id'] ?? '').toString(),
+      uploaderName: (r['uploader_name'] ?? r['uploaderName'] ?? '').toString(),
       durationMs: durationMs,
       createdAt: when,
-      localPath: (raw['local_path'] ?? raw['localPath'] ?? '').toString(),
-      savedPath: (raw['saved_path'] ?? raw['savedPath'] ?? '').toString(),
-      isRadio: raw['is_radio'] == true || raw['isRadio'] == true,
-      isFullTrack: raw['is_full_track'] == true || raw['isFullTrack'] == true || raw['is_full_track'] == 'true',
-      isLive: raw['is_live'] == true || raw['isLive'] == true || raw['is_live'] == 'true' || raw['is_radio'] == true || raw['isRadio'] == true,
-      artworkUrl: (raw['artwork_url'] ?? raw['artworkUrl'] ?? '').toString(),
-      badge: (raw['badge'] ?? '').toString(),
-      downloadable: raw['downloadable'] == true || raw['downloadable'] == 'true',
+      localPath: (r['local_path'] ?? r['localPath'] ?? '').toString(),
+      savedPath: (r['saved_path'] ?? r['savedPath'] ?? '').toString(),
+      isRadio: flag(r['is_radio'] ?? r['isRadio']),
+      isFullTrack: flag(r['is_full_track'] ?? r['isFullTrack']),
+      isLive: flag(r['is_live'] ?? r['isLive']) || flag(r['is_radio'] ?? r['isRadio']),
+      artworkUrl: (r['artwork_url'] ?? r['artworkUrl'] ?? '').toString(),
+      badge: r['badge']?.toString() ?? '',
+      downloadable: flag(r['downloadable']),
     );
   }
 }
@@ -1098,6 +1267,90 @@ class CircleMessage {
   final Set<String> myReactions;
   DeliveryState delivery;
   int hops;
+
+  static CircleMessage? fromJson(
+    Object? raw, {
+    bool mine = false,
+    String selfId = '',
+  }) {
+    if (raw is! Map) return null;
+    final Map<String, dynamic> m = Map<String, dynamic>.from(raw);
+    final String id = m['id']?.toString().trim() ?? '';
+    if (id.isEmpty) return null;
+    final Object? created = m['created_at'] ?? m['createdAt'];
+    DateTime createdAt = DateTime.now();
+    if (created is num) {
+      createdAt = DateTime.fromMillisecondsSinceEpoch(created.toInt());
+    } else if (created != null) {
+      createdAt = DateTime.tryParse(created.toString())?.toLocal() ?? createdAt;
+    }
+    DateTime? parseOpt(Object? value) {
+      if (value is num) return DateTime.fromMillisecondsSinceEpoch(value.toInt());
+      if (value == null) return null;
+      return DateTime.tryParse(value.toString())?.toLocal();
+    }
+    final Map<String, int> reactions = <String, int>{};
+    final Object? rawReactions = m['reactions'];
+    if (rawReactions is Map) {
+      rawReactions.forEach((Object? key, Object? value) {
+        final String k = key?.toString() ?? '';
+        if (k.isEmpty) return;
+        reactions[k] = value is num
+            ? value.toInt()
+            : int.tryParse(value?.toString() ?? '') ?? 0;
+      });
+    } else if (rawReactions is String && rawReactions.trim().startsWith('{')) {
+      try {
+        final Object? decoded = jsonDecode(rawReactions);
+        if (decoded is Map) {
+          decoded.forEach((Object? key, Object? value) {
+            final String k = key?.toString() ?? '';
+            if (k.isEmpty) return;
+            reactions[k] = value is num
+                ? value.toInt()
+                : int.tryParse(value?.toString() ?? '') ?? 0;
+          });
+        }
+      } catch (_) {}
+    }
+    final Map<String, dynamic>? meta =
+        _v1MapOrNull(m['meta_json'] ?? m['metaJson']);
+    final String senderId = (m['sender_id'] ?? m['senderId'] ?? '').toString();
+    final String msgTypeRaw = (m['msg_type'] ?? m['msgType'] ?? 'text').toString().trim();
+    final Object? voice = m['voice_seconds'] ?? m['voiceSeconds'];
+    final Object? selfDestruct = m['self_destruct_seconds'] ?? m['selfDestructSeconds'];
+    final Object? audioMs = m['audio_duration_ms'] ?? m['audioDurationMs'];
+    return CircleMessage(
+      id: id,
+      senderId: senderId,
+      senderName: (m['sender_name'] ?? m['senderName'] ?? 'Neighbour').toString(),
+      text: (m['content'] ?? m['text'] ?? '').toString(),
+      createdAt: createdAt,
+      mine: mine || (selfId.isNotEmpty && senderId == selfId),
+      voiceSeconds: voice is num
+          ? voice.toInt()
+          : int.tryParse(voice?.toString() ?? ''),
+      delivery: DeliveryState.relayed,
+      hops: m['hops'] is num ? (m['hops'] as num).toInt() : 1,
+      selfDestructSeconds: selfDestruct is num
+          ? selfDestruct.toInt()
+          : int.tryParse(selfDestruct?.toString() ?? ''),
+      expiresAt: parseOpt(m['expires_at'] ?? m['expiresAt']),
+      editedAt: parseOpt(m['edited_at'] ?? m['editedAt']),
+      seenAt: parseOpt(m['seen_at'] ?? m['seenAt']),
+      imageUrl: (m['image_url'] ?? m['imageUrl'])?.toString(),
+      mediaUrl: (m['media_url'] ?? m['mediaUrl'])?.toString(),
+      audioUrl: (m['audio_url'] ?? m['audioUrl'])?.toString(),
+      audioDurationMs: audioMs is num
+          ? audioMs.toInt()
+          : int.tryParse(audioMs?.toString() ?? ''),
+      msgType: msgTypeRaw.isEmpty ? 'text' : msgTypeRaw,
+      metaJson: meta,
+      replyToId: (m['reply_to_id'] ?? m['replyToId'])?.toString(),
+      replyPreview: (m['reply_preview'] ?? m['replyPreview'])?.toString(),
+      reactions: reactions,
+    );
+  }
 }
 
 class CircleThread {
@@ -1706,7 +1959,10 @@ class PimpoController extends ChangeNotifier {
       _rollDailyDateIfNeeded();
       _stopBackgroundPoll();
       unawaited(NotificationService.showSyncActive(false));
+      unawaited(SupabaseService.refreshRealtimeAuth());
       SupabaseService.ensureRealtimeConnected();
+      SupabaseService.resubscribeRealtime();
+      unawaited(NotificationEngine.instance.resyncNow());
       final UserProfile? own = profiles[selfId];
       if (own != null) {
         own.realOnline = true;
@@ -2050,6 +2306,14 @@ class PimpoController extends ChangeNotifier {
     engine.isHiddenThread = _isHiddenThreadFor;
     engine.isBroadcastsUnsubscribed = () =>
         _broadcastsUnsubscribed || (profiles[selfId]?.broadcastsUnsubscribed ?? false);
+    engine.isHangoutMember = (String hangoutId) {
+      for (final HangoutDrop drop in hangoutDrops) {
+        if (drop.id == hangoutId) {
+          return drop.authorId == selfId || drop.hasAttendee(selfId);
+        }
+      }
+      return true;
+    };
     await engine.start(
       userId: selfId,
       displayName: identity.name,
@@ -3088,6 +3352,31 @@ class PimpoController extends ChangeNotifier {
           mood: mood.isEmpty ? old.mood : mood,
           viewers: nextViewers,
         );
+        if (old.authorId == selfId) {
+          final Set<String> oldViewerIds =
+              old.viewers.map((StoryViewer v) => v.id).toSet();
+          for (final StoryViewer viewer in nextViewers) {
+            if (viewer.id == selfId || oldViewerIds.contains(viewer.id)) continue;
+            final String actId = 'story_view_${old.id}_${viewer.id}';
+            if (activityFeed.any((ActivityItem a) => a.id == actId)) continue;
+            final String who = viewer.name.trim().isNotEmpty
+                ? viewer.name.trim()
+                : (viewer.handle.trim().isNotEmpty
+                    ? '@${viewer.handle.trim()}'
+                    : 'Someone');
+            _pushActivity(
+              id: actId,
+              type: 'story_view',
+              category: 'stories',
+              title: 'Story viewed',
+              body: '$who viewed your story',
+              handle: viewer.handle,
+              profileId: viewer.id,
+              targetId: old.id,
+              notify: false,
+            );
+          }
+        }
         return true;
       }
       return false;
@@ -3114,6 +3403,21 @@ class PimpoController extends ChangeNotifier {
         viewers: parsedViewers,
       ),
     );
+    final String authorId = _str(row['author_id']);
+    if (authorId.isNotEmpty && authorId != selfId) {
+      _pushActivity(
+        id: 'story_$id',
+        type: 'story',
+        category: 'stories',
+        title: 'New story from $authorName',
+        body: title,
+        handle: authorHandle,
+        profileId: authorId,
+        targetId: id,
+        createdAt: createdAt,
+        notify: false,
+      );
+    }
     return true;
   }
 
@@ -3287,9 +3591,32 @@ class PimpoController extends ChangeNotifier {
         old.authorName = authorName;
         old.authorHandle = authorHandle;
         old.expiresAt = expiresAt;
+        final Set<String> oldAttendeeIds =
+            old.attendees.map((HangoutAttendee a) => a.id).toSet();
         old.attendees
           ..clear()
           ..addAll(attendees);
+        for (final HangoutAttendee attendee in attendees) {
+          if (attendee.id == selfId || oldAttendeeIds.contains(attendee.id)) continue;
+          final String actId = 'hangout_join_${id}_${attendee.id}';
+          if (activityFeed.any((ActivityItem a) => a.id == actId)) continue;
+          final String who = attendee.name.trim().isNotEmpty
+              ? attendee.name.trim()
+              : (attendee.handle.trim().isNotEmpty
+                  ? '@${attendee.handle.trim()}'
+                  : 'Someone');
+          _pushActivity(
+            id: actId,
+            type: 'hangout_join',
+            category: 'hangouts',
+            title: "I'm In",
+            body: "$who joined ${old.title}",
+            handle: attendee.handle,
+            profileId: attendee.id,
+            targetId: id,
+            notify: false,
+          );
+        }
         return true;
       }
       hangoutDrops.insert(
@@ -3307,17 +3634,22 @@ class PimpoController extends ChangeNotifier {
           attendees: attendees,
         ),
       );
-      if (live && authorId != selfId && authorId.isNotEmpty) {
-        _pushActivity(
-          type: 'drop',
-          category: 'radar',
-          title: 'New Hangout Drop',
-          body: '$title · $place${note.isEmpty ? '' : ' · $note'}',
-          handle: authorHandle,
-          profileId: authorId,
-          postId: id,
-          targetId: id,
-        );
+      if (authorId != selfId && authorId.isNotEmpty) {
+        final String actId = 'hangout_$id';
+        if (!activityFeed.any((ActivityItem a) => a.id == actId)) {
+          _pushActivity(
+            id: actId,
+            type: 'hangout',
+            category: 'hangouts',
+            title: 'New Hangout Drop',
+            body: '$title · $place${note.isEmpty ? '' : ' · $note'}',
+            handle: authorHandle,
+            profileId: authorId,
+            postId: id,
+            targetId: id,
+            notify: false,
+          );
+        }
       }
       return true;
     }
@@ -3740,16 +4072,36 @@ class PimpoController extends ChangeNotifier {
       final String who = sender?.displayName.trim().isNotEmpty == true ? sender!.displayName.trim() : senderName;
       final String h = sender?.handle ?? '';
       final String preview = content.length > 80 ? '${content.substring(0, 80)}…' : content;
-      _pushActivity(
-        type: 'message',
-        category: 'messages',
-        title: 'New message from $who',
-        body: preview,
-        handle: h,
-        profileId: senderId,
-        threadId: thread.id,
-        targetId: id,
-      );
+      if (rowMsgType == 'dedication') {
+        final String trackTitle = _str(rowMeta?['title'], content).trim();
+        final String trackArtist = _str(rowMeta?['artist']).trim();
+        final String dedupeId = 'dedication_$id';
+        if (!activityFeed.any((ActivityItem a) => a.id == dedupeId)) {
+          _pushActivity(
+            id: dedupeId,
+            type: 'dedication',
+            category: 'music',
+            title: 'Song dedicated to you',
+            body: '$who dedicated $trackTitle${trackArtist.isEmpty ? '' : ' · $trackArtist'}',
+            handle: h,
+            profileId: senderId,
+            threadId: thread.id,
+            targetId: id,
+            notify: false,
+          );
+        }
+      } else {
+        _pushActivity(
+          type: 'message',
+          category: 'messages',
+          title: 'New message from $who',
+          body: preview,
+          handle: h,
+          profileId: senderId,
+          threadId: thread.id,
+          targetId: id,
+        );
+      }
     }
     return true;
   }
@@ -4961,6 +5313,16 @@ class PimpoController extends ChangeNotifier {
       'admin_notice',
       'radar_request',
       'call',
+      'story',
+      'story_view',
+      'story_react',
+      'dedication',
+      'hangout',
+      'hangout_join',
+      'hangout_chat',
+      'chill_room',
+      'music',
+      'walk_alert',
     };
     if (notify && _presenceMode != 'dnd' && !engineOwnedTypes.contains(type)) {
       unawaited(NotificationService.showActivity(
@@ -4972,6 +5334,187 @@ class PimpoController extends ChangeNotifier {
     }
     if (!_disposed) _notify();
     return item;
+  }
+
+  /// v1.1: public local activity push used by feature packs and services.
+  ActivityItem? pushLocalActivity({
+    String? id,
+    required String type,
+    required String category,
+    required String title,
+    required String body,
+    String handle = '',
+    String profileId = '',
+    String threadId = '',
+    String postId = '',
+    String targetId = '',
+    bool notify = false,
+  }) {
+    if (_disposed) return null;
+    return _pushActivity(
+      id: id,
+      type: type,
+      category: category,
+      title: title,
+      body: body,
+      handle: handle,
+      profileId: profileId,
+      threadId: threadId,
+      postId: postId,
+      targetId: targetId,
+      notify: notify,
+    );
+  }
+
+  /// v1.1: public activity-log helper for feature packs and services.
+  void logUserActivity(String eventType, String category, String summary) {
+    _logEvent(eventType, category, summary);
+  }
+
+  void recordMusicPlayed(MusicTrack track, {bool changed = false}) {
+    if (_disposed) return;
+    final String artist = track.artist.trim().isEmpty ? 'Pimpo' : track.artist.trim();
+    _logEvent(
+      changed ? 'music_change' : 'music_play',
+      'music',
+      '${changed ? 'Changed to' : 'Played'} ${track.title} — $artist',
+    );
+    _pushActivity(
+      type: 'music',
+      category: 'music',
+      title: changed ? 'Track changed' : 'Now playing',
+      body: '${track.title} · $artist',
+      targetId: track.id,
+      notify: false,
+    );
+  }
+
+  void recordChillRoomStarted({required String roomId, required String title}) {
+    if (_disposed) return;
+    final String cleanTitle = title.trim().isEmpty ? 'Chill room' : title.trim();
+    _logEvent('chill_room_start', 'music', 'Started live Chill Room: $cleanTitle');
+    _pushActivity(
+      id: 'chill_room_$roomId',
+      type: 'chill_room',
+      category: 'music',
+      title: 'Live Chill Room started',
+      body: cleanTitle,
+      targetId: roomId,
+      notify: false,
+    );
+  }
+
+  void recordSongDedicated(MusicTrack track, String friendId) {
+    if (_disposed) return;
+    final UserProfile? friend = profiles[friendId];
+    final String who = friend?.displayName.trim().isNotEmpty == true
+        ? friend!.displayName.trim()
+        : (friend?.handle.isNotEmpty == true ? '@${friend!.handle}' : 'a friend');
+    final String artist = track.artist.trim().isEmpty ? 'Pimpo' : track.artist.trim();
+    _logEvent('song_dedication', 'music', 'Dedicated ${track.title} to $who');
+    _pushActivity(
+      type: 'dedication',
+      category: 'music',
+      title: 'Song dedicated',
+      body: '${track.title} · $artist → $who',
+      handle: friend?.handle ?? '',
+      profileId: friendId,
+      targetId: track.id,
+      notify: false,
+    );
+  }
+
+  void recordPlaylistAdd(String playlistName, MusicTrack track) {
+    if (_disposed) return;
+    final String list = playlistName.trim().isEmpty ? 'Shared playlist' : playlistName.trim();
+    _logEvent('playlist_add', 'music', 'Added ${track.title} to $list');
+    _pushActivity(
+      type: 'music',
+      category: 'music',
+      title: 'Added to shared playlist',
+      body: '${track.title} → $list',
+      targetId: track.id,
+      notify: false,
+    );
+  }
+
+  void recordHangoutCreated(HangoutDrop drop) {
+    if (_disposed) return;
+    _logEvent('hangout_drop', 'social', 'Dropped a hangout: ${drop.title} at ${drop.place}');
+    _pushActivity(
+      id: 'hangout_${drop.id}',
+      type: 'hangout',
+      category: 'hangouts',
+      title: 'Hangout created',
+      body: '${drop.title} · ${drop.place}',
+      handle: drop.authorHandle,
+      targetId: drop.id,
+      notify: false,
+    );
+  }
+
+  void recordHangoutJoined(HangoutDrop drop, {bool joined = true}) {
+    if (_disposed) return;
+    _logEvent(
+      'hangout_join',
+      'social',
+      joined ? "I'm in: ${drop.title}" : 'Left hangout: ${drop.title}',
+    );
+    _pushActivity(
+      id: 'hangout_join_${drop.id}_${selfId}_${joined ? 'in' : 'out'}_${DateTime.now().millisecondsSinceEpoch}',
+      type: 'hangout_join',
+      category: 'hangouts',
+      title: joined ? "You're In" : 'Left hangout',
+      body: drop.title,
+      handle: drop.authorHandle,
+      profileId: drop.authorId,
+      targetId: drop.id,
+      notify: false,
+    );
+  }
+
+  void recordHangoutChat(HangoutDrop drop, String text) {
+    if (_disposed) return;
+    final String clean = text.trim();
+    final String preview = clean.length > 80 ? '${clean.substring(0, 80)}…' : clean;
+    _logEvent('hangout_chat', 'social', 'Hangout chat · ${drop.title}: $preview');
+    _pushActivity(
+      type: 'hangout_chat',
+      category: 'hangouts',
+      title: 'Hangout chat · ${drop.title}',
+      body: preview,
+      targetId: drop.id,
+      notify: false,
+    );
+  }
+
+  void recordCallActivity({
+    required String callId,
+    required String peerId,
+    required String peerName,
+    required bool video,
+    required bool missed,
+    bool logCloud = true,
+  }) {
+    if (_disposed) return;
+    final String media = video ? 'Video' : 'Audio';
+    final String who = peerName.trim().isEmpty ? 'neighbour' : peerName.trim();
+    if (logCloud) {
+      _logEvent(
+        missed ? 'call_missed' : 'call_placed',
+        'calls',
+        missed ? 'Missed $media call from $who' : 'Placed $media call to $who',
+      );
+    }
+    _pushActivity(
+      type: 'call',
+      category: 'calls',
+      title: missed ? 'Missed $media call' : '$media call placed',
+      body: who,
+      profileId: peerId,
+      targetId: callId,
+      notify: false,
+    );
   }
 
   void dismissActivity(String id) {
@@ -9121,6 +9664,18 @@ class PimpoController extends ChangeNotifier {
     _persistStories();
     _notify();
     _logEvent('story_create', 'social', 'Posted a Flash Story (${cleanTtl}min)');
+    _pushActivity(
+      id: 'story_$id',
+      type: 'story',
+      category: 'stories',
+      title: 'Story posted',
+      body: title,
+      targetId: id,
+      handle: handle,
+      profileId: selfId,
+      createdAt: now,
+      notify: false,
+    );
     final Map<String, dynamic> storyPayload = <String, dynamic>{
       'id': id,
       'author_id': selfId,
@@ -9317,7 +9872,7 @@ class PimpoController extends ChangeNotifier {
     hangoutDrops.insert(0, drop);
     _persistHangoutDrops();
     _notify();
-    _logEvent('hangout_drop', 'social', 'Dropped a hangout: $cleanTitle at $cleanPlace');
+    recordHangoutCreated(drop);
     final Map<String, dynamic> payload = <String, dynamic>{
       'id': drop.id,
       'author_id': drop.authorId,
@@ -9369,7 +9924,7 @@ class PimpoController extends ChangeNotifier {
     }
     _persistHangoutDrops();
     _notify();
-    _logEvent('hangout_join', 'social', joined ? 'Left hangout: ${drop.title}' : "I'm in: ${drop.title}");
+    recordHangoutJoined(drop, joined: !joined);
     final List<Map<String, dynamic>> attendeeMaps =
         drop.attendees.map((HangoutAttendee a) => a.toJson()).toList(growable: false);
     final bool ok = await SupabaseService.updateHangoutDropAttendees(drop.id, attendeeMaps);
@@ -9491,10 +10046,11 @@ class PimpoController extends ChangeNotifier {
   /// Ingests a `waves` row from initial sync or Realtime INSERT.
   bool _ingestCloudWave(Map<String, dynamic> row, {bool live = false}) {
     if (_bool(row['_deleted'], false)) return false;
-    final String id = _str(row['id']).trim();
-    final String from = _str(row['from_user_id']).trim();
-    final String to = _str(row['to_user_id']).trim();
-    if (id.isEmpty || from.isEmpty || to.isEmpty) return false;
+    final Wave? wave = Wave.fromJson(row);
+    if (wave == null) return false;
+    final String id = wave.id;
+    final String from = wave.fromUserId;
+    final String to = wave.toUserId;
     final bool incoming = to == selfId && from != selfId;
     final bool outgoing = from == selfId && to != selfId;
     if (!incoming && !outgoing) return false;
@@ -9502,9 +10058,9 @@ class PimpoController extends ChangeNotifier {
     if (outgoing && isBlocked(to)) return false;
     final String activityId = 'wave_$id';
     if (activityFeed.any((ActivityItem a) => a.id == activityId)) return false;
-    final String fromName = _str(row['from_name']).trim();
-    final String fromHandle = _str(row['from_handle']).trim();
-    final DateTime created = row['created_at'] == null ? DateTime.now() : _cloudDate(row['created_at']);
+    final String fromName = wave.fromName.trim();
+    final String fromHandle = wave.fromHandle.trim();
+    final DateTime created = wave.createdAt;
     if (incoming) {
       if (!profiles.containsKey(from)) {
         profiles[from] = UserProfile(
@@ -9647,6 +10203,25 @@ class PimpoController extends ChangeNotifier {
     );
     _persistStories();
     _notify();
+    _logEvent(
+      'story_view',
+      'social',
+      'Viewed ${old.name.trim().isEmpty ? 'a' : '@${old.authorHandle}'} story',
+    );
+    final String viewActId = 'story_viewed_${old.id}_$selfId';
+    if (!activityFeed.any((ActivityItem a) => a.id == viewActId)) {
+      _pushActivity(
+        id: viewActId,
+        type: 'story_view',
+        category: 'stories',
+        title: 'Story viewed',
+        body: old.title.trim().isEmpty ? 'Viewed a story' : old.title,
+        handle: old.authorHandle,
+        profileId: old.authorId,
+        targetId: old.id,
+        notify: false,
+      );
+    }
     if (!old.demo) {
       if (isNewViewer) unawaited(SupabaseService.incrementStoryViews(old.id));
       unawaited(

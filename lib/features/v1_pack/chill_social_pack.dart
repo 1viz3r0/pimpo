@@ -537,6 +537,10 @@ class V1ChillService extends ChangeNotifier {
     _lastHostSig = '${room.trackId}|${room.playing}';
     notifyListeners();
     await _upsertRoom(room);
+    c.recordChillRoomStarted(
+      roomId: room.id,
+      title: cur == null ? '${c.displayName} listening' : '${cur.title} · ${c.displayName}',
+    );
     return room;
   }
 
@@ -645,6 +649,7 @@ class V1ChillService extends ChangeNotifier {
     p.tracks.add(track);
     notifyListeners();
     await _upsertPlaylist(p);
+    _controller?.recordPlaylistAdd(p.name, track);
   }
 
   Future<void> removeTrackFromPlaylist(V1SharedPlaylist p, String trackId) async {
@@ -747,6 +752,9 @@ Future<bool> dedicateTrackToFriend(PimpoController controller, MusicTrack track,
       'cover': track.artworkUrl,
     },
   );
+  if (sent != null) {
+    controller.recordSongDedicated(track, friend.id);
+  }
   return sent != null;
 }
 

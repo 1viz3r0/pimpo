@@ -301,6 +301,22 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
     calls.isBlocked = widget.controller.isBlocked;
     calls.onIncomingCall = _handleIncomingCall;
     calls.onIncomingCancelled = _handleIncomingCancelled;
+    calls.onCallActivity = ({
+      required String callId,
+      required String peerId,
+      required String peerName,
+      required bool video,
+      required bool missed,
+    }) {
+      widget.controller.recordCallActivity(
+        callId: callId,
+        peerId: peerId,
+        peerName: peerName,
+        video: video,
+        missed: missed,
+        logCloud: false,
+      );
+    };
     calls.startListening(
       userId: widget.controller.selfId,
       displayName: widget.controller.identity.name,
@@ -338,6 +354,7 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
     V1SafetyService.instance.onLifecycle(state);
     widget.controller.onAppLifecycleChanged(state);
     if (state == AppLifecycleState.resumed) {
+      unawaited(_resumeSessionAndRealtime());
       final IncomingCall? pending = CallService.instance.pendingIncoming;
       if (pending != null && !_incomingDialogOpen) {
         if (widget.controller.isBlocked(pending.callerId)) {
@@ -346,6 +363,27 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
           _showIncomingCallDialog(pending);
         }
       }
+    }
+  }
+
+  /// v1.1: on resume, refresh an expiring session, push the fresh token into
+  /// Realtime, re-open subscriptions and run an immediate delta sync.
+  Future<void> _resumeSessionAndRealtime() async {
+    try {
+      final String? token = await SupabaseService.refreshRealtimeAuth();
+      if (token != null && token.isNotEmpty) {
+        try {
+          await SupabaseService.client?.realtime.setAuth(token);
+        } catch (_) {}
+      }
+      SupabaseService.ensureRealtimeConnected();
+      SupabaseService.resubscribeRealtime();
+      await NotificationEngine.instance.resyncNow();
+      if (widget.controller.isLoggedIn) {
+        await widget.controller.forceSync();
+      }
+    } catch (_) {
+      // Resume recovery is best-effort; the app keeps working offline.
     }
   }
 
@@ -506,9 +544,27 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
                 ),
               WalkMeHomeBanner(controller: c),
               Expanded(
-                child: ZeroCrashTabGuard(
-                  label: 'tab-$tab',
-                  child: _pages[tab]!,
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  transitionBuilder: (Widget child, Animation<double> animation) {
+                    final Animation<Offset> slide = Tween<Offset>(
+                      begin: const Offset(0.035, 0),
+                      end: Offset.zero,
+                    ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic));
+                    return FadeTransition(
+                      opacity: animation,
+                      child: SlideTransition(position: slide, child: child),
+                    );
+                  },
+                  child: KeyedSubtree(
+                    key: ValueKey<int>(tab),
+                    child: ZeroCrashTabGuard(
+                      label: 'tab-$tab',
+                      child: _pages[tab]!,
+                    ),
+                  ),
                 ),
               ),
               PimpoMiniPlayer(controller: c),
@@ -611,7 +667,25 @@ class _TopBar extends StatelessWidget {
       child: Row(
         children: <Widget>[
           const PimpoLogo(iconSize: 24),
-          const SizedBox(width: 7),
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: context.pCardAlt,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: context.pLine, width: 1),
+            ),
+            child: Text(
+              'v1.1',
+              style: context.pMono(
+                size: 8.5,
+                weight: FontWeight.w900,
+                color: context.pInk,
+                letterSpacing: 0.4,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
           Container(
             width: 8,
             height: 8,
@@ -623,7 +697,7 @@ class _TopBar extends StatelessWidget {
               border: Border.all(color: PimpoColors.mint, width: 1.6),
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           Expanded(
             child: Center(
               child: Row(
@@ -900,10 +974,10 @@ class _BottomNav extends StatelessWidget {
           height: 58,
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
-            color: dark ? const Color(0xFF141418) : const Color(0xFFFFFFFF),
+            color: dark ? const Color(0xFF13131A) : const Color(0xFFFFFFFF),
             borderRadius: BorderRadius.circular(28),
             border: Border.all(
-              color: dark ? const Color(0xFF26262E) : const Color(0xFF111111),
+              color: dark ? const Color(0xFF272733) : const Color(0xFF111111),
               width: dark ? 1.0 : 1.5,
             ),
             boxShadow: dark
@@ -933,6 +1007,7 @@ class _BottomNav extends StatelessWidget {
                       icon: _icons[i],
                       selected: controller.tabIndex == i,
                       badge: i == 1 ? unread : (i == 2 ? activity : 0),
+                      highlightDots: i == 1 || i == 2,
                       onTap: () => controller.selectTab(i),
                     ),
                   ),
@@ -952,6 +1027,7 @@ class _NavItem extends StatelessWidget {
     required this.selected,
     required this.badge,
     required this.onTap,
+    this.highlightDots = false,
   });
 
   final String label;
@@ -959,10 +1035,12 @@ class _NavItem extends StatelessWidget {
   final bool selected;
   final int badge;
   final VoidCallback onTap;
+  final bool highlightDots;
 
   @override
   Widget build(BuildContext context) {
     final Color tone = selected ? PimpoColors.cobalt : context.pMuted;
+    final bool dark = context.pDark;
     return InkWell(
       onTap: onTap,
       child: Column(
@@ -971,43 +1049,62 @@ class _NavItem extends StatelessWidget {
           Stack(
             clipBehavior: Clip.none,
             children: <Widget>[
-              Container(
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 240),
+                curve: Curves.easeOutCubic,
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
                 decoration: BoxDecoration(
                   color: selected
-                      ? PimpoColors.cobalt.withValues(alpha: context.pDark ? 0.22 : 0.1)
+                      ? (dark ? const Color(0xFF1C1C26) : const Color(0xFFF2F0EA))
                       : Colors.transparent,
                   borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: selected ? PimpoColors.cobalt.withValues(alpha: 0.45) : Colors.transparent,
+                    width: 1,
+                  ),
                 ),
-                child: Icon(icon, size: 19, color: tone),
+                child: AnimatedScale(
+                  duration: const Duration(milliseconds: 240),
+                  curve: Curves.easeOutCubic,
+                  scale: selected ? 1.08 : 1.0,
+                  child: Icon(icon, size: 19, color: tone),
+                ),
               ),
-              if (badge > 0)
+              if (highlightDots && badge > 0)
                 Positioned(
-                  right: -4,
-                  top: -4,
+                  right: -2,
+                  top: -2,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 3.5, vertical: 1),
+                    width: 8,
+                    height: 8,
                     decoration: BoxDecoration(
                       color: PimpoColors.vermilion,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      badge > 99 ? '99+' : '$badge',
-                      style: context.pMono(size: 6.5, weight: FontWeight.w900, color: Colors.white),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: dark ? const Color(0xFF13131A) : const Color(0xFFFFFFFF),
+                        width: 1.4,
+                      ),
+                      boxShadow: <BoxShadow>[
+                        BoxShadow(
+                          color: PimpoColors.vermilion.withValues(alpha: 0.55),
+                          blurRadius: 6,
+                        ),
+                      ],
                     ),
                   ),
                 ),
             ],
           ),
           const SizedBox(height: 2),
-          Text(
-            label.toUpperCase(),
+          AnimatedDefaultTextStyle(
+            duration: const Duration(milliseconds: 200),
             style: context.pMono(
               size: 7.5,
               weight: selected ? FontWeight.w900 : FontWeight.w700,
               color: tone,
               letterSpacing: 0.4,
             ),
+            child: Text(label.toUpperCase()),
           ),
         ],
       ),

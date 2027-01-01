@@ -192,7 +192,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
         final int presenceIndex = c.presenceMode == 'dnd' ? 1 : (c.presenceMode == 'offline' ? 2 : 0);
         return ListView(
           physics: const BouncingScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 26),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 26),
           children: <Widget>[
             Row(
               children: <Widget>[
@@ -673,7 +673,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
             const SizedBox(height: 10),
             Center(
               child: Text(
-                'PIMPO v${c.installedVersion}+31',
+                'PIMPO v${c.installedVersion}+32',
                 style: context.pMono(size: 8.5, color: context.pMuted),
               ),
             ),
@@ -685,7 +685,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
 }
 
 Future<void> _showAboutPimpoSheet(BuildContext context, String version) async {
-  final String cleanVersion = version.trim().isEmpty ? '1.0.5' : version.trim();
+  final String cleanVersion = version.trim().isEmpty ? '1.1.0' : version.trim();
   await showModalBottomSheet<void>(
     context: context,
     backgroundColor: Colors.transparent,

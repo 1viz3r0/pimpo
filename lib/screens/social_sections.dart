@@ -523,7 +523,7 @@ class StoriesRail extends StatelessWidget {
                 ),
                 child: Container(
                   decoration: BoxDecoration(
-                    color: context.pDark ? const Color(0xFF141418) : PimpoColors.highlighter,
+                    color: context.pDark ? const Color(0xFF13131A) : PimpoColors.highlighter,
                     border: context.pDark
                         ? Border.all(color: PimpoColors.highlighter, width: 1.5)
                         : null,

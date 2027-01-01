@@ -609,13 +609,13 @@ class _ChillScreenState extends State<ChillScreen> {
   }) {
     return BoxDecoration(
       color: active
-          ? (context.pDark ? const Color(0xFF1C1C22) : const Color(0xFFFFFFFF))
-          : (context.pDark ? const Color(0xFF141418) : context.pCard),
+          ? (context.pDark ? const Color(0xFF1C1C26) : const Color(0xFFFFFFFF))
+          : (context.pDark ? const Color(0xFF13131A) : context.pCard),
       borderRadius: BorderRadius.circular(radius),
       border: Border.all(
         color: active
             ? (context.pDark ? PimpoColors.mint : PimpoColors.cobalt)
-            : (context.pDark ? const Color(0xFF26262E) : context.pLine),
+            : (context.pDark ? const Color(0xFF272733) : context.pLine),
         width: 1,
       ),
     );
@@ -676,14 +676,14 @@ class _ChillScreenState extends State<ChillScreen> {
                   color: _tab == i
                       ? PimpoColors.cobalt
                       : (context.pDark
-                            ? const Color(0xFF141418)
+                            ? const Color(0xFF13131A)
                             : context.pCard),
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
                     color: _tab == i
                         ? PimpoColors.cobalt
                         : (context.pDark
-                              ? const Color(0xFF26262E)
+                              ? const Color(0xFF272733)
                               : context.pLine),
                   ),
                 ),
@@ -848,7 +848,7 @@ class _ChillScreenState extends State<ChillScreen> {
       physics: const AlwaysScrollableScrollPhysics(
         parent: BouncingScrollPhysics(),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
       children: <Widget>[
         _genreChipBar(context),
         const SizedBox(height: 10),
@@ -927,7 +927,7 @@ class _ChillScreenState extends State<ChillScreen> {
       physics: const AlwaysScrollableScrollPhysics(
         parent: BouncingScrollPhysics(),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
       children: <Widget>[
         _searchBar(context),
         const SizedBox(height: 8),
@@ -1002,47 +1002,53 @@ class _ChillScreenState extends State<ChillScreen> {
       physics: const AlwaysScrollableScrollPhysics(
         parent: BouncingScrollPhysics(),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
       children: <Widget>[
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: <Widget>[
-            V8PillButton(
-              label: 'Refresh Saved',
-              icon: Icons.refresh_rounded,
-              color: PimpoColors.mint,
-              height: 30,
-              fontSize: 9.5,
-              onTap: () => unawaited(DownloadService.instance.refresh()),
-            ),
-            V8PillButton(
-              label: 'Rescan Device',
-              icon: Icons.phone_android_rounded,
-              color: PimpoColors.cobalt,
-              filled: true,
-              height: 30,
-              fontSize: 9.5,
-              onTap: () => unawaited(_loadDeviceAudio()),
-            ),
-            V8PillButton(
-              label: 'Add File',
-              icon: Icons.add_rounded,
-              color: PimpoColors.violet,
-              height: 30,
-              fontSize: 9.5,
-              onTap: () => unawaited(_pickDeviceAudio()),
-            ),
-            if (downloads.isNotEmpty)
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          physics: const BouncingScrollPhysics(),
+          child: Row(
+            children: <Widget>[
               V8PillButton(
-                label: 'Clear All',
-                icon: Icons.delete_sweep_rounded,
-                color: PimpoColors.coral,
+                label: 'Refresh Saved',
+                icon: Icons.refresh_rounded,
+                color: PimpoColors.mint,
                 height: 30,
                 fontSize: 9.5,
-                onTap: () => unawaited(_clearDownloads()),
+                onTap: () => unawaited(DownloadService.instance.refresh()),
               ),
-          ],
+              const SizedBox(width: 6),
+              V8PillButton(
+                label: 'Rescan Device',
+                icon: Icons.phone_android_rounded,
+                color: PimpoColors.cobalt,
+                filled: true,
+                height: 30,
+                fontSize: 9.5,
+                onTap: () => unawaited(_loadDeviceAudio()),
+              ),
+              const SizedBox(width: 6),
+              V8PillButton(
+                label: 'Add File',
+                icon: Icons.add_rounded,
+                color: PimpoColors.violet,
+                height: 30,
+                fontSize: 9.5,
+                onTap: () => unawaited(_pickDeviceAudio()),
+              ),
+              if (downloads.isNotEmpty) ...<Widget>[
+                const SizedBox(width: 6),
+                V8PillButton(
+                  label: 'Clear All',
+                  icon: Icons.delete_sweep_rounded,
+                  color: PimpoColors.coral,
+                  height: 30,
+                  fontSize: 9.5,
+                  onTap: () => unawaited(_clearDownloads()),
+                ),
+              ],
+            ],
+          ),
         ),
         if (visible.isNotEmpty) ...<Widget>[
           const SizedBox(height: 10),
@@ -1187,7 +1193,7 @@ class _ChillScreenState extends State<ChillScreen> {
       physics: const AlwaysScrollableScrollPhysics(
         parent: BouncingScrollPhysics(),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 24),
       children: <Widget>[
         V1ChillPills(controller: widget.controller),
         const SizedBox(height: 12),
@@ -1358,7 +1364,7 @@ class _ChillScreenState extends State<ChillScreen> {
           return Column(
             children: <Widget>[
               Padding(
-                padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                 child: _tabSwitcher(context),
               ),
               const SizedBox(height: 4),
@@ -1458,7 +1464,7 @@ class _OnlineListenerCard extends StatelessWidget {
                           shape: BoxShape.circle,
                           border: Border.all(
                             color: context.pDark
-                                ? const Color(0xFF141418)
+                                ? const Color(0xFF13131A)
                                 : context.pCard,
                             width: 2,
                           ),

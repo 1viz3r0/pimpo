@@ -737,10 +737,10 @@ class ZinePolaroid extends StatelessWidget {
       height: height,
       padding: padding,
       decoration: BoxDecoration(
-        color: dark ? const Color(0xFF141418) : const Color(0xFFFFFFFF),
+        color: dark ? const Color(0xFF13131A) : const Color(0xFFFFFFFF),
         borderRadius: BorderRadius.circular(3),
         border: Border.all(
-          color: dark ? const Color(0xFF26262E) : PimpoColors.inkShadow,
+          color: dark ? const Color(0xFF272733) : PimpoColors.inkShadow,
           width: dark ? 1.0 : 2.0,
         ),
         boxShadow: dark
@@ -787,7 +787,7 @@ class ZineHighlighterCard extends StatelessWidget {
       height: height,
       padding: padding,
       decoration: BoxDecoration(
-        color: dark ? const Color(0xFF141418) : PimpoColors.highlighter,
+        color: dark ? const Color(0xFF13131A) : PimpoColors.highlighter,
         borderRadius: BorderRadius.circular(3),
         border: Border.all(
           color: dark ? const Color(0xFFFDE047) : PimpoColors.inkShadow,

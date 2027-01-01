@@ -153,7 +153,7 @@ class _ConsentBannerState extends State<ConsentBanner> {
     if (_loading || !_visible) return const SizedBox.shrink();
     final BoxDecoration card = context.pDark
         ? BoxDecoration(
-            color: const Color(0xFF141418),
+            color: const Color(0xFF13131A),
             borderRadius: BorderRadius.circular(18),
             border: Border.all(color: PimpoColors.cobalt.withValues(alpha: 0.55)),
             boxShadow: <BoxShadow>[
@@ -733,9 +733,10 @@ const List<_LegalDoc> _legalDocs = <_LegalDoc>[
   _LegalDoc(
     id: 'changes',
     title: 'Version & Change Log',
-    subtitle: 'What changed in Pimpo 1.0.5',
+    subtitle: 'What changed in Pimpo 1.1.0',
     icon: Icons.history_rounded,
     sections: <MapEntry<String, String>>[
+      MapEntry('Version 1.1.0', 'Obsidian Dark UI/UX overhaul, floating capsule dock and animated tab transitions, backward-compatible cross-version messaging and sync, all-activity notifications and upgraded Activity timeline with deep links, plus redirect-safe full-song download and local playback.'),
       MapEntry('Version 1.0.5', 'Full-length music engine wired live into Chill, real Music/Pimpo local downloads via MediaStore, swipeable mini-player with equalizer, Hero Now Playing sheet, seek/skip/shuffle/repeat, and aligned 4-tab UI.'),
       MapEntry('Version 1.0.4', 'Full-length music search priority, working seek slider, -10s/+10s, Next/Prev queue engine, shuffle/repeat, Up-Next reorder, offline downloads, and Android lock-screen media controls.'),
       MapEntry('Version 1.0.3', 'Fixed native channels (biometric, shake, widget, screen share), call FX, voice speed, swipe-to-reply, chill rooms, hangout ETA, dark-mode wipe, and compliance triggers.'),

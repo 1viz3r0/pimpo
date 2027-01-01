@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../features/v1_pack/chill_player_pro.dart';
 import 'app_state.dart';
+import 'stream_resolver.dart';
 
 /// Offline download store for full-length music tracks.
 ///
@@ -219,16 +220,20 @@ class DownloadService extends ChangeNotifier {
     try {
       final String url = track.audioUrl.trim();
       if (url.isEmpty) throw Exception('No audio URL');
+      final ResolvedStream resolved = await StreamResolver.resolve(url);
+      String finalUrl = resolved.finalUrl;
+      if (finalUrl.trim().isEmpty) finalUrl = url;
       final Directory dir = await _downloadsDir();
       target = File('${dir.path}/${safeFileName(track.id)}.mp3');
-      client = HttpClient();
-      client.connectionTimeout = const Duration(seconds: 15);
-      final HttpClientRequest request = await client.getUrl(Uri.parse(url));
-      request.headers.set(HttpHeaders.userAgentHeader, 'Pimpo/0.9.9');
+      client = StreamResolver.createClient();
+      final HttpClientRequest request = await client.getUrl(Uri.parse(finalUrl));
+      request.headers.set(HttpHeaders.userAgentHeader, StreamResolver.userAgent);
+      request.followRedirects = true;
+      request.maxRedirects = StreamResolver.maxRedirects;
       final HttpClientResponse response = await request.close().timeout(
-        const Duration(seconds: 30),
+        StreamResolver.responseTimeout,
       );
-      if (response.statusCode < 200 || response.statusCode >= 300) {
+      if (response.statusCode != 200) {
         throw Exception('Download failed (${response.statusCode})');
       }
       final int total = response.contentLength;
@@ -247,7 +252,10 @@ class DownloadService extends ChangeNotifier {
       await sink.flush();
       await sink.close();
       sink = null;
-      if (received <= 0) throw Exception('Empty file');
+      final int bytesLength = await target.length();
+      if (received <= 8192 || bytesLength <= 8192) {
+        throw Exception('Audio file too small');
+      }
       _progress[track.id] = 1;
       notifyListeners();
       String savedPath = '';
@@ -266,7 +274,7 @@ class DownloadService extends ChangeNotifier {
         id: track.id,
         title: track.title,
         artist: track.artist,
-        audioUrl: track.audioUrl,
+        audioUrl: finalUrl,
         uploadedBy: track.uploadedBy,
         uploaderName: track.uploaderName,
         durationMs: track.durationMs,

@@ -235,6 +235,7 @@ class _HangoutChatScreenState extends State<HangoutChatScreen> {
     } catch (_) {
       // Offline fallback: the message stays in the local room view.
     }
+    widget.controller.recordHangoutChat(_drop, text);
     if (mounted) setState(() => _sending = false);
   }
 

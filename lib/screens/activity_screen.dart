@@ -25,22 +25,58 @@ class ActivityScreen extends StatefulWidget {
 class _ActivityScreenState extends State<ActivityScreen> {
   int _filter = 0;
 
-  static const List<String> _filters = <String>['All', 'Social', 'Radar', 'Admin', 'Calls'];
+  static const List<_ActivityChip> _filters = <_ActivityChip>[
+    _ActivityChip('All', Icons.all_inclusive_rounded, PimpoColors.cobalt),
+    _ActivityChip('Stories', Icons.auto_awesome_rounded, PimpoColors.marigold),
+    _ActivityChip('Music', Icons.music_note_rounded, PimpoColors.violet),
+    _ActivityChip('Social', Icons.forum_rounded, PimpoColors.jade),
+    _ActivityChip('Hangouts', Icons.local_fire_department_rounded, PimpoColors.vermilion),
+    _ActivityChip('Calls', Icons.phone_in_talk_rounded, PimpoColors.mint),
+  ];
 
   void _openItem(ActivityItem item) {
     unawaited(openActivityItem(context, widget.controller, item));
   }
 
   bool _matches(ActivityItem item) {
+    final String category = item.category.trim().toLowerCase();
+    final String type = item.type.trim().toLowerCase();
     switch (_filter) {
       case 1:
-        return item.category == 'social';
+        return category == 'stories' ||
+            type == 'story' ||
+            type == 'story_view' ||
+            type == 'story_react';
       case 2:
-        return item.category == 'radar';
+        return category == 'music' ||
+            type == 'music' ||
+            type == 'dedication' ||
+            type == 'chill_room';
       case 3:
-        return item.category == 'admin';
+        return category == 'social' ||
+            category == 'messages' ||
+            category == 'radar' ||
+            category == 'admin' ||
+            type == 'message' ||
+            type == 'wave' ||
+            type == 'post' ||
+            type == 'reaction' ||
+            type == 'comment' ||
+            type == 'friend_request' ||
+            type == 'friend_accepted' ||
+            type == 'admin_notice' ||
+            type == 'radar_request' ||
+            type == 'radar_ping' ||
+            type == 'approval' ||
+            type == 'walk_alert';
       case 4:
-        return false;
+        return category == 'hangouts' ||
+            type == 'hangout' ||
+            type == 'hangout_join' ||
+            type == 'hangout_chat' ||
+            type == 'drop';
+      case 5:
+        return category == 'calls' || type == 'call' || type.startsWith('call');
       default:
         return true;
     }
@@ -56,30 +92,36 @@ class _ActivityScreenState extends State<ActivityScreen> {
           ..sort((ActivityItem a, ActivityItem b) => b.createdAt.compareTo(a.createdAt));
         final List<FriendRequest> requests = c.incomingRequests;
         final List<UserProfile> pending = c.pendingProfiles;
+        final bool showRequests = _filter == 0 || _filter == 3;
+        final bool showTimeline = items.isNotEmpty;
         return CustomScrollView(
           physics: const BouncingScrollPhysics(),
           slivers: <Widget>[
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Row(
                       children: <Widget>[
                         Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                          child: Row(
                             children: <Widget>[
-                              Row(
-                                children: <Widget>[
-                                  Container(width: 5, height: 20, color: PimpoColors.cobalt),
-                                  const SizedBox(width: 7),
-                                  Text(
-                                    'PIMPO // ACTIVITY',
-                                    style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
+                              Container(width: 5, height: 20, color: PimpoColors.cobalt),
+                              const SizedBox(width: 7),
+                              Flexible(
+                                child: Text(
+                                  'PIMPO // ACTIVITY',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: context.pMono(
+                                    size: 13,
+                                    weight: FontWeight.w900,
+                                    color: context.pInk,
+                                    letterSpacing: 1.1,
                                   ),
-                                ],
+                                ),
                               ),
                             ],
                           ),
@@ -87,18 +129,32 @@ class _ActivityScreenState extends State<ActivityScreen> {
                         PimpoBadge(
                           label: c.notificationsMuted ? 'DND' : 'LIVE',
                           color: c.notificationsMuted ? PimpoColors.marigold : PimpoColors.vermilion,
-                          icon: c.notificationsMuted ? Icons.do_not_disturb_on_rounded : Icons.notifications_active_rounded,
+                          icon: c.notificationsMuted
+                              ? Icons.do_not_disturb_on_rounded
+                              : Icons.notifications_active_rounded,
                         ),
                       ],
                     ),
                     const SizedBox(height: 12),
-                    PimpoSegmented(
-                      labels: _filters,
-                      selectedIndex: _filter,
-                      expand: true,
-                      onChanged: (int index) => setState(() => _filter = index),
+                    SizedBox(
+                      height: 36,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        physics: const BouncingScrollPhysics(),
+                        itemCount: _filters.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 8),
+                        itemBuilder: (BuildContext context, int index) {
+                          final _ActivityChip chip = _filters[index];
+                          final bool selected = _filter == index;
+                          return _CategoryChip(
+                            chip: chip,
+                            selected: selected,
+                            onTap: () => setState(() => _filter = index),
+                          );
+                        },
+                      ),
                     ),
-                    if (requests.isNotEmpty && _filter == 0) ...<Widget>[
+                    if (requests.isNotEmpty && showRequests) ...<Widget>[
                       const SizedBox(height: 14),
                       const V8SectionHeader(
                         title: 'Friend requests',
@@ -111,7 +167,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
                         const SizedBox(height: 7),
                       ],
                     ],
-                    if (c.isAdmin && _filter == 0 && pending.isNotEmpty) ...<Widget>[
+                    if (c.isAdmin && showRequests && pending.isNotEmpty) ...<Widget>[
                       const SizedBox(height: 14),
                       V8SectionHeader(
                         title: 'Pending approvals',
@@ -128,11 +184,11 @@ class _ActivityScreenState extends State<ActivityScreen> {
                         const SizedBox(height: 7),
                       ],
                     ],
-                    if (_filter != 4) ...<Widget>[
+                    if (showTimeline) ...<Widget>[
                       const SizedBox(height: 14),
                       V8SectionHeader(
                         title: 'Timeline',
-                        subtitle: _filter == 0 ? null : _filters[_filter],
+                        subtitle: _filter == 0 ? null : _filters[_filter].label,
                         accent: PimpoColors.vermilion,
                         icon: Icons.bolt_rounded,
                       ),
@@ -142,29 +198,12 @@ class _ActivityScreenState extends State<ActivityScreen> {
                 ),
               ),
             ),
-            if (_filter == 4)
+            if (showTimeline)
               SliverToBoxAdapter(
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 22),
-                  child: CallHistoryList(controller: c),
-                ),
-              )
-            else if (items.isEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 22),
-                  child: V8EmptyHint(
-                    icon: Icons.notifications_none_rounded,
-                    title: _filter == 0 ? 'Nothing yet' : 'No ${_filters[_filter]}',
-                  ),
-                ),
-              )
-            else
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 0, 14, 22),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
                   child: SeeMoreList(
-                    visibleCount: 5,
+                    visibleCount: 8,
                     spacing: 7,
                     children: <Widget>[
                       for (final ActivityItem item in items)
@@ -179,9 +218,86 @@ class _ActivityScreenState extends State<ActivityScreen> {
                   ),
                 ),
               ),
+            if (!showTimeline && _filter != 5)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 22),
+                  child: V8EmptyHint(
+                    icon: Icons.notifications_none_rounded,
+                    title: _filter == 0 ? 'Nothing yet' : 'No ${_filters[_filter].label}',
+                  ),
+                ),
+              ),
+            if (_filter == 5)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 22),
+                  child: CallHistoryList(controller: c),
+                ),
+              ),
           ],
         );
       },
+    );
+  }
+}
+
+class _ActivityChip {
+  const _ActivityChip(this.label, this.icon, this.color);
+
+  final String label;
+  final IconData icon;
+  final Color color;
+}
+
+class _CategoryChip extends StatelessWidget {
+  const _CategoryChip({
+    required this.chip,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final _ActivityChip chip;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color fg = selected ? Colors.white : context.pInk;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(999),
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            color: selected ? chip.color : context.pCardAlt,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: selected ? chip.color : context.pLine,
+              width: 1,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(chip.icon, size: 14, color: selected ? Colors.white : chip.color),
+              const SizedBox(width: 5),
+              Text(
+                chip.label,
+                style: context.pStyle(
+                  size: 11.5,
+                  weight: FontWeight.w800,
+                  color: fg,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -330,11 +446,29 @@ class _ActivityTileState extends State<_ActivityTile> {
       case 'wave':
         return (Icons.waving_hand_rounded, PimpoColors.vermilion);
       case 'call':
-        return (Icons.phone_in_talk_rounded, PimpoColors.jade);
+        return (Icons.phone_in_talk_rounded, PimpoColors.mint);
       case 'drop':
+      case 'hangout':
+      case 'hangout_join':
+      case 'hangout_chat':
         return (Icons.local_fire_department_rounded, PimpoColors.vermilion);
+      case 'story':
+      case 'story_view':
+      case 'story_react':
+        return (Icons.auto_awesome_rounded, PimpoColors.marigold);
+      case 'music':
+        return (Icons.music_note_rounded, PimpoColors.violet);
+      case 'dedication':
+        return (Icons.favorite_rounded, PimpoColors.vermilion);
+      case 'chill_room':
+        return (Icons.nightlife_rounded, PimpoColors.cobalt);
+      case 'walk_alert':
+        return (Icons.directions_walk_rounded, PimpoColors.marigold);
       case 'post':
         return (Icons.dynamic_feed_rounded, PimpoColors.cobalt);
+      case 'reaction':
+      case 'comment':
+        return (Icons.favorite_border_rounded, PimpoColors.vermilion);
       case 'admin_notice':
         return (Icons.campaign_rounded, PimpoColors.violet);
       case 'friend_request':

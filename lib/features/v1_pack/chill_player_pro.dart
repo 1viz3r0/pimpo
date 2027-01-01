@@ -45,7 +45,7 @@ class ChillPlayerService {
   );
 
   static const Map<String, String> _headers = <String, String>{
-    'User-Agent': 'Pimpo/1.0.5',
+    'User-Agent': 'Pimpo/1.1.0',
     'Accept': 'application/json',
   };
 

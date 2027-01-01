@@ -164,6 +164,13 @@ class CallService extends ChangeNotifier {
   void Function(IncomingCall call)? onIncomingCall;
   void Function(String callId)? onIncomingCancelled;
   bool Function(String userId)? isBlocked;
+  void Function({
+    required String callId,
+    required String peerId,
+    required String peerName,
+    required bool video,
+    required bool missed,
+  })? onCallActivity;
 
   bool _isBlocked(String userId) {
     try {
@@ -171,6 +178,50 @@ class CallService extends ChangeNotifier {
     } catch (_) {
       return false;
     }
+  }
+
+  void _notifyCallActivity({
+    required String callId,
+    required String peerId,
+    required String peerName,
+    required bool video,
+    required bool missed,
+  }) {
+    try {
+      onCallActivity?.call(
+        callId: callId,
+        peerId: peerId,
+        peerName: peerName,
+        video: video,
+        missed: missed,
+      );
+    } catch (_) {}
+  }
+
+  void _logCallPlaced({
+    required String callId,
+    required String peerId,
+    required String peerName,
+    required bool video,
+  }) {
+    final String media = video ? 'Video' : 'Audio';
+    final String who = peerName.trim().isEmpty ? 'a neighbour' : peerName.trim();
+    unawaited(
+      SupabaseService.logActivity(
+        eventType: 'call_placed',
+        category: 'calls',
+        summary: 'Placed $media call to $who',
+        userId: _userId,
+        handle: _selfHandle,
+      ).catchError((Object _) {}),
+    );
+    _notifyCallActivity(
+      callId: callId,
+      peerId: peerId,
+      peerName: peerName,
+      video: video,
+      missed: false,
+    );
   }
 
   /// v0.9.12: loads optional TURN relay config from `public.app_config`
@@ -1108,9 +1159,34 @@ class CallService extends ChangeNotifier {
             : (_logAnswered && started != null
                 ? DateTime.now().difference(started).inSeconds
                 : 0));
+    final String logPeerId = peerId ?? '';
+    final String logPeerName = peerName.trim().isEmpty
+        ? (pendingIncoming?.displayName ?? '')
+        : peerName;
+    final bool logVideo = isVideo;
     _logCallId = null;
     _logStartedAt = null;
     _logAnswered = false;
+    if (status == 'missed' || status == 'declined') {
+      final String media = logVideo ? 'Video' : 'Audio';
+      final String who = logPeerName.trim().isEmpty ? 'a neighbour' : logPeerName.trim();
+      unawaited(
+        SupabaseService.logActivity(
+          eventType: 'call_missed',
+          category: 'calls',
+          summary: 'Missed $media call from $who',
+          userId: _userId,
+          handle: _selfHandle,
+        ).catchError((Object _) {}),
+      );
+      _notifyCallActivity(
+        callId: id,
+        peerId: logPeerId,
+        peerName: logPeerName,
+        video: logVideo,
+        missed: true,
+      );
+    }
     unawaited(CallLogService.instance.markStatus(
       callId: id,
       status: status,
@@ -1221,6 +1297,12 @@ class CallService extends ChangeNotifier {
         callType: video ? 'video' : 'audio',
         participants: _participantIds(),
       ));
+      _logCallPlaced(
+        callId: id,
+        peerId: peerId,
+        peerName: peerName,
+        video: video,
+      );
       unawaited(Helper.setSpeakerphoneOn(speakerOn));
       return true;
     } catch (_) {
@@ -1351,6 +1433,12 @@ class CallService extends ChangeNotifier {
         callType: video ? 'video' : 'audio',
         participants: _participantIds(),
       ));
+      _logCallPlaced(
+        callId: id,
+        peerId: primary.id,
+        peerName: primary.name,
+        video: video,
+      );
       if (failed > 0) lastError = 'Could not reach $failed friend${failed == 1 ? '' : 's'}.';
       unawaited(Helper.setSpeakerphoneOn(speakerOn));
       notifyListeners();

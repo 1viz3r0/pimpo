@@ -9,7 +9,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'supabase_service.dart';
 
-const String appVersion = '1.0.5';
+const String appVersion = '1.1.0';
 
 class UpdateInfo {
   const UpdateInfo({
@@ -81,7 +81,7 @@ class UpdateChecker {
       final String clean = (value ?? '').trim();
       if (clean.isNotEmpty && clean != '0.0.0') return clean;
     } catch (_) {}
-    return '1.0.5';
+    return '1.1.0';
   }
 
   /// Returns the device's primary ABI from the native channel (arm64-v8a,
@@ -546,7 +546,7 @@ class UpdateChecker {
       messenger.showSnackBar(
         SnackBar(
           behavior: SnackBarBehavior.floating,
-          backgroundColor: const Color(0xFF141418),
+          backgroundColor: const Color(0xFF13131A),
           content: Row(
             children: <Widget>[
               const Icon(Icons.error_outline_rounded, size: 18, color: Color(0xFFF43F5E)),

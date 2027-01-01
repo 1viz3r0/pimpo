@@ -85,9 +85,9 @@ class _PimpoMiniPlayerState extends State<PimpoMiniPlayer> {
                   child: Container(
                     clipBehavior: Clip.antiAlias,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF141418),
+                      color: const Color(0xFF13131A),
                       borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: const Color(0xFF26262E)),
+                      border: Border.all(color: const Color(0xFF272733)),
                       boxShadow: <BoxShadow>[
                         BoxShadow(
                           color: Colors.black.withValues(alpha: 0.35),
@@ -247,7 +247,7 @@ class _PimpoMiniPlayerState extends State<PimpoMiniPlayer> {
                         LinearProgressIndicator(
                           value: live ? null : player.progress,
                           minHeight: 2.5,
-                          backgroundColor: const Color(0xFF26262E),
+                          backgroundColor: const Color(0xFF272733),
                           valueColor: AlwaysStoppedAnimation<Color>(accent),
                         ),
                       ],
@@ -296,7 +296,7 @@ class _AddToPlaylistSheet extends StatelessWidget {
     final String? result = await showDialog<String>(
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
-        backgroundColor: const Color(0xFF141418),
+        backgroundColor: const Color(0xFF13131A),
         title: const Text('Create Playlist', style: TextStyle(color: Color(0xFFEDEAE2), fontWeight: FontWeight.w900)),
         content: TextField(
           controller: name,
@@ -343,9 +343,9 @@ class _AddToPlaylistSheet extends StatelessWidget {
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
             constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.68),
             decoration: BoxDecoration(
-              color: const Color(0xFF141418),
+              color: const Color(0xFF13131A),
               borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: const Color(0xFF26262E)),
+              border: Border.all(color: const Color(0xFF272733)),
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -405,7 +405,7 @@ class _AddToPlaylistSheet extends StatelessWidget {
                       itemBuilder: (BuildContext context, int index) {
                         final PimpoPlaylist playlist = playlists[index];
                         return Material(
-                          color: const Color(0xFF1C1C22),
+                          color: const Color(0xFF1C1C26),
                           borderRadius: BorderRadius.circular(14),
                           child: InkWell(
                             borderRadius: BorderRadius.circular(14),

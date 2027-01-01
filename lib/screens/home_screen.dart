@@ -125,7 +125,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 slivers: <Widget>[
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
@@ -164,7 +164,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   if (posts.isEmpty)
                     const SliverToBoxAdapter(
                       child: Padding(
-                        padding: EdgeInsets.fromLTRB(14, 4, 14, 20),
+                        padding: EdgeInsets.fromLTRB(16, 4, 16, 20),
                         child: V8EmptyHint(
                           icon: Icons.waves_rounded,
                           title: 'No posts',
@@ -177,7 +177,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         children: <Widget>[
                           for (int index = 0; index < posts.length; index++)
                             Padding(
-                              padding: EdgeInsets.fromLTRB(14, 0, 14, index == posts.length - 1 ? 18 : 10),
+                              padding: EdgeInsets.fromLTRB(16, 0, 16, index == posts.length - 1 ? 18 : 10),
                               child: KeyedSubtree(
                                 key: _postKey(posts[index].id),
                                 child: _PostCard(
@@ -544,7 +544,7 @@ class _QuickDropTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: dark ? const Color(0xFF1C1C22) : context.pCardAlt,
+      color: dark ? const Color(0xFF1C1C26) : context.pCardAlt,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
