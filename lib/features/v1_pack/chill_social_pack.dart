@@ -12,6 +12,7 @@ import '../../core/theme.dart';
 import '../../core/track_cover_art.dart';
 import '../../core/v8_widgets.dart';
 import '../../core/widgets.dart';
+import 'chill_player_pro.dart';
 import 'motion_kit.dart';
 import 'safety_privacy_pack.dart';
 
@@ -1798,6 +1799,77 @@ Future<void> showChillTrackActions(BuildContext context, PimpoController control
                 ],
               ),
               const SizedBox(height: 10),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: V8PillButton(
+                      label: 'Play Next',
+                      icon: Icons.playlist_play_rounded,
+                      color: PimpoColors.cobalt,
+                      filled: true,
+                      height: 36,
+                      fontSize: 10.5,
+                      expand: true,
+                      onTap: () async {
+                        Navigator.of(sheetContext).pop();
+                        final bool ok = await ChillQueueController.instance
+                            .playNextTrack(track);
+                        if (context.mounted) {
+                          showPimpoToast(
+                            context,
+                            ok
+                                ? '${track.title} plays next.'
+                                : 'Could not add to Play Next.',
+                            coral: !ok,
+                          );
+                        }
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: V8PillButton(
+                      label: 'Add to Queue',
+                      icon: Icons.queue_music_rounded,
+                      color: PimpoColors.mint,
+                      height: 36,
+                      fontSize: 10.5,
+                      expand: true,
+                      onTap: () async {
+                        Navigator.of(sheetContext).pop();
+                        final bool ok = await ChillQueueController.instance
+                            .addToQueue(track);
+                        if (context.mounted) {
+                          showPimpoToast(
+                            context,
+                            ok
+                                ? '${track.title} added to queue.'
+                                : 'Already in the queue.',
+                            coral: !ok,
+                          );
+                        }
+                      },
+                    ),
+                  ),
+                ],
+              ),
+              if (ChillPlayerService.isPreviewTrack(track)) ...<Widget>[
+                const SizedBox(height: 8),
+                V8PillButton(
+                  label: 'Open Full Song',
+                  icon: Icons.open_in_new_rounded,
+                  color: PimpoColors.marigold,
+                  filled: true,
+                  height: 36,
+                  fontSize: 10.5,
+                  expand: true,
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    unawaited(openFullSongForTrack(track));
+                  },
+                ),
+              ],
+              const SizedBox(height: 8),
               V8PillButton(
                 label: 'Set as Profile Anthem',
                 icon: Icons.star_rounded,

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
@@ -11,6 +12,7 @@ import '../core/theme.dart';
 import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
+import '../features/v1_pack/chill_player_pro.dart';
 import 'chats_screen.dart';
 
 /// v0.9.5 @1vi Admin Console: separated cards for presence KPIs, user
@@ -300,6 +302,8 @@ class _AdminConsoleState extends State<AdminConsole> {
                 _systemCard(context, c),
                 const SizedBox(height: 12),
                 const _TurnSetupCard(),
+                const SizedBox(height: 12),
+                const _JamendoSetupCard(),
                 const SizedBox(height: 12),
                 _approvalsCard(context, c),
                 const SizedBox(height: 12),
@@ -1294,6 +1298,150 @@ class _TurnSetupCardState extends State<_TurnSetupCard> {
               label: _saving ? 'Saving…' : 'Save Relay',
               icon: Icons.save_rounded,
               color: PimpoColors.cobalt,
+              filled: true,
+              height: 34,
+              fontSize: 10,
+              expand: true,
+              onTap: _saving ? null : _save,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _JamendoSetupCard extends StatefulWidget {
+  const _JamendoSetupCard();
+
+  @override
+  State<_JamendoSetupCard> createState() => _JamendoSetupCardState();
+}
+
+class _JamendoSetupCardState extends State<_JamendoSetupCard> {
+  final TextEditingController _clientId = TextEditingController();
+  bool _loading = true;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _clientId.dispose();
+    super.dispose();
+  }
+
+  static String _extract(Object? raw) {
+    if (raw == null) return '';
+    if (raw is Map) {
+      return (raw['client_id'] ??
+              raw['clientId'] ??
+              raw['jamendo_client_id'] ??
+              raw['value'] ??
+              '')
+          .toString()
+          .trim();
+    }
+    final String text = raw.toString().trim();
+    if (text.startsWith('{')) {
+      try {
+        final Object? parsed = jsonDecode(text);
+        if (parsed is Map) return _extract(parsed);
+      } catch (_) {}
+    }
+    return text;
+  }
+
+  Future<void> _load() async {
+    final Map<String, dynamic>? cfg =
+        await SupabaseService.fetchAppConfig('jamendo_client_id');
+    if (!mounted) return;
+    if (cfg != null) {
+      _clientId.text = _extract(cfg);
+    }
+    setState(() => _loading = false);
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final String clientId = _clientId.text.trim();
+    final bool ok = await SupabaseService.upsertAppConfig(
+      'jamendo_client_id',
+      <String, dynamic>{'client_id': clientId},
+    );
+    ChillPlayerService.instance.invalidateConfigCache();
+    if (!mounted) return;
+    setState(() => _saving = false);
+    showPimpoToast(
+      context,
+      ok
+          ? (clientId.isEmpty
+                ? 'Optional full-track source disabled.'
+                : 'Full-track source connected.')
+          : 'Could not save full-track source.',
+      coral: !ok,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 11, 12, 12),
+      decoration: context.pZineCard(radius: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(
+                Icons.library_music_rounded,
+                size: 17,
+                color: PimpoColors.violet,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  'FULL-TRACK SOURCE (OPTIONAL)',
+                  style: context.pMono(
+                    size: 10,
+                    weight: FontWeight.w900,
+                    color: context.pInk,
+                    letterSpacing: 0.8,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Optional client ID for an extra full-length catalog. Other full-track sources stay enabled when left blank.',
+            style: context.pStyle(size: 9.5, color: context.pMuted, height: 1.3),
+          ),
+          const SizedBox(height: 10),
+          if (_loading)
+            Text(
+              'Loading full-track config…',
+              style: context.pMono(size: 9, color: context.pMuted),
+            )
+          else ...<Widget>[
+            TextField(
+              controller: _clientId,
+              decoration: const InputDecoration(
+                labelText: 'Jamendo Client ID',
+                hintText: 'Optional — leave blank to disable',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            V8PillButton(
+              label: _saving ? 'Saving…' : 'Save Full-Track Source',
+              icon: Icons.save_rounded,
+              color: PimpoColors.violet,
               filled: true,
               height: 34,
               fontSize: 10,

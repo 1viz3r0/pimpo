@@ -7,11 +7,13 @@ import 'package:path_provider/path_provider.dart';
 
 import 'app_state.dart';
 
-/// Offline download store for Chill Full Track / Archive MP3s.
+/// Offline download store for full-length music tracks.
 ///
 /// Files are saved to
-/// `getApplicationDocumentsDirectory()/pimpo_cache/downloads/<safeId>.mp3`
+/// `getApplicationDocumentsDirectory()/pimpo_cache/music/<safeId>.mp3`
 /// with metadata persisted in `downloads.json` next to the cache directory.
+/// The music folder is also scanned on load so manually copied audio files
+/// appear as Downloaded tracks with instant offline playback and seeking.
 class DownloadService extends ChangeNotifier {
   DownloadService._();
 
@@ -53,7 +55,7 @@ class DownloadService extends ChangeNotifier {
 
   Future<Directory> _downloadsDir() async {
     final Directory cache = await _cacheDir();
-    final Directory dir = Directory('${cache.path}/downloads');
+    final Directory dir = Directory('${cache.path}/music');
     if (!await dir.exists()) await dir.create(recursive: true);
     return dir;
   }
@@ -81,11 +83,22 @@ class DownloadService extends ChangeNotifier {
               final String path = track.localPath.trim();
               if (path.isEmpty) continue;
               if (!await File(path).exists()) continue;
+              track.isFullTrack = true;
+              track.isRadio = false;
+              track.isLive = false;
+              if (track.badge.trim().isEmpty ||
+                  track.badge.trim() == 'Downloads' ||
+                  track.badge.trim() == 'Archive' ||
+                  track.badge.trim() == 'Preview' ||
+                  track.badge.trim() == 'My Phone') {
+                track.badge = 'Downloaded';
+              }
               _downloads[track.id] = track;
             }
           }
         }
       }
+      await _scanMusicDir();
     } catch (_) {
       // Keep any in-memory downloads if metadata cannot be read.
     } finally {
@@ -94,6 +107,69 @@ class DownloadService extends ChangeNotifier {
       _loadFuture = null;
       notifyListeners();
     }
+  }
+
+  static bool _isAudioFile(String path) {
+    final String lower = path.toLowerCase();
+    return lower.endsWith('.mp3') ||
+        lower.endsWith('.m4a') ||
+        lower.endsWith('.aac') ||
+        lower.endsWith('.flac') ||
+        lower.endsWith('.wav') ||
+        lower.endsWith('.ogg');
+  }
+
+  Future<void> _scanMusicDir() async {
+    try {
+      final Directory dir = await _downloadsDir();
+      final Set<String> knownPaths = _downloads.values
+          .map((MusicTrack t) => t.localPath)
+          .toSet();
+      await for (final FileSystemEntity entity in dir.list()) {
+        if (entity is! File) continue;
+        final String path = entity.path;
+        if (!_isAudioFile(path)) continue;
+        if (knownPaths.contains(path)) continue;
+        final String fileName = path.split(Platform.pathSeparator).last;
+        final String stem = fileName.replaceFirst(
+          RegExp(r'\.(mp3|m4a|aac|flac|wav|ogg)$', caseSensitive: false),
+          '',
+        );
+        final List<String> parts = stem.split(' - ');
+        final String title = parts.length > 1
+            ? parts.sublist(1).join(' - ').trim()
+            : stem.trim();
+        final String artist = parts.length > 1 ? parts.first.trim() : 'Offline';
+        if (stem.trim().isEmpty) continue;
+        String id = 'downloaded_${safeFileName(stem)}';
+        int suffix = 1;
+        while (_downloads.containsKey(id)) {
+          id = 'downloaded_${safeFileName(stem)}_${suffix++}';
+        }
+        final MusicTrack track = MusicTrack(
+          id: id,
+          title: title.isEmpty ? 'Offline track' : title,
+          artist: artist.isEmpty ? 'Offline' : artist,
+          audioUrl: '',
+          localPath: path,
+          badge: 'Downloaded',
+          isFullTrack: true,
+          downloadable: true,
+          createdAt: await entity.lastModified(),
+        );
+        _downloads[id] = track;
+        knownPaths.add(path);
+      }
+    } catch (_) {
+      // Empty or unreadable music folder keeps existing downloads.
+    }
+  }
+
+  /// Re-scans `pimpo_cache/music/` so offline files are always listed.
+  Future<void> refresh() async {
+    await load();
+    await _scanMusicDir();
+    notifyListeners();
   }
 
   Future<void> _save() async {
@@ -168,8 +244,10 @@ class DownloadService extends ChangeNotifier {
         createdAt: track.createdAt,
         localPath: target.path,
         isRadio: false,
+        isFullTrack: true,
+        isLive: false,
         artworkUrl: track.artworkUrl,
-        badge: track.badge.isEmpty ? 'Downloads' : track.badge,
+        badge: 'Downloaded',
         downloadable: true,
       );
       _downloads[track.id] = saved;
@@ -199,6 +277,20 @@ class DownloadService extends ChangeNotifier {
       final File file = File(track.localPath);
       if (await file.exists()) await file.delete();
     } catch (_) {}
+    await _save();
+    notifyListeners();
+  }
+
+  Future<void> clearAll() async {
+    await load();
+    final List<MusicTrack> all = _downloads.values.toList();
+    _downloads.clear();
+    for (final MusicTrack track in all) {
+      try {
+        final File file = File(track.localPath);
+        if (await file.exists()) await file.delete();
+      } catch (_) {}
+    }
     await _save();
     notifyListeners();
   }

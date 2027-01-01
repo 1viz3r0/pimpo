@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart' hide RepeatMode;
 
+import '../features/v1_pack/chill_player_pro.dart';
 import 'app_state.dart';
 import 'music_player_service.dart';
 import 'playlist_service.dart';
@@ -10,10 +11,10 @@ import 'v8_widgets.dart';
 import 'widgets.dart';
 
 String _fmtDuration(Duration value) {
-  final int total = value.inSeconds;
+  final int total = value.inSeconds < 0 ? 0 : value.inSeconds;
   final int minutes = total ~/ 60;
   final int seconds = total % 60;
-  return '$minutes:${seconds.toString().padLeft(2, '0')}';
+  return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
 }
 
 /// Floating Spotify-style mini-player that sits above the capsule dock.
@@ -30,6 +31,7 @@ class PimpoMiniPlayer extends StatelessWidget {
       builder: (BuildContext context, Widget? _) {
         final MusicTrack? track = player.current;
         if (track == null) return const SizedBox.shrink();
+        final bool live = track.isLiveStream;
         return Padding(
           padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
           child: Material(
@@ -63,7 +65,7 @@ class PimpoMiniPlayer extends StatelessWidget {
                             title: track.title,
                             size: 40,
                             radius: 10,
-                            isRadio: track.isRadio,
+                            isRadio: live,
                           ),
                           const SizedBox(width: 9),
                           Expanded(
@@ -72,7 +74,7 @@ class PimpoMiniPlayer extends StatelessWidget {
                               children: <Widget>[
                                 Row(
                                   children: <Widget>[
-                                    if (track.isRadio) ...<Widget>[
+                                    if (live) ...<Widget>[
                                       Container(
                                         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                                         decoration: BoxDecoration(
@@ -107,7 +109,7 @@ class PimpoMiniPlayer extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 1),
                                 Text(
-                                  track.isRadio ? '24/7 Radio · ${track.artist}' : track.artist,
+                                  live ? 'Live Radio · ${track.artist}' : track.artist,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -149,11 +151,11 @@ class PimpoMiniPlayer extends StatelessWidget {
                       ),
                     ),
                     LinearProgressIndicator(
-                      value: track.isRadio ? null : player.progress,
+                      value: live ? null : player.progress,
                       minHeight: 2.5,
                       backgroundColor: const Color(0xFF26262E),
                       valueColor: AlwaysStoppedAnimation<Color>(
-                        track.isRadio ? const Color(0xFFF43F5E) : const Color(0xFF22C55E),
+                        live ? const Color(0xFFF43F5E) : const Color(0xFF22C55E),
                       ),
                     ),
                   ],
@@ -235,6 +237,9 @@ class _NowPlayingSheet extends StatelessWidget {
           listenable: player,
           builder: (BuildContext context, Widget? _) {
             final MusicTrack? track = player.current;
+            final bool isLive = track != null && ChillPlayerService.isLiveTrack(track);
+            final bool isPreview =
+                track != null && ChillPlayerService.isPreviewTrack(track);
             final Duration total = player.duration > Duration.zero
                 ? player.duration
                 : Duration(milliseconds: track?.durationMs ?? 0);
@@ -286,27 +291,48 @@ class _NowPlayingSheet extends StatelessWidget {
                             title: track?.title ?? 'Now Playing',
                             size: 200,
                             radius: 20,
-                            isRadio: track?.isRadio ?? false,
+                            isRadio: isLive,
                             iconSize: 88,
                           ),
                         ),
                       ),
                       const SizedBox(height: 18),
-                      if (track?.isRadio ?? false) ...<Widget>[
+                      if (isLive) ...<Widget>[
                         Center(
                           child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                             decoration: BoxDecoration(
                               color: const Color(0xFFF43F5E),
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: const Text(
-                              'LIVE · 24/7 RADIO',
+                              'LIVE',
                               style: TextStyle(
                                 color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w900,
+                                letterSpacing: 1.2,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                      ] else if (isPreview) ...<Widget>[
+                        Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFF59E0B).withValues(alpha: 0.18),
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(color: const Color(0xFFF59E0B)),
+                            ),
+                            child: const Text(
+                              '30s Preview',
+                              style: TextStyle(
+                                color: Color(0xFFF59E0B),
                                 fontSize: 9,
                                 fontWeight: FontWeight.w900,
-                                letterSpacing: 1.0,
+                                letterSpacing: 0.8,
                               ),
                             ),
                           ),
@@ -329,7 +355,7 @@ class _NowPlayingSheet extends StatelessWidget {
                         style: const TextStyle(color: muted, fontSize: 12, fontWeight: FontWeight.w600),
                       ),
                       const SizedBox(height: 16),
-                      if (track?.isRadio ?? false)
+                      if (isLive)
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                           decoration: BoxDecoration(
@@ -337,13 +363,28 @@ class _NowPlayingSheet extends StatelessWidget {
                             borderRadius: BorderRadius.circular(12),
                             border: Border.all(color: line),
                           ),
-                          child: const Row(
+                          child: Row(
                             mainAxisAlignment: MainAxisAlignment.center,
                             children: <Widget>[
-                              Icon(Icons.sensors_rounded, size: 15, color: Color(0xFFF43F5E)),
-                              SizedBox(width: 6),
-                              Text(
-                                'Live stream · seek disabled',
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF43F5E),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: const Text(
+                                  'LIVE',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 8,
+                                    fontWeight: FontWeight.w900,
+                                    letterSpacing: 0.8,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 7),
+                              const Text(
+                                'Live Radio · 24/7 stream',
                                 style: TextStyle(color: muted, fontSize: 10.5, fontWeight: FontWeight.w700),
                               ),
                             ],
@@ -384,18 +425,20 @@ class _NowPlayingSheet extends StatelessWidget {
                         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                         children: <Widget>[
                           IconButton(
-                            tooltip: 'Shuffle',
-                            iconSize: 22,
-                            color: player.shuffle ? const Color(0xFF22C55E) : muted,
-                            onPressed: player.toggleShuffle,
-                            icon: const Icon(Icons.shuffle_rounded),
-                          ),
-                          IconButton(
                             tooltip: 'Previous',
                             iconSize: 30,
                             color: ink,
                             onPressed: () => unawaited(player.previous()),
                             icon: const Icon(Icons.skip_previous_rounded),
+                          ),
+                          IconButton(
+                            tooltip: '-10s',
+                            iconSize: 26,
+                            color: isLive || track == null ? muted : ink,
+                            onPressed: isLive || track == null
+                                ? null
+                                : () => unawaited(player.skipBy(-10)),
+                            icon: const Icon(Icons.replay_10_rounded),
                           ),
                           GestureDetector(
                             onTap: () => unawaited(player.togglePlayPause()),
@@ -414,11 +457,32 @@ class _NowPlayingSheet extends StatelessWidget {
                             ),
                           ),
                           IconButton(
+                            tooltip: '+10s',
+                            iconSize: 26,
+                            color: isLive || track == null ? muted : ink,
+                            onPressed: isLive || track == null
+                                ? null
+                                : () => unawaited(player.skipBy(10)),
+                            icon: const Icon(Icons.forward_10_rounded),
+                          ),
+                          IconButton(
                             tooltip: 'Next',
                             iconSize: 30,
                             color: ink,
                             onPressed: () => unawaited(player.next()),
                             icon: const Icon(Icons.skip_next_rounded),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: <Widget>[
+                          IconButton(
+                            tooltip: 'Shuffle',
+                            iconSize: 22,
+                            color: player.shuffle ? const Color(0xFF22C55E) : muted,
+                            onPressed: player.toggleShuffle,
+                            icon: const Icon(Icons.shuffle_rounded),
                           ),
                           IconButton(
                             tooltip: 'Repeat',
@@ -431,6 +495,48 @@ class _NowPlayingSheet extends StatelessWidget {
                                   : Icons.repeat_rounded,
                             ),
                           ),
+                          const Spacer(),
+                          V8PillButton(
+                            label: 'Up Next · ${player.queue.length}',
+                            icon: Icons.queue_music_rounded,
+                            color: const Color(0xFF22C55E),
+                            filled: true,
+                            height: 32,
+                            fontSize: 9.5,
+                            onTap: () => unawaited(showChillQueueSheet(context)),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: <Widget>[
+                          const Text(
+                            'SPEED',
+                            style: TextStyle(
+                              color: muted,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.8,
+                            ),
+                          ),
+                          const Spacer(),
+                          for (final double rate in const <double>[0.75, 1, 1.25, 1.5])
+                            Padding(
+                              padding: const EdgeInsets.only(left: 5),
+                              child: V8PillButton(
+                                label: rate == rate.roundToDouble()
+                                    ? '${rate.toInt()}x'
+                                    : '${rate}x',
+                                color: (player.playbackSpeed - rate).abs() < 0.01
+                                    ? const Color(0xFF22C55E)
+                                    : muted,
+                                filled: (player.playbackSpeed - rate).abs() < 0.01,
+                                height: 27,
+                                fontSize: 9,
+                                onTap: () =>
+                                    unawaited(player.setPlaybackSpeed(rate)),
+                              ),
+                            ),
                         ],
                       ),
                       if (player.error != null) ...<Widget>[
@@ -482,6 +588,19 @@ class _NowPlayingSheet extends StatelessWidget {
                             ? null
                             : () => unawaited(showAddToPlaylistSheet(context, track)),
                       ),
+                      if (isPreview) ...<Widget>[
+                        const SizedBox(height: 8),
+                        V8PillButton(
+                          label: 'Open Full Song',
+                          icon: Icons.open_in_new_rounded,
+                          color: const Color(0xFFF59E0B),
+                          filled: true,
+                          height: 38,
+                          fontSize: 10,
+                          expand: true,
+                          onTap: () => unawaited(openFullSongForTrack(track)),
+                        ),
+                      ],
                       const SizedBox(height: 18),
                       Row(
                         children: <Widget>[
@@ -495,6 +614,13 @@ class _NowPlayingSheet extends StatelessWidget {
                             style: const TextStyle(color: muted, fontSize: 10, fontWeight: FontWeight.w700),
                           ),
                           const Spacer(),
+                          GestureDetector(
+                            onTap: () => unawaited(showChillQueueSheet(context)),
+                            child: const Padding(
+                              padding: EdgeInsets.only(right: 10),
+                              child: Icon(Icons.reorder_rounded, size: 18, color: muted),
+                            ),
+                          ),
                           GestureDetector(
                             onTap: () => unawaited(player.refreshLibrary()),
                             child: const Icon(Icons.refresh_rounded, size: 18, color: muted),
@@ -524,7 +650,7 @@ class _NowPlayingSheet extends StatelessWidget {
                               track: player.queue[i],
                               active: track?.id == player.queue[i].id,
                               playing: player.playing,
-                              onTap: () => unawaited(player.playTrack(player.queue[i])),
+                              onTap: () => unawaited(player.jumpToQueueIndex(i)),
                               onUpload: player.queue[i].isLocal
                                   ? () => unawaited(player.uploadTrack(player.queue[i]))
                                   : null,
@@ -575,9 +701,9 @@ class _QueueTile extends StatelessWidget {
             Icon(
               active && playing
                   ? Icons.graphic_eq_rounded
-                  : (track.isRadio ? Icons.radio_rounded : Icons.music_note_rounded),
+                  : (track.isLiveStream ? Icons.radio_rounded : Icons.music_note_rounded),
               size: 17,
-              color: track.isRadio
+              color: track.isLiveStream
                   ? const Color(0xFFF43F5E)
                   : (active ? const Color(0xFF22C55E) : const Color(0xFFA1A1AA)),
             ),
@@ -597,7 +723,7 @@ class _QueueTile extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    '${track.artist}${track.isLocal ? ' · LOCAL' : (track.isRadio ? ' · LIVE' : '')}',
+                    '${track.artist}${track.isLocal ? ' · LOCAL' : (track.isLiveStream ? ' · LIVE' : '')}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 9),

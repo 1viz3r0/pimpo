@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../core/app_state.dart';
-import '../core/chill_service.dart';
 import '../core/download_service.dart';
 import '../core/music_player_service.dart';
 import '../core/music_widgets.dart';
@@ -15,11 +14,12 @@ import '../core/track_cover_art.dart';
 import '../core/user_profile_sheet.dart';
 import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
+import '../features/v1_pack/chill_player_pro.dart';
 import '../features/v1_pack/chill_social_pack.dart';
 import '../features/v1_pack/motion_kit.dart';
 
-/// Pimpo Chill: multi-library music hub with Discover, Live Radio, My Phone,
-/// Downloads and Playlists. Zero third-party brand names in the UI.
+/// Pimpo Chill: multi-library music hub with Discover, Live Radio, On Device,
+/// Downloaded and Playlists. Zero third-party brand names in the UI.
 class ChillScreen extends StatefulWidget {
   const ChillScreen({super.key, required this.controller});
 
@@ -37,8 +37,8 @@ class _ChillScreenState extends State<ChillScreen> {
     'English',
     'Bollywood',
     'Lo-Fi',
-    'My Phone',
-    'Downloads',
+    'On Device',
+    'Downloaded',
     'Playlists',
   ];
 
@@ -56,8 +56,9 @@ class _ChillScreenState extends State<ChillScreen> {
   String _query = '';
   List<MusicTrack> _discover = <MusicTrack>[];
   List<MusicTrack> _searchResults = <MusicTrack>[];
-  List<MusicTrack> _stations = ChillService.fallbackStations;
+  List<MusicTrack> _stations = ChillPlayerService.fallbackStations;
   List<MusicTrack> _deviceTracks = <MusicTrack>[];
+  bool _includePreviews = false;
   bool _loadingDiscover = true;
   bool _loadingSearch = false;
   bool _loadingRadio = true;
@@ -113,7 +114,8 @@ class _ChillScreenState extends State<ChillScreen> {
       _discoverError = null;
     });
     try {
-      final List<MusicTrack> tracks = await ChillService.discover(_activeChip);
+      final List<MusicTrack> tracks = await ChillPlayerService.instance
+          .discover(_activeChip, includePreviews: _includePreviews);
       if (!mounted) return;
       setState(() {
         _discover = tracks;
@@ -136,9 +138,8 @@ class _ChillScreenState extends State<ChillScreen> {
       _radioError = null;
     });
     try {
-      final List<MusicTrack> stations = await ChillService.fetchRadioStations(
-        _radioChipForFilter,
-      );
+      final List<MusicTrack> stations = await ChillPlayerService.instance
+          .radioStations(_radioChipForFilter);
       if (!mounted) return;
       setState(() {
         _stations = stations;
@@ -159,7 +160,8 @@ class _ChillScreenState extends State<ChillScreen> {
       _loadingDevice = true;
     });
     if (requestPermission) await _ensureAudioPermission();
-    final List<MusicTrack> tracks = await ChillService.scanDeviceAudio();
+    final List<MusicTrack> tracks =
+        await ChillPlayerService.instance.scanDeviceAudio();
     if (!mounted) return;
     setState(() {
       _deviceTracks = tracks;
@@ -222,71 +224,16 @@ class _ChillScreenState extends State<ChillScreen> {
     }
   }
 
-  /// Queries every source in parallel (full tracks, archive, previews, live
-  /// radio, phone audio and offline downloads) with a 6s ceiling per source
-  /// and merges everything into ONE unified list: downloads & full tracks
-  /// first, then archive, live radio, phone audio and previews.
+  /// Queries all full-length sources in parallel through the pro engine and
+  /// returns one white-label list sorted: Downloaded/Full Tracks, Live Radio,
+  /// then optional 30s Previews.
   Future<List<MusicTrack>> _searchEverything(String q) async {
-    final String lower = q.toLowerCase();
-    bool matches(MusicTrack t) =>
-        t.title.toLowerCase().contains(lower) ||
-        t.artist.toLowerCase().contains(lower);
-    final List<MusicTrack> downloads =
-        DownloadService.instance.tracks.where(matches).toList();
-    final List<MusicTrack> local = _deviceTracks.where(matches).toList();
-    final List<List<MusicTrack>> groups =
-        await Future.wait<List<MusicTrack>>(<Future<List<MusicTrack>>>[
-          ChillService.searchAll(q),
-          ChillService.fetchRadioStations(_radioChipForFilter).timeout(
-            const Duration(seconds: 6),
-            onTimeout: () => const <MusicTrack>[],
-          ).catchError((Object _) => const <MusicTrack>[]),
-        ]);
-    final List<MusicTrack> remote = groups[0];
-    final List<MusicTrack> stations = groups[1].where(matches).toList();
-    int rankOf(MusicTrack t) {
-      switch (t.badge.trim()) {
-        case 'Downloads':
-          return 0;
-        case 'Full Track':
-          return 1;
-        case 'Archive':
-          return 2;
-        case 'Live Radio':
-          return 3;
-        case 'My Phone':
-          return 4;
-        default:
-          return 5;
-      }
-    }
-
-    final List<MusicTrack> merged = <MusicTrack>[
-      ...downloads,
-      ...remote,
-      ...stations,
-      ...local,
-    ];
-    merged.sort((MusicTrack a, MusicTrack b) => rankOf(a).compareTo(rankOf(b)));
-    final List<MusicTrack> out = <MusicTrack>[];
-    final Set<String> ids = <String>{};
-    final Set<String> keys = <String>{};
-    for (final MusicTrack t in merged) {
-      if (!ids.add(t.id)) continue;
-      final String titleKey = t.title.trim().toLowerCase().replaceAll(
-        RegExp(r'\s+'),
-        ' ',
-      );
-      final String artistKey = t.artist.trim().toLowerCase().replaceAll(
-        RegExp(r'\s+'),
-        ' ',
-      );
-      final String key = '$titleKey|$artistKey';
-      if (titleKey.isNotEmpty && keys.contains(key)) continue;
-      if (titleKey.isNotEmpty) keys.add(key);
-      out.add(t);
-    }
-    return out;
+    final String chip = _genreFilters.contains(_filter) ? _filter : 'All';
+    return ChillPlayerService.instance.search(
+      q,
+      chip: chip,
+      includePreviews: _includePreviews,
+    );
   }
 
   void _selectFilter(String filter) {
@@ -301,12 +248,23 @@ class _ChillScreenState extends State<ChillScreen> {
     if (_genreFilters.contains(filter)) {
       unawaited(_loadDiscover());
       unawaited(_loadRadio());
-    } else if (filter == 'My Phone' &&
+    } else if (filter == 'On Device' &&
         _deviceTracks.isEmpty &&
         !_loadingDevice) {
       unawaited(_loadDeviceAudio());
+    } else if (filter == 'Downloaded') {
+      unawaited(DownloadService.instance.refresh());
     } else if (filter == 'Playlists') {
       unawaited(PlaylistService.instance.load());
+    }
+  }
+
+  void _togglePreviews() {
+    setState(() => _includePreviews = !_includePreviews);
+    if (_query.trim().isNotEmpty) {
+      unawaited(_runSearch(_query));
+    } else if (_genreFilters.contains(_filter)) {
+      unawaited(_loadDiscover());
     }
   }
 
@@ -320,6 +278,37 @@ class _ChillScreenState extends State<ChillScreen> {
       showPimpoToast(context, player.error!, coral: true);
     } else {
       showPimpoToast(context, 'Playing ${playable.title}');
+    }
+  }
+
+  /// Loads the entire visible list into the queue and jumps to [track].
+  Future<void> _playFromList(List<MusicTrack> visible, MusicTrack track) async {
+    if (visible.isEmpty) return;
+    final MusicPlayerService player = MusicPlayerService.instance;
+    final List<MusicTrack> playableList = visible
+        .map((MusicTrack t) => DownloadService.instance.findDownloaded(t.id) ?? t)
+        .where((MusicTrack t) => t.isPlayable)
+        .toList();
+    if (playableList.isEmpty) {
+      showPimpoToast(context, 'No playable tracks in this list.', coral: true);
+      return;
+    }
+    final int index = playableList.indexWhere(
+      (MusicTrack t) => t.id == track.id,
+    );
+    await ChillQueueController.instance.playFromList(
+      playableList,
+      index < 0 ? 0 : index,
+    );
+    if (!mounted) return;
+    if (player.error != null) {
+      showPimpoToast(context, player.error!, coral: true);
+    } else {
+      final MusicTrack? current = player.current;
+      showPimpoToast(
+        context,
+        'Playing ${current?.title ?? track.title} · ${player.queue.length} in queue',
+      );
     }
   }
 
@@ -355,6 +344,21 @@ class _ChillScreenState extends State<ChillScreen> {
     await DownloadService.instance.remove(track.id);
     if (!mounted) return;
     showPimpoToast(context, 'Removed download.');
+  }
+
+  Future<void> _clearDownloads() async {
+    final bool confirm = await showV8Confirm(
+      context,
+      title: 'Clear all downloaded tracks?',
+      message:
+          'This removes offline audio files from pimpo_cache/music. Streaming tracks stay available.',
+      confirmLabel: 'Clear All',
+      destructive: true,
+    );
+    if (!confirm || !mounted) return;
+    await DownloadService.instance.clearAll();
+    if (!mounted) return;
+    showPimpoToast(context, 'Offline downloads cleared.');
   }
 
   Future<void> _pickDeviceAudio() async {
@@ -420,12 +424,16 @@ class _ChillScreenState extends State<ChillScreen> {
       showPimpoToast(context, 'There are no tracks to play yet.', coral: true);
       return;
     }
-    await player.playCollection(tracks, shuffle: shuffle);
+    await ChillQueueController.instance.playCollection(tracks, shuffle: shuffle);
     if (!mounted) return;
-    showPimpoToast(
-      context,
-      shuffle ? 'Shuffling your music' : 'Playing your music',
-    );
+    if (player.error != null) {
+      showPimpoToast(context, player.error!, coral: true);
+    } else {
+      showPimpoToast(
+        context,
+        shuffle ? 'Shuffling your music' : 'Playing your music',
+      );
+    }
   }
 
   Future<void> _createPlaylist() async {
@@ -519,9 +527,9 @@ class _ChillScreenState extends State<ChillScreen> {
     switch (filter) {
       case 'All':
         return Icons.apps_rounded;
-      case 'My Phone':
+      case 'On Device':
         return Icons.phone_android_rounded;
-      case 'Downloads':
+      case 'Downloaded':
         return Icons.download_rounded;
       case 'Playlists':
         return Icons.queue_music_rounded;
@@ -560,7 +568,7 @@ class _ChillScreenState extends State<ChillScreen> {
       onSubmitted: (String value) => unawaited(_runSearch(value)),
       onChanged: (_) => setState(() {}),
       decoration: InputDecoration(
-        hintText: 'Search songs, artists, radio, phone & downloads...',
+        hintText: 'Search full tracks, artists, live radio, on device & downloaded...',
         prefixIcon: const Icon(Icons.search_rounded, size: 18),
         suffixIcon: _search.text.trim().isEmpty && _query.isEmpty
             ? null
@@ -587,6 +595,7 @@ class _ChillScreenState extends State<ChillScreen> {
     String? badgeOverride,
     bool? downloaded,
     VoidCallback? onRemove,
+    List<MusicTrack>? queueList,
   }) {
     final DownloadService downloads = DownloadService.instance;
     final bool isDownloaded = downloaded ?? downloads.isDownloaded(track.id);
@@ -602,7 +611,11 @@ class _ChillScreenState extends State<ChillScreen> {
         downloaded: isDownloaded,
         downloading: downloads.isDownloading(track.id),
         downloadProgress: downloads.progressFor(track.id),
-        onTap: () => unawaited(_play(track)),
+        onTap: () => unawaited(
+          queueList == null
+              ? _play(track)
+              : _playFromList(queueList, track),
+        ),
         onLongPress: () => unawaited(showChillTrackActions(context, widget.controller, track)),
         onAdd: () => unawaited(showAddToPlaylistSheet(context, track)),
         onDownload: canDownload ? () => unawaited(_downloadTrack(track)) : null,
@@ -611,16 +624,28 @@ class _ChillScreenState extends State<ChillScreen> {
     );
   }
 
+  Widget _previewToggleChip(BuildContext context) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: V8PillButton(
+        label: 'Include 30s Previews',
+        icon: Icons.timer_outlined,
+        color: _includePreviews ? PimpoColors.marigold : context.pMuted,
+        filled: _includePreviews,
+        height: 30,
+        fontSize: 9.5,
+        onTap: _togglePreviews,
+      ),
+    );
+  }
+
   List<Widget> _unifiedTab(BuildContext context, MusicPlayerService player) {
     final bool searching = _query.trim().isNotEmpty;
-    final List<MusicTrack> list = searching
-        ? _searchResults
-        : <MusicTrack>[
-            ..._discover,
-            ..._stations.where(
-              (MusicTrack s) => !_discover.any((MusicTrack d) => d.id == s.id),
-            ),
-          ];
+    final List<MusicTrack> list = ChillPlayerService.sortAndDedupe(
+      searching
+          ? _searchResults
+          : <MusicTrack>[..._discover, ..._stations],
+    );
     final bool loading = searching ? _loadingSearch : _loadingDiscover;
     final String? error = searching ? _searchError : _discoverError;
     return <Widget>[
@@ -654,18 +679,20 @@ class _ChillScreenState extends State<ChillScreen> {
             tracks: list,
             query: _query,
           ),
-        for (final MusicTrack track in list) _trackTile(context, track, player),
+        for (final MusicTrack track in list)
+          _trackTile(context, track, player, queueList: list),
       ],
     ];
   }
 
   List<Widget> _phoneTab(BuildContext context, MusicPlayerService player) {
+    final List<MusicTrack> visible = _filterTracks(_deviceTracks);
     return <Widget>[
       Row(
         children: <Widget>[
           Expanded(
             child: V8PillButton(
-              label: 'Rescan Phone',
+              label: 'Rescan Device',
               icon: Icons.refresh_rounded,
               color: PimpoColors.mint,
               filled: true,
@@ -700,14 +727,14 @@ class _ChillScreenState extends State<ChillScreen> {
         V8EmptyHint(
           icon: Icons.phone_android_rounded,
           title: _deviceScanDone
-              ? 'No phone audio found'
-              : 'Scanning your phone',
+              ? 'No on-device audio found'
+              : 'Scanning your device',
           message:
               'Allow music access or use Add File to pick an audio file manually.',
         )
       else
-        for (final MusicTrack track in _filterTracks(_deviceTracks))
-          _trackTile(context, track, player),
+        for (final MusicTrack track in visible)
+          _trackTile(context, track, player, queueList: visible),
       if (_deviceTracks.isEmpty && !_loadingDevice)
         Padding(
           padding: const EdgeInsets.only(top: 8),
@@ -736,19 +763,62 @@ class _ChillScreenState extends State<ChillScreen> {
   }
 
   List<Widget> _downloadsTab(BuildContext context, MusicPlayerService player) {
-    final List<MusicTrack> downloads =
-        _filterTracks(DownloadService.instance.tracks);
+    final List<MusicTrack> downloads = _filterTracks(
+      DownloadService.instance.tracks,
+    );
     if (downloads.isEmpty) {
       return <Widget>[
-        const V8EmptyHint(
+        V8EmptyHint(
           icon: Icons.download_rounded,
-          title: 'No downloads yet',
+          title: 'No downloaded tracks yet',
           message:
-              'Tap the download icon on any Full Track or Archive song to keep it offline.',
+              'Tap the download icon on any Full Track to keep it offline and seek instantly.',
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: V8PillButton(
+                label: 'Refresh Music Folder',
+                icon: Icons.refresh_rounded,
+                color: PimpoColors.mint,
+                height: 32,
+                fontSize: 10,
+                expand: true,
+                onTap: () => unawaited(DownloadService.instance.refresh()),
+              ),
+            ),
+          ],
         ),
       ];
     }
     return <Widget>[
+      Container(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        decoration: _chillCard(context, radius: 14),
+        child: Row(
+          children: <Widget>[
+            const Icon(
+              Icons.download_done_rounded,
+              size: 18,
+              color: PimpoColors.mint,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Offline Download Manager · ${downloads.length} saved in pimpo_cache/music · instant seeking',
+                style: context.pStyle(
+                  size: 10,
+                  weight: FontWeight.w600,
+                  color: context.pMuted,
+                  height: 1.3,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 10),
       Row(
         children: <Widget>[
           Expanded(
@@ -776,6 +846,18 @@ class _ChillScreenState extends State<ChillScreen> {
               onTap: () => unawaited(_playCollection(downloads, shuffle: true)),
             ),
           ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: V8PillButton(
+              label: 'Clear All',
+              icon: Icons.delete_sweep_rounded,
+              color: PimpoColors.coral,
+              height: 32,
+              fontSize: 10,
+              expand: true,
+              onTap: () => unawaited(_clearDownloads()),
+            ),
+          ),
         ],
       ),
       const SizedBox(height: 10),
@@ -784,8 +866,9 @@ class _ChillScreenState extends State<ChillScreen> {
           context,
           track,
           player,
-          badgeOverride: 'Downloads',
+          badgeOverride: 'Downloaded',
           downloaded: true,
+          queueList: downloads,
           onRemove: () => unawaited(_removeDownload(track)),
         ),
     ];
@@ -853,7 +936,8 @@ class _ChillScreenState extends State<ChillScreen> {
               onShuffle: () =>
                   unawaited(_playCollection(playlist.tracks, shuffle: true)),
               onDelete: () => unawaited(_deletePlaylist(playlist)),
-              onPlayTrack: (MusicTrack track) => unawaited(_play(track)),
+              onPlayTrack: (MusicTrack track) =>
+                  unawaited(_playFromList(playlist.tracks, track)),
               onRemoveTrack: (MusicTrack track) => unawaited(
                 PlaylistService.instance.removeTrack(playlist.id, track.id),
               ),
@@ -927,8 +1011,8 @@ class _ChillScreenState extends State<ChillScreen> {
           final MusicTrack? current = player.current;
           final List<UserProfile> online = _onlineListeners(widget.controller);
           final List<Widget> tabContent = switch (_filter) {
-            'My Phone' => _phoneTab(context, player),
-            'Downloads' => _downloadsTab(context, player),
+            'On Device' => _phoneTab(context, player),
+            'Downloaded' => _downloadsTab(context, player),
             'Playlists' => _playlistsTab(context, player),
             _ => _unifiedTab(context, player),
           };
@@ -972,7 +1056,7 @@ class _ChillScreenState extends State<ChillScreen> {
                           ),
                           const SizedBox(height: 2),
                           Text(
-                            'Hindi · Punjabi · English · Lo-Fi · live radio · downloads · phone audio',
+                            'Hindi · Punjabi · English · Lo-Fi · Live Radio · Downloaded · On Device',
                             style: context.pStyle(
                               size: 10.5,
                               color: context.pMuted,
@@ -998,11 +1082,11 @@ class _ChillScreenState extends State<ChillScreen> {
                     child: Row(
                       children: <Widget>[
                         Icon(
-                          current.isRadio
+                          ChillPlayerService.isLiveTrack(current)
                               ? Icons.radio_rounded
                               : Icons.graphic_eq_rounded,
                           size: 18,
-                          color: current.isRadio
+                          color: ChillPlayerService.isLiveTrack(current)
                               ? PimpoColors.vermilion
                               : PimpoColors.mint,
                         ),
@@ -1053,6 +1137,8 @@ class _ChillScreenState extends State<ChillScreen> {
               ],
               const SizedBox(height: 10),
               _searchBar(context),
+              const SizedBox(height: 6),
+              _previewToggleChip(context),
               const SizedBox(height: 8),
               _tabBar(context),
               const SizedBox(height: 10),
@@ -1454,7 +1540,7 @@ class _PlaylistCardState extends State<_PlaylistCard> {
                                 Icon(
                                   widget.activeTrackId == track.id && widget.playing
                                       ? Icons.graphic_eq_rounded
-                                      : (track.isRadio
+                                      : (ChillPlayerService.isLiveTrack(track)
                                             ? Icons.radio_rounded
                                             : Icons.music_note_rounded),
                                   size: 15,
@@ -1548,27 +1634,26 @@ class _ChillTrackTile extends StatelessWidget {
 
   String get _badgeLabel {
     final String override = (badgeOverride ?? '').trim();
-    if (override.isNotEmpty) return override;
-    final String badge = track.badge.trim();
-    if (badge.isNotEmpty) return badge;
-    if (track.isRadio) return 'Live Radio';
-    if (track.isLocal) return 'My Phone';
-    return '';
+    if (override.isNotEmpty) {
+      if (override == 'Downloads' || override == 'Archive') return 'Downloaded';
+      if (override == 'My Phone') return 'On Device';
+      if (override == 'Preview') return '30s Preview';
+      return override;
+    }
+    return ChillPlayerService.badgeLabel(track);
   }
 
   Color _badgeColor() {
     switch (_badgeLabel) {
       case 'Full Track':
         return PimpoColors.cobalt;
-      case 'Archive':
-        return PimpoColors.violet;
       case 'Live Radio':
         return PimpoColors.vermilion;
-      case 'Preview':
+      case '30s Preview':
         return PimpoColors.marigold;
-      case 'My Phone':
+      case 'On Device':
         return PimpoColors.mint;
-      case 'Downloads':
+      case 'Downloaded':
         return PimpoColors.mint;
       default:
         return PimpoColors.muted;
@@ -1576,7 +1661,7 @@ class _ChillTrackTile extends StatelessWidget {
   }
 
   String get _durationLabel {
-    if (track.isRadio) return '';
+    if (ChillPlayerService.isLiveTrack(track)) return '';
     final int total = (track.durationMs / 1000).round();
     if (total <= 0) return '';
     final int minutes = total ~/ 60;
@@ -1588,6 +1673,8 @@ class _ChillTrackTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final String duration = _durationLabel;
     final String badge = _badgeLabel;
+    final bool isLive = ChillPlayerService.isLiveTrack(track);
+    final bool isPreview = ChillPlayerService.isPreviewTrack(track);
     return InkWell(
       borderRadius: BorderRadius.circular(16),
       onTap: onTap,
@@ -1602,7 +1689,7 @@ class _ChillTrackTile extends StatelessWidget {
               title: track.title,
               size: 42,
               radius: 10,
-              isRadio: track.isRadio,
+              isRadio: isLive,
             ),
             const SizedBox(width: 9),
             Expanded(
@@ -1682,6 +1769,15 @@ class _ChillTrackTile extends StatelessWidget {
                 onPressed: onDownload,
                 icon: const Icon(Icons.download_rounded),
               ),
+            if (isPreview)
+              IconButton(
+                tooltip: 'Open Full Song',
+                visualDensity: VisualDensity.compact,
+                iconSize: 19,
+                color: PimpoColors.marigold,
+                onPressed: () => unawaited(openFullSongForTrack(track)),
+                icon: const Icon(Icons.open_in_new_rounded),
+              ),
             if (onRemove != null)
               IconButton(
                 tooltip: 'Remove download',
@@ -1705,7 +1801,7 @@ class _ChillTrackTile extends StatelessWidget {
                   : Icons.play_circle_fill_rounded,
               size: 25,
               color: active
-                  ? (track.isRadio ? PimpoColors.vermilion : PimpoColors.mint)
+                  ? (isLive ? PimpoColors.vermilion : PimpoColors.mint)
                   : context.pInk,
             ),
           ],

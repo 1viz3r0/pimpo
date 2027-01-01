@@ -38,6 +38,8 @@ class MusicPlayerService extends ChangeNotifier {
   Duration duration = Duration.zero;
   RepeatMode repeatMode = RepeatMode.off;
   bool shuffle = false;
+  double playbackSpeed = 1.0;
+  final List<int> _shuffleOrder = <int>[];
   bool loading = false;
   String? error;
 
@@ -50,6 +52,13 @@ class MusicPlayerService extends ChangeNotifier {
     return null;
   }
 
+  int get currentIndex {
+    final String? id = _currentId;
+    if (id == null) return -1;
+    return queue.indexWhere((MusicTrack track) => track.id == id);
+  }
+
+  bool get isLive => current?.isLiveStream ?? false;
   bool get hasTrack => current != null;
   double get progress {
     if (duration.inMilliseconds <= 0) return 0;
@@ -94,12 +103,12 @@ class MusicPlayerService extends ChangeNotifier {
       }
     });
     _player.onPositionChanged.listen((Duration value) {
-      if (current?.isRadio == true) return;
+      if (isLive) return;
       position = value;
       notifyListeners();
     });
     _player.onDurationChanged.listen((Duration value) {
-      if (current?.isRadio == true) return;
+      if (isLive) return;
       if (value.inMilliseconds > 0) {
         duration = value;
         final MusicTrack? track = current;
@@ -132,6 +141,7 @@ class MusicPlayerService extends ChangeNotifier {
       case 'next':
         await next();
         break;
+      case 'prev':
       case 'previous':
         await previous();
         break;
@@ -161,18 +171,22 @@ class MusicPlayerService extends ChangeNotifier {
     if (controller == null || _syncing) return;
     _syncing = true;
     bool changed = false;
+    final bool seedQueue = queue.isEmpty && _currentId == null;
     try {
       for (final MusicTrack track in controller.musicTracks) {
         if (!track.isPlayable) continue;
         final int index = queue.indexWhere((MusicTrack q) => q.id == track.id);
         if (index < 0) {
-          queue.add(track);
-          changed = true;
+          if (seedQueue) {
+            queue.add(track);
+            changed = true;
+          }
         } else if (track.audioUrl.isNotEmpty && queue[index].audioUrl != track.audioUrl) {
           queue[index].audioUrl = track.audioUrl;
           changed = true;
         }
       }
+      if (changed && shuffle) _rebuildShuffleOrder(anchorIndex: currentIndex);
     } finally {
       _syncing = false;
     }
@@ -218,6 +232,8 @@ class MusicPlayerService extends ChangeNotifier {
         uploadedBy: _controller?.selfId ?? '',
         uploaderName: 'Local',
         localPath: path,
+        isFullTrack: true,
+        badge: 'On Device',
       );
       queue.add(track);
       notifyListeners();
@@ -275,10 +291,15 @@ class MusicPlayerService extends ChangeNotifier {
     if (!track.isPlayable) return;
     error = null;
     loading = true;
-    if (!queue.any((MusicTrack t) => t.id == track.id)) queue.add(track);
+    final int existing = queue.indexWhere((MusicTrack t) => t.id == track.id);
+    if (existing < 0) {
+      queue.add(track);
+    } else {
+      queue[existing] = track;
+    }
     _currentId = track.id;
     position = Duration.zero;
-    duration = Duration(milliseconds: track.durationMs);
+    duration = track.isLiveStream ? Duration.zero : Duration(milliseconds: track.durationMs);
     notifyListeners();
     try {
       await _player.stop();
@@ -287,6 +308,9 @@ class MusicPlayerService extends ChangeNotifier {
       } else {
         await _player.setSource(UrlSource(track.audioUrl));
       }
+      try {
+        await _player.setPlaybackRate(playbackSpeed);
+      } catch (_) {}
       if (start) {
         await _player.resume();
         playing = true;
@@ -305,19 +329,69 @@ class MusicPlayerService extends ChangeNotifier {
     }
   }
 
-  Future<void> playCollection(List<MusicTrack> tracks, {bool shuffle = false}) async {
+  /// Fisher-Yates shuffled index order for queue playback.
+  static List<int> fisherYatesIndices(int length, {math.Random? random}) {
+    final math.Random rng = random ?? math.Random();
+    final List<int> indices = List<int>.generate(length, (int i) => i);
+    for (int i = length - 1; i > 0; i--) {
+      final int j = rng.nextInt(i + 1);
+      final int tmp = indices[i];
+      indices[i] = indices[j];
+      indices[j] = tmp;
+    }
+    return indices;
+  }
+
+  void _rebuildShuffleOrder({int anchorIndex = -1}) {
+    _shuffleOrder.clear();
+    if (!shuffle || queue.isEmpty) return;
+    _shuffleOrder.addAll(fisherYatesIndices(queue.length));
+    if (anchorIndex >= 0 && anchorIndex < queue.length) {
+      final int pos = _shuffleOrder.indexOf(anchorIndex);
+      if (pos > 0) {
+        _shuffleOrder.removeAt(pos);
+        _shuffleOrder.insert(0, anchorIndex);
+      }
+    }
+  }
+
+  List<int> _playbackOrder() {
+    if (!shuffle) {
+      return List<int>.generate(queue.length, (int i) => i);
+    }
+    if (_shuffleOrder.length != queue.length) {
+      _rebuildShuffleOrder(anchorIndex: currentIndex);
+    }
+    return List<int>.from(_shuffleOrder);
+  }
+
+  Future<void> playCollectionAt(
+    List<MusicTrack> tracks,
+    int startIndex, {
+    bool shuffle = false,
+  }) async {
     final List<MusicTrack> playable = tracks.where((MusicTrack t) => t.isPlayable).toList();
     if (playable.isEmpty) {
       error = 'No playable tracks in this list.';
       notifyListeners();
       return;
     }
+    final String? wantedId =
+        startIndex >= 0 && startIndex < tracks.length ? tracks[startIndex].id : null;
+    int index = wantedId == null
+        ? 0
+        : playable.indexWhere((MusicTrack t) => t.id == wantedId);
+    if (index < 0) index = startIndex.clamp(0, playable.length - 1);
     queue
       ..clear()
       ..addAll(playable);
     this.shuffle = shuffle;
-    final int index = shuffle ? math.Random().nextInt(playable.length) : 0;
+    _rebuildShuffleOrder(anchorIndex: index);
     await playTrack(playable[index]);
+  }
+
+  Future<void> playCollection(List<MusicTrack> tracks, {bool shuffle = false}) async {
+    await playCollectionAt(tracks, 0, shuffle: shuffle);
   }
 
   Future<void> togglePlayPause() async {
@@ -347,32 +421,37 @@ class MusicPlayerService extends ChangeNotifier {
 
   Future<void> next() async {
     if (queue.isEmpty) return;
-    final MusicTrack? track = current;
-    final int index = track == null ? -1 : queue.indexWhere((MusicTrack t) => t.id == track.id);
-    int nextIndex = index + 1;
-    if (shuffle && queue.length > 1) {
-      do {
-        nextIndex = math.Random().nextInt(queue.length);
-      } while (nextIndex == index);
-    }
-    if (nextIndex >= queue.length) nextIndex = 0;
+    final List<int> order = _playbackOrder();
+    if (order.isEmpty) return;
+    final int index = currentIndex;
+    int pos = order.indexOf(index);
+    if (pos < 0) pos = -1;
+    int nextPos = pos + 1;
+    if (nextPos >= order.length) nextPos = 0;
+    final int nextIndex = order[nextPos];
+    if (nextIndex < 0 || nextIndex >= queue.length) return;
     await playTrack(queue[nextIndex]);
   }
 
   Future<void> previous() async {
     if (queue.isEmpty) return;
-    if (position > const Duration(seconds: 3)) {
+    if (!isLive && position > const Duration(seconds: 3)) {
       await seek(Duration.zero);
       return;
     }
-    final MusicTrack? track = current;
-    final int index = track == null ? 0 : queue.indexWhere((MusicTrack t) => t.id == track.id);
-    final int prevIndex = index <= 0 ? queue.length - 1 : index - 1;
+    final List<int> order = _playbackOrder();
+    if (order.isEmpty) return;
+    final int index = currentIndex;
+    int pos = order.indexOf(index);
+    if (pos < 0) pos = 0;
+    final int prevPos = pos <= 0 ? order.length - 1 : pos - 1;
+    final int prevIndex = order[prevPos];
+    if (prevIndex < 0 || prevIndex >= queue.length) return;
     await playTrack(queue[prevIndex]);
   }
 
   Future<void> seek(Duration target) async {
-    if (current?.isRadio == true) return;
+    if (isLive) return;
     Duration clamped = target;
     if (clamped.isNegative) clamped = Duration.zero;
     if (duration > Duration.zero && clamped > duration) clamped = duration;
@@ -383,8 +462,22 @@ class MusicPlayerService extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> skipBy(int seconds) async {
+    if (isLive) return;
+    await seek(position + Duration(seconds: seconds));
+  }
+
+  Future<void> setPlaybackSpeed(double speed) async {
+    final double next = speed.isFinite ? speed.clamp(0.5, 2.0).toDouble() : 1.0;
+    playbackSpeed = next;
+    try {
+      await _player.setPlaybackRate(next);
+    } catch (_) {}
+    notifyListeners();
+  }
+
   Future<void> _handleComplete() async {
-    if (current?.isRadio == true) {
+    if (current?.isLiveStream == true) {
       try {
         await _player.resume();
         playing = true;
@@ -406,10 +499,15 @@ class MusicPlayerService extends ChangeNotifier {
       return;
     }
     if (queue.isEmpty) return;
-    final MusicTrack? track = current;
-    final int index = track == null ? -1 : queue.indexWhere((MusicTrack t) => t.id == track.id);
-    if (index + 1 < queue.length || repeatMode == RepeatMode.all) {
-      await next();
+    final List<int> order = _playbackOrder();
+    final int index = currentIndex;
+    final int pos = order.indexOf(index);
+    if (pos >= 0 && pos + 1 < order.length) {
+      await playTrack(queue[order[pos + 1]]);
+      return;
+    }
+    if (repeatMode == RepeatMode.all && order.isNotEmpty) {
+      await playTrack(queue[order[0]]);
       return;
     }
     playing = false;
@@ -436,6 +534,74 @@ class MusicPlayerService extends ChangeNotifier {
 
   void toggleShuffle() {
     shuffle = !shuffle;
+    if (shuffle) {
+      _rebuildShuffleOrder(anchorIndex: currentIndex);
+    } else {
+      _shuffleOrder.clear();
+    }
+    notifyListeners();
+  }
+
+  /// Inserts [track] right after the current track for "Play Next".
+  Future<bool> playNextTrack(MusicTrack track) async {
+    if (!track.isPlayable) return false;
+    final int existing = queue.indexWhere((MusicTrack t) => t.id == track.id);
+    if (currentIndex < 0) {
+      if (existing < 0) queue.add(track);
+      await playTrack(track);
+      return true;
+    }
+    if (current?.id == track.id) return false;
+    if (existing >= 0) queue.removeAt(existing);
+    final int cur = currentIndex;
+    final int insertAt = cur < 0 ? 0 : (cur + 1).clamp(0, queue.length);
+    queue.insert(insertAt, track);
+    _rebuildShuffleOrder(anchorIndex: currentIndex);
+    notifyListeners();
+    return true;
+  }
+
+  /// Appends [track] to the end of the queue.
+  Future<bool> addToQueue(MusicTrack track) async {
+    if (!track.isPlayable) return false;
+    if (queue.any((MusicTrack t) => t.id == track.id)) return false;
+    queue.add(track);
+    _rebuildShuffleOrder(anchorIndex: currentIndex);
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> jumpToQueueIndex(int index) async {
+    if (index < 0 || index >= queue.length) return;
+    await playTrack(queue[index]);
+  }
+
+  void reorderQueue(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= queue.length) return;
+    final int target = newIndex.clamp(0, queue.length - 1);
+    if (target == oldIndex) return;
+    final MusicTrack item = queue.removeAt(oldIndex);
+    queue.insert(target, item);
+    _rebuildShuffleOrder(anchorIndex: currentIndex);
+    notifyListeners();
+  }
+
+  Future<void> removeQueueAt(int index) async {
+    if (index < 0 || index >= queue.length) return;
+    final bool wasCurrent = queue[index].id == _currentId;
+    queue.removeAt(index);
+    if (wasCurrent) {
+      if (queue.isEmpty) {
+        _shuffleOrder.clear();
+        await close();
+        return;
+      }
+      final int nextIndex = index >= queue.length ? 0 : index;
+      _rebuildShuffleOrder(anchorIndex: nextIndex);
+      await playTrack(queue[nextIndex]);
+      return;
+    }
+    _rebuildShuffleOrder(anchorIndex: currentIndex);
     notifyListeners();
   }
 
@@ -447,6 +613,7 @@ class MusicPlayerService extends ChangeNotifier {
     position = Duration.zero;
     duration = Duration.zero;
     _currentId = null;
+    _shuffleOrder.clear();
     _publishNowPlaying(forceClear: true);
     try {
       await _keepAlive.invokeMethod<dynamic>('stop');

@@ -39,6 +39,8 @@ class PimpoKeepAliveService : Service() {
         private const val REQ_OPEN = 7101
         private const val REQ_TOGGLE = 7102
         private const val REQ_CLOSE = 7103
+        private const val REQ_PREV = 7104
+        private const val REQ_NEXT = 7105
     }
 
     private var mediaTitle: String = ""
@@ -236,10 +238,26 @@ class PimpoKeepAliveService : Service() {
                 android.R.drawable.ic_media_play
             }
             val toggleLabel = if (mediaPlaying) "Pause" else "Play"
+            val prevAction = Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(
+                    this,
+                    android.R.drawable.ic_media_previous
+                ),
+                "Prev",
+                mediaActionPendingIntent("prev", REQ_PREV)
+            ).build()
             val toggleAction = Notification.Action.Builder(
                 android.graphics.drawable.Icon.createWithResource(this, toggleIcon),
                 toggleLabel,
                 mediaActionPendingIntent("toggle", REQ_TOGGLE)
+            ).build()
+            val nextAction = Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(
+                    this,
+                    android.R.drawable.ic_media_next
+                ),
+                "Next",
+                mediaActionPendingIntent("next", REQ_NEXT)
             ).build()
             val closeAction = Notification.Action.Builder(
                 android.graphics.drawable.Icon.createWithResource(
@@ -249,12 +267,14 @@ class PimpoKeepAliveService : Service() {
                 "Close",
                 mediaActionPendingIntent("close", REQ_CLOSE)
             ).build()
+            builder.addAction(prevAction)
             builder.addAction(toggleAction)
+            builder.addAction(nextAction)
             builder.addAction(closeAction)
             try {
                 builder.setStyle(
                     Notification.MediaStyle()
-                        .setShowActionsInCompactView(0)
+                        .setShowActionsInCompactView(0, 1, 2)
                 )
             } catch (_: Exception) {
             }
