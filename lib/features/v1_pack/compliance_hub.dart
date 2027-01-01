@@ -733,9 +733,10 @@ const List<_LegalDoc> _legalDocs = <_LegalDoc>[
   _LegalDoc(
     id: 'changes',
     title: 'Version & Change Log',
-    subtitle: 'What changed in Pimpo 1.0.4',
+    subtitle: 'What changed in Pimpo 1.0.5',
     icon: Icons.history_rounded,
     sections: <MapEntry<String, String>>[
+      MapEntry('Version 1.0.5', 'Full-length music engine wired live into Chill, real Music/Pimpo local downloads via MediaStore, swipeable mini-player with equalizer, Hero Now Playing sheet, seek/skip/shuffle/repeat, and aligned 4-tab UI.'),
       MapEntry('Version 1.0.4', 'Full-length music search priority, working seek slider, -10s/+10s, Next/Prev queue engine, shuffle/repeat, Up-Next reorder, offline downloads, and Android lock-screen media controls.'),
       MapEntry('Version 1.0.3', 'Fixed native channels (biometric, shake, widget, screen share), call FX, voice speed, swipe-to-reply, chill rooms, hangout ETA, dark-mode wipe, and compliance triggers.'),
       MapEntry('Version 1.0.2', 'Added Legal & Policy Hub, first-launch consent banner with equal choices, minimal 13+ signup gates, one-tap broadcast unsubscribe, two-step account deletion, WCAG AA muted text, semantics, and keyboard shortcuts.'),

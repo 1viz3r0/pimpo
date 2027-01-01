@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../features/v1_pack/chill_player_pro.dart';
 import 'app_state.dart';
 
 /// Offline download store for full-length music tracks.
@@ -90,8 +91,9 @@ class DownloadService extends ChangeNotifier {
                   track.badge.trim() == 'Downloads' ||
                   track.badge.trim() == 'Archive' ||
                   track.badge.trim() == 'Preview' ||
-                  track.badge.trim() == 'My Phone') {
-                track.badge = 'Downloaded';
+                  track.badge.trim() == 'My Phone' ||
+                  track.badge.trim() == 'Downloaded') {
+                track.badge = 'SAVED';
               }
               _downloads[track.id] = track;
             }
@@ -152,7 +154,7 @@ class DownloadService extends ChangeNotifier {
           artist: artist.isEmpty ? 'Offline' : artist,
           audioUrl: '',
           localPath: path,
-          badge: 'Downloaded',
+          badge: 'SAVED',
           isFullTrack: true,
           downloadable: true,
           createdAt: await entity.lastModified(),
@@ -189,6 +191,19 @@ class DownloadService extends ChangeNotifier {
     final String clean = id.trim().replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
     if (clean.isEmpty) return 'track_${DateTime.now().microsecondsSinceEpoch}';
     return clean.length > 90 ? clean.substring(0, 90) : clean;
+  }
+
+  static String musicFileName(MusicTrack track) {
+    final String raw =
+        '${track.title.trim()} - ${track.artist.trim()}'
+            .replaceAll(RegExp(r'[\\/:*?"<>|]'), '_')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+    final String stem = raw.isEmpty ? safeFileName(track.id) : raw;
+    final String clipped = stem.length > 80 ? stem.substring(0, 80) : stem;
+    return clipped.toLowerCase().endsWith('.mp3')
+        ? clipped
+        : '$clipped.mp3';
   }
 
   Future<MusicTrack?> download(MusicTrack track) async {
@@ -233,6 +248,20 @@ class DownloadService extends ChangeNotifier {
       await sink.close();
       sink = null;
       if (received <= 0) throw Exception('Empty file');
+      _progress[track.id] = 1;
+      notifyListeners();
+      String savedPath = '';
+      try {
+        final String? result = await saveAudioToDownloads(
+          sourcePath: target.path,
+          fileName: musicFileName(track),
+          title: track.title,
+          artist: track.artist,
+        );
+        savedPath = result ?? '';
+      } catch (_) {
+        savedPath = '';
+      }
       final MusicTrack saved = MusicTrack(
         id: track.id,
         title: track.title,
@@ -243,11 +272,12 @@ class DownloadService extends ChangeNotifier {
         durationMs: track.durationMs,
         createdAt: track.createdAt,
         localPath: target.path,
+        savedPath: savedPath,
         isRadio: false,
         isFullTrack: true,
         isLive: false,
         artworkUrl: track.artworkUrl,
-        badge: 'Downloaded',
+        badge: 'SAVED',
         downloadable: true,
       );
       _downloads[track.id] = saved;

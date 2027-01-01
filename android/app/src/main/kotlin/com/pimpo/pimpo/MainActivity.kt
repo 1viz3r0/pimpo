@@ -869,6 +869,22 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                         }
                     }
+                    "saveAudioToDownloads" -> {
+                        val sourcePath = call.argument<String>("sourcePath") ?: ""
+                        val rawName = call.argument<String>("fileName") ?: "track.mp3"
+                        val title = call.argument<String>("title") ?: ""
+                        val artist = call.argument<String>("artist") ?: ""
+                        val cleaned = rawName.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank {
+                            "track_${System.currentTimeMillis()}.mp3"
+                        }
+                        val fileName = if (cleaned.lowercase().endsWith(".mp3")) cleaned else "$cleaned.mp3"
+                        val saved = saveAudioToDownloads(sourcePath, fileName, title, artist)
+                        if (saved != null) {
+                            result.success(saved)
+                        } else {
+                            result.error("SAVE_FAILED", "Could not save audio to Music/Pimpo", null)
+                        }
+                    }
                     "startMediaProjectionService" -> startMediaProjectionService(result)
                     "stopMediaProjectionService" -> {
                         runOnUiThread {
@@ -890,6 +906,66 @@ class MainActivity : FlutterActivity() {
                 } catch (_: Exception) {
                 }
             }
+        }
+    }
+
+    private fun saveAudioToDownloads(
+        sourcePath: String,
+        fileName: String,
+        title: String,
+        artist: String
+    ): String? {
+        return try {
+            val source = File(sourcePath)
+            if (!source.exists() || source.length() <= 0L) return null
+            val displayDir = "Music/Pimpo"
+            if (Build.VERSION.SDK_INT >= 29) {
+                val resolver = contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Audio.Media.DISPLAY_NAME, fileName)
+                    put(MediaStore.Audio.Media.MIME_TYPE, "audio/mpeg")
+                    put(MediaStore.Audio.Media.TITLE, title.ifBlank { fileName.substringBeforeLast('.') })
+                    put(MediaStore.Audio.Media.ARTIST, artist.ifBlank { "Unknown artist" })
+                    put(
+                        MediaStore.Audio.Media.RELATIVE_PATH,
+                        Environment.DIRECTORY_MUSIC + "/Pimpo"
+                    )
+                    put(MediaStore.Audio.Media.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: return null
+                try {
+                    resolver.openOutputStream(uri)?.use { output ->
+                        source.inputStream().use { input -> input.copyTo(output) }
+                        output.flush()
+                    } ?: throw IllegalStateException("No output stream")
+                    val done = ContentValues().apply {
+                        put(MediaStore.Audio.Media.IS_PENDING, 0)
+                    }
+                    resolver.update(uri, done, null, null)
+                    "$displayDir/$fileName"
+                } catch (error: Exception) {
+                    try {
+                        resolver.delete(uri, null, null)
+                    } catch (_: Exception) {
+                    }
+                    null
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                    "Pimpo"
+                )
+                if (!dir.exists()) dir.mkdirs()
+                val target = File(dir, fileName)
+                source.inputStream().use { input ->
+                    FileOutputStream(target).use { output -> input.copyTo(output) }
+                }
+                "$displayDir/$fileName"
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

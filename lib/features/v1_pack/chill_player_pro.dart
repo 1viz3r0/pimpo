@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Platform;
+import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart' hide RepeatMode;
@@ -14,6 +16,9 @@ import '../../core/music_player_service.dart';
 import '../../core/platform_links.dart';
 import '../../core/supabase_service.dart';
 import '../../core/theme.dart';
+import '../../core/track_cover_art.dart';
+import '../../core/v8_widgets.dart';
+import '../../core/widgets.dart';
 import 'motion_kit.dart';
 
 export '../../core/music_player_service.dart' show RepeatMode;
@@ -26,10 +31,10 @@ Future<bool> openFullSongForTrack(MusicTrack track) {
   );
 }
 
-/// v1.0.4 full-length unified music search.
+/// v1.0.5 full-length unified music search.
 ///
 /// Queries every full-length source in parallel with clean white-label badges:
-/// Full Track, Live Radio, On Device, Downloaded and 30s Preview.
+/// FULL, LIVE, SAVED, ON DEVICE and optional 30s previews.
 class ChillPlayerService {
   ChillPlayerService._();
 
@@ -40,7 +45,7 @@ class ChillPlayerService {
   );
 
   static const Map<String, String> _headers = <String, String>{
-    'User-Agent': 'Pimpo/1.0.4',
+    'User-Agent': 'Pimpo/1.0.5',
     'Accept': 'application/json',
   };
 
@@ -82,16 +87,17 @@ class ChillPlayerService {
   }
 
   static const Set<String> allowedBadges = <String>{
-    'Full Track',
-    'Live Radio',
-    'On Device',
-    'Downloaded',
-    '30s Preview',
+    'FULL',
+    'LIVE',
+    'SAVED',
+    'ON DEVICE',
+    '30s',
   };
 
   static bool isPreviewTrack(MusicTrack track) {
     final String badge = track.badge.trim();
     return track.isPreviewTrack ||
+        badge == '30s' ||
         badge == '30s Preview' ||
         badge == 'Preview' ||
         track.id.startsWith('preview_');
@@ -100,35 +106,36 @@ class ChillPlayerService {
   static bool isLiveTrack(MusicTrack track) {
     return track.isRadio ||
         track.isLive ||
+        track.badge.trim() == 'LIVE' ||
         track.badge.trim() == 'Live Radio' ||
         track.id.startsWith('radio_');
   }
 
-  static String badgeLabel(MusicTrack track) {
-    if (isPreviewTrack(track)) return '30s Preview';
-    if (isLiveTrack(track)) return 'Live Radio';
+  static bool isSavedTrack(MusicTrack track) {
+    if (track.savedPath.trim().isNotEmpty) return true;
     final String badge = track.badge.trim();
-    final String path = track.localPath.replaceAll('\\', '/');
-    if (badge == 'Downloaded' ||
-        badge == 'Downloads' ||
-        path.contains('/pimpo_cache/music/')) {
-      return 'Downloaded';
+    if (badge == 'SAVED' || badge == 'Downloaded' || badge == 'Downloads') {
+      return true;
     }
-    if (track.isLocal) return 'On Device';
-    if (badge == 'Full Track' ||
-        badge == 'Archive' ||
-        track.isFullTrack ||
-        track.audioUrl.trim().isNotEmpty) {
-      return 'Full Track';
-    }
-    return badge.isEmpty ? '' : 'Full Track';
+    final String path = '${track.localPath} ${track.savedPath}'
+        .replaceAll('\\', '/');
+    return path.contains('/pimpo_cache/music/') ||
+        path.contains('/Music/Pimpo/');
+  }
+
+  static String badgeLabel(MusicTrack track) {
+    if (isPreviewTrack(track)) return '30s';
+    if (isLiveTrack(track)) return 'LIVE';
+    if (isSavedTrack(track)) return 'SAVED';
+    if (track.isLocal) return 'ON DEVICE';
+    return 'FULL';
   }
 
   static int rankOf(MusicTrack track) {
     final String label = badgeLabel(track);
-    if (label == 'Downloaded') return 0;
-    if (label == 'Full Track' || label == 'On Device') return 1;
-    if (label == 'Live Radio') return 2;
+    if (label == 'SAVED') return 0;
+    if (label == 'FULL' || label == 'ON DEVICE') return 1;
+    if (label == 'LIVE') return 2;
     return 3;
   }
 
@@ -138,11 +145,11 @@ class ChillPlayerService {
       if (!track.isPlayable) continue;
       final String label = badgeLabel(track);
       if (label.isNotEmpty) track.badge = label;
-      if (label == 'Live Radio') {
+      if (label == 'LIVE') {
         track.isRadio = true;
         track.isLive = true;
         track.isFullTrack = false;
-      } else if (label == '30s Preview') {
+      } else if (label == '30s') {
         track.isFullTrack = false;
         track.isLive = false;
         track.isRadio = false;
@@ -268,7 +275,7 @@ class ChillPlayerService {
         fallback.isLive = true;
         fallback.isFullTrack = false;
         fallback.isRadio = true;
-        fallback.badge = 'Live Radio';
+        fallback.badge = 'LIVE';
         out.add(fallback);
       }
     }
@@ -334,7 +341,7 @@ class ChillPlayerService {
               'https://api.audius.co/v1/tracks/$id/stream?app_name=Pimpo',
           durationMs: durationMs,
           artworkUrl: _artworkUrl(item),
-          badge: 'Full Track',
+          badge: 'FULL',
           isFullTrack: true,
           downloadable: true,
         ),
@@ -473,7 +480,7 @@ class ChillPlayerService {
         durationMs: durationMs,
         artworkUrl:
             'https://archive.org/services/img/${Uri.encodeComponent(identifier)}',
-        badge: 'Full Track',
+        badge: 'FULL',
         isFullTrack: true,
         downloadable: true,
       );
@@ -583,7 +590,7 @@ class ChillPlayerService {
           audioUrl: audio,
           durationMs: durationMs,
           artworkUrl: artwork,
-          badge: 'Full Track',
+          badge: 'FULL',
           isFullTrack: true,
           downloadable: true,
         ),
@@ -667,11 +674,11 @@ class ChillPlayerService {
         MusicTrack(
           id: 'radio_$uuid',
           title: title,
-          artist: 'Live Radio · $label',
+          artist: 'LIVE · $label',
           audioUrl: stream,
           isRadio: true,
           isLive: true,
-          badge: 'Live Radio',
+          badge: 'LIVE',
         ),
       );
       index++;
@@ -733,7 +740,7 @@ class ChillPlayerService {
           audioUrl: preview,
           durationMs: durationMs,
           artworkUrl: artwork,
-          badge: '30s Preview',
+          badge: '30s',
         ),
       );
       if (out.length >= 10) break;
@@ -774,7 +781,7 @@ class ChillPlayerService {
           audioUrl: preview,
           durationMs: durationMs,
           artworkUrl: artwork,
-          badge: '30s Preview',
+          badge: '30s',
         ),
       );
       if (out.length >= 10) break;
@@ -803,14 +810,19 @@ class ChillPlayerService {
         int durationMs = 0;
         final Object? dur = raw['durationMs'];
         if (dur is num) durationMs = dur.toInt();
+        final String normalizedPath = path.replaceAll('\\', '/');
+        final bool saved = normalizedPath.contains('/Music/Pimpo/');
         final MusicTrack track = MusicTrack(
           id: 'device_${id.isEmpty ? _stableHash(path) : id}',
           title: title.isEmpty ? 'Local audio' : title,
           artist: artist.isEmpty ? 'Unknown artist' : artist,
           audioUrl: '',
           localPath: path,
+          savedPath: saved
+              ? 'Music/Pimpo/${normalizedPath.split('/').last}'
+              : '',
           durationMs: durationMs,
-          badge: 'On Device',
+          badge: saved ? 'SAVED' : 'ON DEVICE',
           isFullTrack: true,
         );
         if (_matches(track, query)) out.add(track);
@@ -829,7 +841,7 @@ class ChillPlayerService {
     for (final MusicTrack track in DownloadService.instance.tracks) {
       if (!track.isPlayable) continue;
       if (!_matches(track, query)) continue;
-      track.badge = 'Downloaded';
+      track.badge = 'SAVED';
       track.isFullTrack = true;
       track.isRadio = false;
       track.isLive = false;
@@ -839,10 +851,1052 @@ class ChillPlayerService {
   }
 }
 
+const MethodChannel _nativeSaveChannel = MethodChannel('pimpo/native');
+
+/// Saves a downloaded temp file into public `Music/Pimpo` through the native
+/// `saveAudioToDownloads` MediaStore bridge. Returns `Music/Pimpo/<fileName>`.
+Future<String?> saveAudioToDownloads({
+  required String sourcePath,
+  required String fileName,
+  required String title,
+  required String artist,
+}) async {
+  if (kIsWeb || !Platform.isAndroid) return null;
+  try {
+    final dynamic result = await _nativeSaveChannel.invokeMethod<dynamic>(
+      'saveAudioToDownloads',
+      <String, dynamic>{
+        'sourcePath': sourcePath,
+        'fileName': fileName,
+        'title': title,
+        'artist': artist,
+      },
+    );
+    if (result is String && result.trim().isNotEmpty) return result.trim();
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Small animated 3-bar equalizer used in the docked mini-player and active
+/// rows. Bars animate with [AnimatedContainer] only while [playing] is true.
+class AudioEqualizerBars extends StatefulWidget {
+  const AudioEqualizerBars({
+    super.key,
+    required this.playing,
+    this.color = const Color(0xFF22C55E),
+    this.barCount = 3,
+    this.height = 16,
+    this.barWidth = 3,
+  });
+
+  final bool playing;
+  final Color color;
+  final int barCount;
+  final double height;
+  final double barWidth;
+
+  @override
+  State<AudioEqualizerBars> createState() => _AudioEqualizerBarsState();
+}
+
+class _AudioEqualizerBarsState extends State<AudioEqualizerBars>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 860),
+    );
+    if (widget.playing) _controller.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant AudioEqualizerBars oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.playing && !_controller.isAnimating) {
+      _controller.repeat();
+    } else if (!widget.playing && _controller.isAnimating) {
+      _controller.stop();
+      _controller.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final double width =
+        widget.barCount * widget.barWidth + (widget.barCount - 1) * 2;
+    return SizedBox(
+      width: width,
+      height: widget.height,
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (BuildContext context, Widget? _) {
+          final double t = _controller.value;
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              for (int i = 0; i < widget.barCount; i++)
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
+                  curve: Curves.easeInOut,
+                  width: widget.barWidth,
+                  height: widget.playing
+                      ? (widget.height *
+                                (0.32 +
+                                    0.68 *
+                                        ((math.sin(t * 2 * math.pi + i * 1.7) +
+                                                1) /
+                                            2)))
+                            .clamp(3.0, widget.height)
+                            .toDouble()
+                      : widget.height * 0.32,
+                  decoration: BoxDecoration(
+                    color: widget.color,
+                    borderRadius: BorderRadius.circular(widget.barWidth),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+String _npFmt(Duration value) {
+  final int total = value.inSeconds < 0 ? 0 : value.inSeconds;
+  final int minutes = total ~/ 60;
+  final int seconds = total % 60;
+  return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+}
+
+double _npNextSpeed(double current) {
+  const List<double> steps = <double>[0.75, 1.0, 1.25, 1.5];
+  for (int i = 0; i < steps.length; i++) {
+    if ((steps[i] - current).abs() < 0.01) {
+      return steps[(i + 1) % steps.length];
+    }
+  }
+  return 1.0;
+}
+
+String _npSpeedLabel(double speed) {
+  if ((speed - 1.0).abs() < 0.01) return '1x';
+  if ((speed - 0.75).abs() < 0.01) return '0.75x';
+  if ((speed - 1.25).abs() < 0.01) return '1.25x';
+  if ((speed - 1.5).abs() < 0.01) return '1.5x';
+  return '${speed.toStringAsFixed(2)}x';
+}
+
+/// Opens the full-screen [NowPlayingSheet] with a smooth slide-up transition
+/// and shared-element Hero album art expansion.
+Future<void> showNowPlayingSheetPro(
+  BuildContext context,
+  PimpoController controller, {
+  VoidCallback? onSleepTimer,
+  VoidCallback? onDriveMode,
+}) async {
+  // The controller is kept in the signature so every caller can share the
+  // same route while the sheet reads live state from [ChillQueueController].
+  assert(controller.hashCode >= 0);
+  await Navigator.of(context).push<void>(
+    PageRouteBuilder<void>(
+      opaque: false,
+      barrierColor: const Color(0xCC000000),
+      transitionDuration: const Duration(milliseconds: 330),
+      reverseTransitionDuration: const Duration(milliseconds: 230),
+      pageBuilder:
+          (
+            BuildContext routeContext,
+            Animation<double> animation,
+            Animation<double> secondaryAnimation,
+          ) => NowPlayingSheet(
+            onSleepTimer: onSleepTimer,
+            onDriveMode: onDriveMode,
+          ),
+      transitionsBuilder:
+          (
+            BuildContext context,
+            Animation<double> animation,
+            Animation<double> secondaryAnimation,
+            Widget child,
+          ) {
+            final CurvedAnimation curved = CurvedAnimation(
+              parent: animation,
+              curve: Curves.easeOutCubic,
+              reverseCurve: Curves.easeInCubic,
+            );
+            return SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 1),
+                end: Offset.zero,
+              ).animate(curved),
+              child: FadeTransition(
+                opacity: Tween<double>(begin: 0.55, end: 1).animate(curved),
+                child: child,
+              ),
+            );
+          },
+    ),
+  );
+}
+
+/// Full-screen Now Playing sheet with blurred ambient cover art, Hero album
+/// art, live seek slider, full transport row and action strip.
+class NowPlayingSheet extends StatelessWidget {
+  const NowPlayingSheet({super.key, this.onSleepTimer, this.onDriveMode});
+
+  final VoidCallback? onSleepTimer;
+  final VoidCallback? onDriveMode;
+
+  Future<void> _saveCurrent(BuildContext context, MusicTrack track) async {
+    if (ChillPlayerService.isSavedTrack(track) ||
+        DownloadService.instance.isDownloaded(track.id)) {
+      showPimpoToast(context, 'Saved to Music/Pimpo');
+      return;
+    }
+    if (track.audioUrl.trim().isEmpty) {
+      showPimpoToast(context, 'This track is already on your device.');
+      return;
+    }
+    showPimpoToast(context, 'Saving to Music/Pimpo...');
+    final MusicTrack? saved = await DownloadService.instance.download(track);
+    if (!context.mounted) return;
+    if (saved == null) {
+      showPimpoToast(context, 'Could not save this track.', coral: true);
+      return;
+    }
+    unawaited(
+      showMotionCheckmark(
+        context,
+        label: 'Saved to Music/Pimpo',
+        message: track.title,
+      ),
+    );
+    showPimpoToast(context, 'Saved to Music/Pimpo');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ChillQueueController queue = ChillQueueController.instance;
+    final double sheetHeight = MediaQuery.sizeOf(context).height * 0.96;
+    final double bgSize = MediaQuery.sizeOf(context).width * 1.4;
+    return Material(
+      color: Colors.transparent,
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: GestureDetector(
+          onVerticalDragEnd: (DragEndDetails details) {
+            if ((details.primaryVelocity ?? 0) > 520) {
+              Navigator.of(context).maybePop();
+            }
+          },
+          child: Container(
+            height: sheetHeight,
+            clipBehavior: Clip.antiAlias,
+            decoration: const BoxDecoration(
+              color: Color(0xFF0B0B10),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
+            ),
+            child: ListenableBuilder(
+              listenable: queue,
+              builder: (BuildContext context, Widget? _) {
+                final MusicTrack? track = queue.current;
+                if (track == null) {
+                  return SafeArea(
+                    top: false,
+                    child: Center(
+                      child: Text(
+                        'Nothing playing',
+                        style: context.pStyle(
+                          size: 12,
+                          weight: FontWeight.w700,
+                          color: Colors.white70,
+                        ),
+                      ),
+                    ),
+                  );
+                }
+                final bool live = ChillPlayerService.isLiveTrack(track);
+                final bool playing = queue.playing;
+                final String badge = ChillPlayerService.badgeLabel(track);
+                final double durMs = queue.duration.inMilliseconds > 0
+                    ? queue.duration.inMilliseconds.toDouble()
+                    : math.max(1.0, track.durationMs.toDouble());
+                final double sliderMax = durMs <= 0 ? 1.0 : durMs;
+                final double posMs = queue.position.inMilliseconds
+                    .toDouble()
+                    .clamp(0.0, sliderMax)
+                    .toDouble();
+                final double artSize = math.min(
+                  MediaQuery.sizeOf(context).width - 92,
+                  244,
+                );
+                final List<MusicTrack> upNext = queue.queue;
+                final bool saved =
+                    ChillPlayerService.isSavedTrack(track) ||
+                    DownloadService.instance.isDownloaded(track.id);
+                return Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    Positioned.fill(
+                      child: ImageFiltered(
+                        imageFilter: ImageFilter.blur(
+                          sigmaX: 42,
+                          sigmaY: 42,
+                          tileMode: TileMode.clamp,
+                        ),
+                        child: Transform.scale(
+                          scale: 1.45,
+                          child: Opacity(
+                            opacity: 0.55,
+                            child: TrackCoverArt(
+                              url: track.artworkUrl,
+                              title: track.title,
+                              size: bgSize,
+                              radius: 0,
+                              isRadio: live,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: <Color>[
+                              const Color(0xFF0B0B10).withValues(alpha: 0.48),
+                              const Color(0xFF0B0B10).withValues(alpha: 0.9),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    SafeArea(
+                      top: false,
+                      child: Column(
+                        children: <Widget>[
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 8, 6, 0),
+                            child: Column(
+                              children: <Widget>[
+                                Container(
+                                  width: 38,
+                                  height: 4,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white24,
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                ),
+                                Row(
+                                  children: <Widget>[
+                                    IconButton(
+                                      tooltip: 'Close',
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () =>
+                                          Navigator.of(context).maybePop(),
+                                      icon: const Icon(
+                                        Icons.keyboard_arrow_down_rounded,
+                                        size: 26,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Text(
+                                        'NOW PLAYING',
+                                        style: context.pMono(
+                                          size: 11,
+                                          weight: FontWeight.w900,
+                                          color: Colors.white,
+                                          letterSpacing: 1.0,
+                                        ),
+                                      ),
+                                    ),
+                                    if (badge.isNotEmpty) ...<Widget>[
+                                      _NowPlayingBadge(label: badge),
+                                      const SizedBox(width: 4),
+                                    ],
+                                    IconButton(
+                                      tooltip: 'Up Next',
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () =>
+                                          unawaited(showChillQueueSheet(context)),
+                                      icon: const Icon(
+                                        Icons.queue_music_rounded,
+                                        size: 21,
+                                        color: Colors.white70,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          Expanded(
+                            child: SingleChildScrollView(
+                              physics: const BouncingScrollPhysics(),
+                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 22),
+                              child: Column(
+                                children: <Widget>[
+                                  Hero(
+                                    tag: 'track_art_${track.id}',
+                                    child: TrackCoverArt(
+                                      url: track.artworkUrl,
+                                      title: track.title,
+                                      size: artSize,
+                                      radius: 24,
+                                      isRadio: live,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  Text(
+                                    track.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style: context.pStyle(
+                                      size: 18,
+                                      weight: FontWeight.w900,
+                                      color: Colors.white,
+                                      height: 1.2,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    track.artist,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
+                                    style: context.pMono(
+                                      size: 10.5,
+                                      color: Colors.white60,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+                                  if (live)
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 7,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(
+                                          0xFFF43F5E,
+                                        ).withValues(alpha: 0.18),
+                                        borderRadius: BorderRadius.circular(20),
+                                        border: Border.all(
+                                          color: const Color(0xFFF43F5E),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: <Widget>[
+                                          const Icon(
+                                            Icons.radio_rounded,
+                                            size: 14,
+                                            color: Color(0xFFF43F5E),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            'LIVE',
+                                            style: context.pMono(
+                                              size: 10,
+                                              weight: FontWeight.w900,
+                                              color: const Color(0xFFF43F5E),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    )
+                                  else ...<Widget>[
+                                    SliderTheme(
+                                      data: SliderTheme.of(context).copyWith(
+                                        trackHeight: 3,
+                                        thumbShape:
+                                            const RoundSliderThumbShape(
+                                              enabledThumbRadius: 6,
+                                            ),
+                                        overlayShape:
+                                            const RoundSliderOverlayShape(
+                                              overlayRadius: 14,
+                                            ),
+                                        activeTrackColor: PimpoColors.mint,
+                                        inactiveTrackColor: const Color(
+                                          0xFF2A2A33,
+                                        ),
+                                        thumbColor: Colors.white,
+                                        overlayColor: PimpoColors.mint
+                                            .withValues(alpha: 0.18),
+                                      ),
+                                      child: Slider(
+                                        value: posMs,
+                                        min: 0,
+                                        max: sliderMax,
+                                        onChanged: (double value) => unawaited(
+                                          queue.seek(
+                                            Duration(
+                                              milliseconds: value.round(),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                      ),
+                                      child: Row(
+                                        children: <Widget>[
+                                          Text(
+                                            _npFmt(queue.position),
+                                            style: context.pMono(
+                                              size: 9.5,
+                                              color: Colors.white60,
+                                            ),
+                                          ),
+                                          const Spacer(),
+                                          Text(
+                                            _npFmt(
+                                              queue.duration.inMilliseconds > 0
+                                                  ? queue.duration
+                                                  : Duration(
+                                                      milliseconds:
+                                                          track.durationMs,
+                                                    ),
+                                            ),
+                                            style: context.pMono(
+                                              size: 9.5,
+                                              color: Colors.white60,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                  const SizedBox(height: 6),
+                                  Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.spaceBetween,
+                                    children: <Widget>[
+                                      IconButton(
+                                        tooltip: 'Shuffle',
+                                        constraints: const BoxConstraints.tightFor(
+                                          width: 40,
+                                          height: 46,
+                                        ),
+                                        padding: EdgeInsets.zero,
+                                        onPressed: queue.toggleShuffle,
+                                        icon: Icon(
+                                          Icons.shuffle_rounded,
+                                          size: 21,
+                                          color: queue.shuffle
+                                              ? PimpoColors.mint
+                                              : Colors.white60,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Previous',
+                                        constraints: const BoxConstraints.tightFor(
+                                          width: 40,
+                                          height: 46,
+                                        ),
+                                        padding: EdgeInsets.zero,
+                                        onPressed: () =>
+                                            unawaited(queue.previous()),
+                                        icon: const Icon(
+                                          Icons.skip_previous_rounded,
+                                          size: 26,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Back 10 seconds',
+                                        constraints: const BoxConstraints.tightFor(
+                                          width: 40,
+                                          height: 46,
+                                        ),
+                                        padding: EdgeInsets.zero,
+                                        onPressed: live
+                                            ? null
+                                            : () => unawaited(queue.skipBy(-10)),
+                                        icon: Icon(
+                                          Icons.replay_10_rounded,
+                                          size: 23,
+                                          color: live
+                                              ? Colors.white24
+                                              : Colors.white,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: playing ? 'Pause' : 'Play',
+                                        constraints: const BoxConstraints.tightFor(
+                                          width: 44,
+                                          height: 48,
+                                        ),
+                                        padding: EdgeInsets.zero,
+                                        onPressed: () =>
+                                            unawaited(queue.togglePlayPause()),
+                                        icon: AnimatedSwitcher(
+                                          duration: const Duration(
+                                            milliseconds: 180,
+                                          ),
+                                          transitionBuilder: (
+                                            Widget child,
+                                            Animation<double> anim,
+                                          ) => ScaleTransition(
+                                            scale: anim,
+                                            child: FadeTransition(
+                                              opacity: anim,
+                                              child: child,
+                                            ),
+                                          ),
+                                          child: Icon(
+                                            playing
+                                                ? Icons.pause_circle_filled_rounded
+                                                : Icons.play_circle_fill_rounded,
+                                            key: ValueKey<bool>(playing),
+                                            size: 50,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Forward 10 seconds',
+                                        constraints: const BoxConstraints.tightFor(
+                                          width: 40,
+                                          height: 46,
+                                        ),
+                                        padding: EdgeInsets.zero,
+                                        onPressed: live
+                                            ? null
+                                            : () => unawaited(queue.skipBy(10)),
+                                        icon: Icon(
+                                          Icons.forward_10_rounded,
+                                          size: 23,
+                                          color: live
+                                              ? Colors.white24
+                                              : Colors.white,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Next',
+                                        constraints: const BoxConstraints.tightFor(
+                                          width: 40,
+                                          height: 46,
+                                        ),
+                                        padding: EdgeInsets.zero,
+                                        onPressed: () =>
+                                            unawaited(queue.playNext()),
+                                        icon: const Icon(
+                                          Icons.skip_next_rounded,
+                                          size: 26,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      IconButton(
+                                        tooltip: 'Repeat',
+                                        constraints: const BoxConstraints.tightFor(
+                                          width: 40,
+                                          height: 46,
+                                        ),
+                                        padding: EdgeInsets.zero,
+                                        onPressed: queue.toggleRepeat,
+                                        icon: Icon(
+                                          queue.repeatMode == RepeatMode.one
+                                              ? Icons.repeat_one_rounded
+                                              : Icons.repeat_rounded,
+                                          size: 21,
+                                          color:
+                                              queue.repeatMode == RepeatMode.off
+                                              ? Colors.white60
+                                              : PimpoColors.mint,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.fromLTRB(
+                                      10,
+                                      10,
+                                      10,
+                                      10,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withValues(alpha: 0.06),
+                                      borderRadius: BorderRadius.circular(16),
+                                      border: Border.all(
+                                        color: Colors.white.withValues(
+                                          alpha: 0.08,
+                                        ),
+                                      ),
+                                    ),
+                                    child: SingleChildScrollView(
+                                      scrollDirection: Axis.horizontal,
+                                      child: Row(
+                                        children: <Widget>[
+                                          V8PillButton(
+                                            label: 'Save to Music/Pimpo',
+                                            icon: Icons.download_rounded,
+                                            color: PimpoColors.mint,
+                                            filled: saved,
+                                            height: 32,
+                                            fontSize: 9.5,
+                                            onTap: () => unawaited(
+                                              _saveCurrent(context, track),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          V8PillButton(
+                                            label: 'Up Next',
+                                            icon: Icons.queue_music_rounded,
+                                            color: PimpoColors.cobalt,
+                                            height: 32,
+                                            fontSize: 9.5,
+                                            onTap: () => unawaited(
+                                              showChillQueueSheet(context),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          V8PillButton(
+                                            label:
+                                                'Speed ${_npSpeedLabel(queue.playbackSpeed)}',
+                                            icon: Icons.speed_rounded,
+                                            color: PimpoColors.violet,
+                                            filled:
+                                                (queue.playbackSpeed - 1.0)
+                                                    .abs() >
+                                                0.01,
+                                            height: 32,
+                                            fontSize: 9.5,
+                                            onTap: () => unawaited(
+                                              queue.setSpeed(
+                                                _npNextSpeed(
+                                                  queue.playbackSpeed,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          V8PillButton(
+                                            label: 'Sleep Timer',
+                                            icon: Icons.bedtime_rounded,
+                                            color: PimpoColors.marigold,
+                                            height: 32,
+                                            fontSize: 9.5,
+                                            onTap: onSleepTimer,
+                                          ),
+                                          const SizedBox(width: 6),
+                                          V8PillButton(
+                                            label: 'Drive Mode',
+                                            icon: Icons
+                                                .directions_car_filled_rounded,
+                                            color: PimpoColors.vermilion,
+                                            height: 32,
+                                            fontSize: 9.5,
+                                            onTap: onDriveMode,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  Row(
+                                    children: <Widget>[
+                                      const Icon(
+                                        Icons.queue_music_rounded,
+                                        size: 16,
+                                        color: PimpoColors.mint,
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        'UP NEXT',
+                                        style: context.pMono(
+                                          size: 10,
+                                          weight: FontWeight.w900,
+                                          color: Colors.white,
+                                          letterSpacing: 0.8,
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Text(
+                                        '${upNext.length}',
+                                        style: context.pMono(
+                                          size: 9,
+                                          color: Colors.white60,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 8),
+                                  if (upNext.isEmpty)
+                                    Container(
+                                      width: double.infinity,
+                                      padding: const EdgeInsets.all(14),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white.withValues(
+                                          alpha: 0.05,
+                                        ),
+                                        borderRadius: BorderRadius.circular(14),
+                                        border: Border.all(
+                                          color: Colors.white.withValues(
+                                            alpha: 0.08,
+                                          ),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        'Queue is empty. Tap any track to load the full list.',
+                                        textAlign: TextAlign.center,
+                                        style: context.pStyle(
+                                          size: 10.5,
+                                          color: Colors.white60,
+                                        ),
+                                      ),
+                                    )
+                                  else
+                                    DragLiftList(
+                                      itemCount: upNext.length,
+                                      shrinkWrap: true,
+                                      physics: const NeverScrollableScrollPhysics(),
+                                      buildDefaultDragHandles: false,
+                                      onReorder: queue.reorder,
+                                      itemBuilder:
+                                          (
+                                            BuildContext context,
+                                            int index,
+                                          ) {
+                                            final MusicTrack item =
+                                                upNext[index];
+                                            final bool active =
+                                                track.id == item.id;
+                                            return Padding(
+                                              key: ValueKey<String>(
+                                                'now-up-${item.id}',
+                                              ),
+                                              padding: const EdgeInsets.only(
+                                                bottom: 6,
+                                              ),
+                                              child: Material(
+                                                color: Colors.transparent,
+                                                child: InkWell(
+                                                  borderRadius:
+                                                      BorderRadius.circular(12),
+                                                  onTap: () => unawaited(
+                                                    queue.jumpTo(index),
+                                                  ),
+                                                  child: Container(
+                                                    padding:
+                                                        const EdgeInsets.fromLTRB(
+                                                          8,
+                                                          6,
+                                                          4,
+                                                          6,
+                                                        ),
+                                                    decoration: BoxDecoration(
+                                                      color: active
+                                                          ? PimpoColors.mint
+                                                                .withValues(
+                                                                  alpha: 0.14,
+                                                                )
+                                                          : Colors.white
+                                                                .withValues(
+                                                                  alpha: 0.05,
+                                                                ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            12,
+                                                          ),
+                                                      border: Border.all(
+                                                        color: active
+                                                            ? PimpoColors.mint
+                                                                  .withValues(
+                                                                    alpha: 0.55,
+                                                                  )
+                                                            : Colors.white
+                                                                  .withValues(
+                                                                    alpha: 0.07,
+                                                                  ),
+                                                      ),
+                                                    ),
+                                                    child: Row(
+                                                      children: <Widget>[
+                                                        TrackCoverArt(
+                                                          url: item.artworkUrl,
+                                                          title: item.title,
+                                                          size: 34,
+                                                          radius: 9,
+                                                          isRadio:
+                                                              ChillPlayerService
+                                                                  .isLiveTrack(
+                                                                    item,
+                                                                  ),
+                                                        ),
+                                                        const SizedBox(width: 8),
+                                                        Expanded(
+                                                          child: Column(
+                                                            crossAxisAlignment:
+                                                                CrossAxisAlignment
+                                                                    .start,
+                                                            children: <Widget>[
+                                                              Text(
+                                                                item.title,
+                                                                maxLines: 1,
+                                                                overflow:
+                                                                    TextOverflow
+                                                                        .ellipsis,
+                                                                style: context.pStyle(
+                                                                  size: 11,
+                                                                  weight:
+                                                                      FontWeight
+                                                                          .w700,
+                                                                  color: Colors
+                                                                      .white,
+                                                                ),
+                                                              ),
+                                                              Text(
+                                                                item.artist,
+                                                                maxLines: 1,
+                                                                overflow:
+                                                                    TextOverflow
+                                                                        .ellipsis,
+                                                                style: context.pMono(
+                                                                  size: 8.5,
+                                                                  color: Colors
+                                                                      .white60,
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ),
+                                                        ),
+                                                        ReorderableDragStartListener(
+                                                          index: index,
+                                                          child: const Padding(
+                                                            padding:
+                                                                EdgeInsets.all(
+                                                                  6,
+                                                                ),
+                                                            child: Icon(
+                                                              Icons
+                                                                  .drag_handle_rounded,
+                                                              size: 18,
+                                                              color: Colors
+                                                                  .white60,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                        IconButton(
+                                                          tooltip: 'Remove',
+                                                          constraints:
+                                                              const BoxConstraints.tightFor(
+                                                                width: 30,
+                                                                height: 30,
+                                                              ),
+                                                          padding:
+                                                              EdgeInsets.zero,
+                                                          onPressed: () =>
+                                                              unawaited(
+                                                                queue.removeAt(
+                                                                  index,
+                                                                ),
+                                                              ),
+                                                          icon: const Icon(
+                                                            Icons.close_rounded,
+                                                            size: 16,
+                                                            color: Colors.white54,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            );
+                                          },
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NowPlayingBadge extends StatelessWidget {
+  const _NowPlayingBadge({required this.label});
+
+  final String label;
+
+  Color get _color {
+    switch (label) {
+      case 'LIVE':
+        return const Color(0xFFF43F5E);
+      case 'SAVED':
+        return PimpoColors.mint;
+      case '30s':
+        return PimpoColors.marigold;
+      case 'ON DEVICE':
+        return PimpoColors.mint;
+      default:
+        return PimpoColors.cobalt;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Color tone = _color;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: tone.withValues(alpha: 0.18),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: tone.withValues(alpha: 0.55)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: tone,
+          fontSize: 7.5,
+          fontWeight: FontWeight.w900,
+          letterSpacing: 0.6,
+        ),
+      ),
+    );
+  }
+}
+
 /// Queue engine facade over the single [MusicPlayerService] AudioPlayer.
 ///
 /// Every visible list tap loads the entire visible track list into the queue
 /// and selects the tapped index so Next/Previous/Shuffle/Repeat stay in sync.
+/// Seek bars stay live through the player's `onPositionChanged` and
+/// `onDurationChanged` streams; completion auto-advances via
+/// `onPlayerComplete`, so the Chill UI never owns a second audio player.
 class ChillQueueController extends ChangeNotifier {
   ChillQueueController._() {
     MusicPlayerService.instance.addListener(_onPlayerChanged);

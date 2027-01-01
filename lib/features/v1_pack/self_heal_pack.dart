@@ -14,7 +14,7 @@ import 'motion_kit.dart';
 import 'security_ux_pack.dart';
 
 /// Released build label shown in Settings diagnostics.
-const String pimpoBuildVersionLabel = 'v1.0.4+30';
+const String pimpoBuildVersionLabel = 'v1.0.5+31';
 
 // -----------------------------------------------------------------------------
 // Zero-Crash Tab Guard
@@ -173,7 +173,7 @@ class _SelfHealDiagnosticsCardState extends State<SelfHealDiagnosticsCard> {
     final int plus = base.indexOf('+');
     if (plus >= 0) base = base.substring(0, plus);
     if (!base.startsWith('v')) base = 'v$base';
-    return '$base+30';
+    return '$base+31';
   }
 
   String _formatBytes(int bytes) {

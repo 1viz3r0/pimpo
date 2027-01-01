@@ -811,6 +811,7 @@ class MusicTrack {
     this.durationMs = 0,
     DateTime? createdAt,
     this.localPath = '',
+    this.savedPath = '',
     this.isRadio = false,
     this.isFullTrack = false,
     this.isLive = false,
@@ -828,6 +829,7 @@ class MusicTrack {
   int durationMs;
   final DateTime createdAt;
   String localPath;
+  String savedPath;
   bool isRadio;
   bool isFullTrack;
   bool isLive;
@@ -838,8 +840,11 @@ class MusicTrack {
   bool get isLocal => localPath.trim().isNotEmpty;
   bool get isPlayable => isLocal || audioUrl.trim().isNotEmpty;
   bool get isLiveStream => isLive || isRadio;
+  bool get isSaved => savedPath.trim().isNotEmpty;
   bool get isPreviewTrack =>
-      badge.trim() == '30s Preview' || id.startsWith('preview_');
+      badge.trim() == '30s Preview' ||
+      badge.trim() == '30s' ||
+      id.startsWith('preview_');
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
@@ -851,6 +856,7 @@ class MusicTrack {
         'duration_ms': durationMs,
         'created_at': createdAt.millisecondsSinceEpoch,
         'local_path': localPath,
+        'saved_path': savedPath,
         'is_radio': isRadio,
         'is_full_track': isFullTrack,
         'is_live': isLive,
@@ -890,6 +896,7 @@ class MusicTrack {
       durationMs: durationMs,
       createdAt: when,
       localPath: (raw['local_path'] ?? raw['localPath'] ?? '').toString(),
+      savedPath: (raw['saved_path'] ?? raw['savedPath'] ?? '').toString(),
       isRadio: raw['is_radio'] == true || raw['isRadio'] == true,
       isFullTrack: raw['is_full_track'] == true || raw['isFullTrack'] == true || raw['is_full_track'] == 'true',
       isLive: raw['is_live'] == true || raw['isLive'] == true || raw['is_live'] == 'true' || raw['is_radio'] == true || raw['isRadio'] == true,
