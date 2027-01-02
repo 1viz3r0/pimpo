@@ -18,7 +18,7 @@ class StreamResolver {
   StreamResolver._();
 
   static const int maxRedirects = 8;
-  static const String userAgent = 'Pimpo/1.1.0';
+  static const String userAgent = 'Pimpo/1.2.0';
   static const Duration connectTimeout = Duration(seconds: 15);
   static const Duration responseTimeout = Duration(seconds: 30);
 

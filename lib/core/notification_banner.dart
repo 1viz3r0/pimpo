@@ -164,7 +164,7 @@ class _NotificationBannerHostState extends State<NotificationBannerHost> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              color: Color(0xFFEDEAE2),
+                              color: Color(0xFFF4F4F6),
                               fontSize: 12.5,
                               fontWeight: FontWeight.w800,
                               height: 1.2,

@@ -32,7 +32,6 @@ import 'screens/call_screen.dart';
 import 'screens/chats_screen.dart';
 import 'screens/chill_screen.dart';
 import 'screens/home_screen.dart';
-import 'screens/leaderboard_screen.dart';
 import 'screens/permissions_screen.dart';
 import 'screens/profile_screen.dart';
 import 'screens/radar_screen.dart';
@@ -544,27 +543,21 @@ class _PimpoShellState extends State<PimpoShell> with WidgetsBindingObserver {
                 ),
               WalkMeHomeBanner(controller: c),
               Expanded(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 220),
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  transitionBuilder: (Widget child, Animation<double> animation) {
-                    final Animation<Offset> slide = Tween<Offset>(
-                      begin: const Offset(0.035, 0),
-                      end: Offset.zero,
-                    ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic));
-                    return FadeTransition(
-                      opacity: animation,
-                      child: SlideTransition(position: slide, child: child),
-                    );
-                  },
-                  child: KeyedSubtree(
-                    key: ValueKey<int>(tab),
-                    child: ZeroCrashTabGuard(
-                      label: 'tab-$tab',
-                      child: _pages[tab]!,
-                    ),
-                  ),
+                child: IndexedStack(
+                  index: tab,
+                  children: <Widget>[
+                    for (int i = 0; i < 5; i++)
+                      if (_pages[i] != null)
+                        KeyedSubtree(
+                          key: ValueKey<int>(i),
+                          child: ZeroCrashTabGuard(
+                            label: 'tab-$i',
+                            child: _pages[i]!,
+                          ),
+                        )
+                      else
+                        const SizedBox.shrink(),
+                  ],
                 ),
               ),
               PimpoMiniPlayer(controller: c),
@@ -646,151 +639,53 @@ class _TopBar extends StatelessWidget {
     );
   }
 
-  void _openLeaderboard(BuildContext context) {
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (BuildContext routeContext) => LeaderboardScreen(controller: controller),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final UserProfile? me = controller.myProfile;
-    final bool adminRing = controller.isAdmin && controller.adminMode;
+    const List<String> titles = <String>['Home', 'Chat', 'Activity', 'Radar', 'Chill'];
+    final String title = titles[controller.tabIndex.clamp(0, 4)];
+    final bool adminActive = controller.isAdmin && controller.adminMode;
     return Container(
-      padding: const EdgeInsets.fromLTRB(12, 5, 8, 5),
+      padding: const EdgeInsets.fromLTRB(14, 8, 10, 8),
       decoration: BoxDecoration(
         color: context.pBg,
-        border: Border(bottom: BorderSide(color: context.pLine, width: context.pBorderWidth)),
+        border: Border(bottom: BorderSide(color: context.pLine, width: 1)),
       ),
       child: Row(
         children: <Widget>[
-          const PimpoLogo(iconSize: 24),
-          const SizedBox(width: 6),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            decoration: BoxDecoration(
-              color: context.pCardAlt,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: context.pLine, width: 1),
-            ),
-            child: Text(
-              'v1.1',
-              style: context.pMono(
-                size: 8.5,
-                weight: FontWeight.w900,
-                color: context.pInk,
-                letterSpacing: 0.4,
-              ),
+          const PimpoLogo(iconSize: 30, showWordmark: false),
+          const SizedBox(width: 9),
+          Text(
+            title,
+            style: context.pStyle(
+              size: 17,
+              weight: FontWeight.w800,
+              color: context.pInk,
+              letterSpacing: -0.2,
             ),
           ),
-          const SizedBox(width: 6),
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              color: pimpoPresenceInfo(me).state == PresenceState.online
-                  ? PimpoColors.mint
-                  : Colors.transparent,
-              shape: BoxShape.circle,
-              border: Border.all(color: PimpoColors.mint, width: 1.6),
-            ),
-          ),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Center(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  ListenableBuilder(
-                    listenable: MusicPlayerService.instance,
-                builder: (BuildContext context, Widget? _) {
-                  final bool playing = MusicPlayerService.instance.playing;
-                  return Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: () => controller.selectTab(4),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 220),
-                        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: playing
-                                ? const <Color>[Color(0xFF2563EB), Color(0xFF8B5CF6)]
-                                : (context.pDark
-                                    ? const <Color>[Color(0xFF1B1B22), Color(0xFF24242E)]
-                                    : const <Color>[Color(0xFFF2F0EA), Color(0xFFE7E3DA)]),
-                          ),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: playing
-                                ? PimpoColors.mint.withValues(alpha: 0.7)
-                                : context.pLine,
-                            width: 1.2,
-                          ),
-                          boxShadow: playing
-                              ? <BoxShadow>[
-                                  BoxShadow(
-                                    color: PimpoColors.cobalt.withValues(alpha: 0.32),
-                                    blurRadius: 14,
-                                    offset: const Offset(0, 4),
-                                  ),
-                                ]
-                              : null,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            const Text('🎵', style: TextStyle(fontSize: 13)),
-                            const SizedBox(width: 5),
-                            Text(
-                              'Chill',
-                              style: context.pStyle(
-                                size: 12.5,
-                                weight: FontWeight.w900,
-                                color: playing ? Colors.white : context.pInk,
-                                letterSpacing: 0.3,
-                              ),
-                            ),
-                            if (playing) ...<Widget>[
-                              const SizedBox(width: 7),
-                              const _ChillEqualizer(),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                    },
-                  ),
-                  const SizedBox(width: 6),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () => _openLeaderboard(context),
-                    child: Container(
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: context.pCard,
-                        border: Border.all(color: context.pLine),
-                      ),
-                      child: const Icon(Icons.emoji_events_rounded, size: 16, color: PimpoColors.cobalt),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(width: 4),
+          const Spacer(),
           if (controller.isAdmin) ...<Widget>[
-            ZineStamp(
-              label: 'ADMIN',
-              color: controller.adminMode ? PimpoColors.violet : context.pMuted,
-              filled: controller.adminMode,
-              fontSize: 8,
+            InkWell(
+              borderRadius: BorderRadius.circular(999),
               onTap: () => controller.setAdminMode(!controller.adminMode),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                decoration: BoxDecoration(
+                  color: adminActive ? context.pInk : Colors.transparent,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: adminActive ? context.pInk : context.pLine, width: 1),
+                ),
+                child: Text(
+                  'ADMIN',
+                  style: context.pMono(
+                    size: 8.5,
+                    weight: FontWeight.w800,
+                    color: adminActive ? context.pBg : context.pMuted,
+                    letterSpacing: 0.6,
+                  ),
+                ),
+              ),
             ),
             const SizedBox(width: 4),
           ],
@@ -802,10 +697,10 @@ class _TopBar extends StatelessWidget {
               borderRadius: BorderRadius.circular(999),
               onTap: controller.toggleTheme,
               child: Padding(
-                padding: const EdgeInsets.all(6),
+                padding: const EdgeInsets.all(7),
                 child: Icon(
-                  controller.isDarkMode ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-                  size: 18,
+                  controller.isDarkMode ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+                  size: 19,
                   color: context.pMuted,
                 ),
               ),
@@ -819,21 +714,13 @@ class _TopBar extends StatelessWidget {
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 border: Border.all(
-                  color: adminRing ? PimpoColors.violet : context.pLine,
-                  width: adminRing ? 2.2 : 1,
+                  color: adminActive ? context.pInk : context.pLine,
+                  width: 1,
                 ),
-                boxShadow: adminRing
-                    ? <BoxShadow>[
-                        BoxShadow(
-                          color: PimpoColors.violet.withValues(alpha: 0.45),
-                          blurRadius: 8,
-                        ),
-                      ]
-                    : null,
               ),
               child: AvatarCircle(
                 name: me?.displayName ?? controller.displayName,
-                size: 32,
+                size: 30,
                 imageUrl: me?.avatarUrl ?? '',
                 cacheKey: controller.selfId,
               ),
@@ -909,9 +796,9 @@ class _AdminBanner extends StatelessWidget {
       margin: const EdgeInsets.fromLTRB(14, 8, 14, 0),
       padding: const EdgeInsets.fromLTRB(10, 7, 6, 7),
       decoration: BoxDecoration(
-        color: PimpoColors.violet.withValues(alpha: context.pDark ? 0.18 : 0.08),
-        borderRadius: BorderRadius.circular(3),
-        border: Border.all(color: PimpoColors.violet, width: 2),
+        color: context.pCardAlt,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: context.pLine, width: 1),
       ),
       child: Row(
         children: <Widget>[
@@ -927,7 +814,7 @@ class _AdminBanner extends StatelessWidget {
               'INLINE EDIT · DEL',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: context.pMono(size: 8.5, weight: FontWeight.w800, color: PimpoColors.violet, letterSpacing: 0.4),
+              style: context.pMono(size: 8.5, weight: FontWeight.w800, color: context.pMuted, letterSpacing: 0.4),
             ),
           ),
           InkWell(
@@ -951,11 +838,11 @@ class _BottomNav extends StatelessWidget {
 
   static const List<String> _labels = <String>['Home', 'Chat', 'Activity', 'Radar', 'Chill'];
   static const List<IconData> _icons = <IconData>[
-    Icons.home_rounded,
-    Icons.chat_bubble_rounded,
-    Icons.bolt_rounded,
+    Icons.home_outlined,
+    Icons.chat_bubble_outline_rounded,
+    Icons.bolt_outlined,
     Icons.radar_rounded,
-    Icons.nightlife_rounded,
+    Icons.music_note_outlined,
   ];
 
   @override
@@ -965,34 +852,24 @@ class _BottomNav extends StatelessWidget {
       unread += thread.unread;
     }
     final int activity = controller.visibleActivityItems.length;
-    final bool dark = context.pDark;
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+        padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
         child: Container(
           height: 58,
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
-            color: dark ? const Color(0xFF13131A) : const Color(0xFFFFFFFF),
-            borderRadius: BorderRadius.circular(28),
-            border: Border.all(
-              color: dark ? const Color(0xFF272733) : const Color(0xFF111111),
-              width: dark ? 1.0 : 1.5,
-            ),
-            boxShadow: dark
-                ? <BoxShadow>[
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.35),
-                      blurRadius: 18,
-                      offset: const Offset(0, 6),
-                    ),
-                  ]
+            color: context.pCard,
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: context.pLine, width: 1),
+            boxShadow: context.pDark
+                ? null
                 : const <BoxShadow>[
                     BoxShadow(
-                      color: Color(0xFF111111),
-                      offset: Offset(2, 2),
-                      blurRadius: 0,
+                      color: Color(0x0F000000),
+                      blurRadius: 18,
+                      offset: Offset(0, 6),
                     ),
                   ],
           ),
@@ -1007,7 +884,6 @@ class _BottomNav extends StatelessWidget {
                       icon: _icons[i],
                       selected: controller.tabIndex == i,
                       badge: i == 1 ? unread : (i == 2 ? activity : 0),
-                      highlightDots: i == 1 || i == 2,
                       onTap: () => controller.selectTab(i),
                     ),
                   ),
@@ -1027,7 +903,6 @@ class _NavItem extends StatelessWidget {
     required this.selected,
     required this.badge,
     required this.onTap,
-    this.highlightDots = false,
   });
 
   final String label;
@@ -1035,12 +910,10 @@ class _NavItem extends StatelessWidget {
   final bool selected;
   final int badge;
   final VoidCallback onTap;
-  final bool highlightDots;
 
   @override
   Widget build(BuildContext context) {
-    final Color tone = selected ? PimpoColors.cobalt : context.pMuted;
-    final bool dark = context.pDark;
+    final Color tone = selected ? context.pInk : context.pMuted;
     return InkWell(
       onTap: onTap,
       child: Column(
@@ -1050,61 +923,41 @@ class _NavItem extends StatelessWidget {
             clipBehavior: Clip.none,
             children: <Widget>[
               AnimatedContainer(
-                duration: const Duration(milliseconds: 240),
+                duration: const Duration(milliseconds: 220),
                 curve: Curves.easeOutCubic,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
                 decoration: BoxDecoration(
-                  color: selected
-                      ? (dark ? const Color(0xFF1C1C26) : const Color(0xFFF2F0EA))
-                      : Colors.transparent,
+                  color: selected ? context.pInk : Colors.transparent,
                   borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: selected ? PimpoColors.cobalt.withValues(alpha: 0.45) : Colors.transparent,
-                    width: 1,
-                  ),
                 ),
-                child: AnimatedScale(
-                  duration: const Duration(milliseconds: 240),
-                  curve: Curves.easeOutCubic,
-                  scale: selected ? 1.08 : 1.0,
-                  child: Icon(icon, size: 19, color: tone),
-                ),
+                child: Icon(icon, size: 19, color: selected ? context.pBg : context.pMuted),
               ),
-              if (highlightDots && badge > 0)
+              if (badge > 0)
                 Positioned(
-                  right: -2,
+                  right: -3,
                   top: -2,
                   child: Container(
-                    width: 8,
-                    height: 8,
+                    width: 7,
+                    height: 7,
                     decoration: BoxDecoration(
                       color: PimpoColors.vermilion,
                       shape: BoxShape.circle,
-                      border: Border.all(
-                        color: dark ? const Color(0xFF13131A) : const Color(0xFFFFFFFF),
-                        width: 1.4,
-                      ),
-                      boxShadow: <BoxShadow>[
-                        BoxShadow(
-                          color: PimpoColors.vermilion.withValues(alpha: 0.55),
-                          blurRadius: 6,
-                        ),
-                      ],
+                      border: Border.all(color: context.pCard, width: 1.2),
                     ),
                   ),
                 ),
             ],
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 3),
           AnimatedDefaultTextStyle(
             duration: const Duration(milliseconds: 200),
             style: context.pMono(
               size: 7.5,
-              weight: selected ? FontWeight.w900 : FontWeight.w700,
+              weight: selected ? FontWeight.w800 : FontWeight.w600,
               color: tone,
-              letterSpacing: 0.4,
+              letterSpacing: 0.3,
             ),
-            child: Text(label.toUpperCase()),
+            child: Text(label),
           ),
         ],
       ),
@@ -1174,10 +1027,10 @@ class _IncomingCallDialogState extends State<_IncomingCallDialog> {
   @override
   Widget build(BuildContext context) {
     const Color surface = Color(0xFF121216);
-    const Color line = Color(0xFF2A2A34);
+    const Color line = Color(0xFF23262D);
     const Color mint = Color(0xFF22C55E);
     const Color cobalt = Color(0xFF2563EB);
-    const Color vermilion = Color(0xFFF43F5E);
+    const Color vermilion = Color(0xFFEF4444);
     final bool video = widget.call.video;
     final Color accent = video ? cobalt : mint;
     return Dialog(
@@ -1281,7 +1134,7 @@ class _IncomingCallDialogState extends State<_IncomingCallDialog> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
               decoration: BoxDecoration(
-                color: const Color(0xFF1B1B22),
+                color: const Color(0xFF1B1E24),
                 borderRadius: BorderRadius.circular(999),
                 border: Border.all(color: line),
               ),

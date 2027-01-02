@@ -984,6 +984,9 @@ class MusicTrack {
     this.artworkUrl = '',
     this.badge = '',
     this.downloadable = false,
+    this.isEmbedFullSong = false,
+    this.videoId = '',
+    this.isVault = false,
   }) : createdAt = createdAt ?? DateTime.now();
 
   final String id;
@@ -1002,9 +1005,15 @@ class MusicTrack {
   String artworkUrl;
   String badge;
   bool downloadable;
+  bool isEmbedFullSong;
+  String videoId;
+  bool isVault;
 
   bool get isLocal => localPath.trim().isNotEmpty;
-  bool get isPlayable => isLocal || audioUrl.trim().isNotEmpty;
+  bool get isPlayable =>
+      isLocal ||
+      (isEmbedFullSong && videoId.trim().isNotEmpty) ||
+      audioUrl.trim().isNotEmpty;
   bool get isLiveStream => isLive || isRadio;
   bool get isSaved => savedPath.trim().isNotEmpty;
   bool get isPreviewTrack =>
@@ -1029,6 +1038,9 @@ class MusicTrack {
         'artwork_url': artworkUrl,
         'badge': badge,
         'downloadable': downloadable,
+        'is_embed_full_song': isEmbedFullSong,
+        'video_id': videoId,
+        'is_vault': isVault,
       };
 
   static MusicTrack? fromJson(Object? raw) {
@@ -1072,6 +1084,9 @@ class MusicTrack {
       artworkUrl: (r['artwork_url'] ?? r['artworkUrl'] ?? '').toString(),
       badge: r['badge']?.toString() ?? '',
       downloadable: flag(r['downloadable']),
+      isEmbedFullSong: flag(r['is_embed_full_song'] ?? r['isEmbedFullSong']),
+      videoId: (r['video_id'] ?? r['videoId'] ?? '').toString(),
+      isVault: flag(r['is_vault'] ?? r['isVault']),
     );
   }
 }

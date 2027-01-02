@@ -134,7 +134,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               Container(width: 5, height: 20, color: PimpoColors.cobalt),
                               const SizedBox(width: 7),
                               TextDecodeWidget(
-                                text: 'PIMPO // HOME',
+                                text: 'HOME',
                                 style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
                               ),
                             ],
@@ -506,19 +506,18 @@ class _QuickDropFab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: PimpoColors.cobalt,
-      shape: const CircleBorder(),
-      elevation: 4,
-      shadowColor: Colors.black54,
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: () => showQuickDropSheet(context, controller),
-        child: const SizedBox(
-          width: 56,
-          height: 56,
-          child: Icon(Icons.add_rounded, size: 30, color: Colors.white),
+    return InkWell(
+      customBorder: const CircleBorder(),
+      onTap: () => showQuickDropSheet(context, controller),
+      child: Container(
+        width: 52,
+        height: 52,
+        decoration: BoxDecoration(
+          color: context.pCard,
+          shape: BoxShape.circle,
+          border: Border.all(color: context.pLine, width: 1),
         ),
+        child: Icon(Icons.add_rounded, size: 26, color: context.pInk),
       ),
     );
   }
@@ -544,7 +543,7 @@ class _QuickDropTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: dark ? const Color(0xFF1C1C26) : context.pCardAlt,
+      color: dark ? const Color(0xFF1B1E24) : context.pCardAlt,
       borderRadius: BorderRadius.circular(16),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
@@ -937,8 +936,8 @@ class _DropHeroCard extends StatelessWidget {
           const SizedBox(height: 8),
           V8PillButton(
             label: 'Group Chat',
-            icon: Icons.forum_rounded,
-            color: PimpoColors.violet,
+            icon: Icons.forum_outlined,
+            color: PimpoColors.muted,
             height: 34,
             fontSize: 10.5,
             expand: true,
@@ -1089,8 +1088,8 @@ class _DropCard extends StatelessWidget {
           const SizedBox(height: 7),
           V8PillButton(
             label: 'Group Chat',
-            icon: Icons.forum_rounded,
-            color: PimpoColors.violet,
+            icon: Icons.forum_outlined,
+            color: PimpoColors.muted,
             height: 30,
             fontSize: 10,
             expand: true,
@@ -1491,14 +1490,7 @@ class _PostCard extends StatelessWidget {
     final BoxDecoration baseCard = context.pZineCard(radius: 4);
     final BoxDecoration cardDecoration = highlighted
         ? baseCard.copyWith(
-            border: Border.all(color: PimpoColors.marigold, width: 2),
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: PimpoColors.marigold.withValues(alpha: 0.35),
-                blurRadius: 14,
-                spreadRadius: 1,
-              ),
-            ],
+            border: Border.all(color: PimpoColors.cobalt, width: 1),
           )
         : baseCard;
     return GestureDetector(

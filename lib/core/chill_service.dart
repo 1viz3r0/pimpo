@@ -375,13 +375,13 @@ class ChillService {
       return MusicTrack(
         id: 'archive_${safeKey(identifier)}_${_stableHash(fileName)}',
         title: title,
-        artist: creator.isEmpty ? 'Archive' : creator,
+        artist: creator.isEmpty ? 'Unknown artist' : creator,
         audioUrl:
             'https://archive.org/download/${Uri.encodeComponent(identifier)}/$encodedPath',
         durationMs: durationMs,
         artworkUrl:
             'https://archive.org/services/img/${Uri.encodeComponent(identifier)}',
-        badge: 'Archive',
+        badge: 'FULL',
         downloadable: true,
       );
     } catch (_) {

@@ -53,7 +53,7 @@ class QrScreen extends StatelessWidget {
         backgroundColor: context.pBg,
         surfaceTintColor: Colors.transparent,
         title: Text(
-          'PIMPO // QR PASS',
+          'QR PASS',
           style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.0),
         ),
       ),
@@ -463,7 +463,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> with WidgetsBindingOb
           backgroundColor: context.pBg,
           surfaceTintColor: Colors.transparent,
           title: Text(
-            'PIMPO // SCAN',
+            'SCAN',
             style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.0),
           ),
         ),

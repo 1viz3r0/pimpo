@@ -299,11 +299,8 @@ class V8PillButton extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
             color: filled ? (enabled ? tone : tone.withValues(alpha: 0.4)) : context.pCard,
-            borderRadius: BorderRadius.circular(3),
-            border: Border.all(color: enabled ? tone : tone.withValues(alpha: 0.35), width: context.pBorderWidth),
-            boxShadow: filled && enabled && context.pDark == false
-                ? <BoxShadow>[BoxShadow(color: PimpoColors.inkShadow, offset: PimpoColors.shadowOffset, blurRadius: 0)]
-                : null,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: enabled ? tone : tone.withValues(alpha: 0.35), width: 1),
           ),
           child: expand ? SizedBox(width: double.infinity, child: row) : row,
         ),
@@ -693,26 +690,14 @@ class ZineTicket extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      decoration: BoxDecoration(
-        boxShadow: context.pShadow,
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: ClipPath(
-        clipper: NotchedTicketClipper(notchRadius: notchRadius, notchY: notchY),
-        child: Container(
-          decoration: BoxDecoration(
-            color: color ?? context.pCard,
-            border: Border.all(color: context.pLine, width: context.pBorderWidth),
-          ),
-          padding: padding,
-          child: child,
-        ),
-      ),
+      decoration: context.pZineCard(radius: 20, color: color),
+      padding: padding,
+      child: child,
     );
   }
 }
 
-/// White Polaroid frame used for Flash Stories.
+/// Clean studio frame used for Flash Stories.
 class ZinePolaroid extends StatelessWidget {
   const ZinePolaroid({
     super.key,
@@ -731,28 +716,15 @@ class ZinePolaroid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool dark = context.pDark;
     return Container(
       width: width,
       height: height,
       padding: padding,
-      decoration: BoxDecoration(
-        color: dark ? const Color(0xFF13131A) : const Color(0xFFFFFFFF),
-        borderRadius: BorderRadius.circular(3),
-        border: Border.all(
-          color: dark ? const Color(0xFF272733) : PimpoColors.inkShadow,
-          width: dark ? 1.0 : 2.0,
-        ),
-        boxShadow: dark
-            ? const <BoxShadow>[]
-            : const <BoxShadow>[
-                BoxShadow(color: PimpoColors.inkShadow, offset: Offset(3, 3), blurRadius: 0),
-              ],
-      ),
+      decoration: context.pZineCard(radius: 16),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Expanded(child: ClipRRect(borderRadius: BorderRadius.circular(1), child: child)),
+          Expanded(child: ClipRRect(borderRadius: BorderRadius.circular(12), child: child)),
           if (caption != null) ...<Widget>[const SizedBox(height: 5), caption!],
         ],
       ),
@@ -760,7 +732,7 @@ class ZinePolaroid extends StatelessWidget {
   }
 }
 
-/// Highlighter marker card for Vibe Notes.
+/// Clean elevated note card for Vibe Notes.
 class ZineHighlighterCard extends StatelessWidget {
   const ZineHighlighterCard({
     super.key,
@@ -781,28 +753,15 @@ class ZineHighlighterCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool dark = context.pDark;
     final Widget card = Container(
       width: width,
       height: height,
       padding: padding,
-      decoration: BoxDecoration(
-        color: dark ? const Color(0xFF13131A) : PimpoColors.highlighter,
-        borderRadius: BorderRadius.circular(3),
-        border: Border.all(
-          color: dark ? const Color(0xFFFDE047) : PimpoColors.inkShadow,
-          width: 1.5,
-        ),
-        boxShadow: dark
-            ? const <BoxShadow>[]
-            : const <BoxShadow>[
-                BoxShadow(color: PimpoColors.inkShadow, offset: Offset(2, 2), blurRadius: 0),
-              ],
-      ),
+      decoration: context.pZineCard(radius: 16, color: context.pCardAlt),
       child: child,
     );
     if (onTap == null && onLongPress == null) return card;
-    return InkWell(onTap: onTap, onLongPress: onLongPress, child: card);
+    return InkWell(borderRadius: BorderRadius.circular(16), onTap: onTap, onLongPress: onLongPress, child: card);
   }
 }
 
@@ -825,25 +784,26 @@ class ZineStamp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final Color tone = filled ? context.pInk : context.pMuted;
     final Widget stamp = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: filled ? color : Colors.transparent,
-        borderRadius: BorderRadius.circular(2),
-        border: Border.all(color: color, width: 1.8),
+        color: filled ? context.pInk : Colors.transparent,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: tone, width: 1),
       ),
       child: Text(
         label.toUpperCase(),
         style: context.pMono(
           size: fontSize,
-          weight: FontWeight.w900,
-          color: filled ? Colors.white : color,
-          letterSpacing: 0.7,
+          weight: FontWeight.w800,
+          color: filled ? context.pBg : tone,
+          letterSpacing: 0.6,
         ),
       ),
     );
     if (onTap == null) return stamp;
-    return InkWell(onTap: onTap, child: stamp);
+    return InkWell(borderRadius: BorderRadius.circular(999), onTap: onTap, child: stamp);
   }
 }
 

@@ -25,7 +25,7 @@ class TrackCoverArt extends StatelessWidget {
   static const List<List<Color>> _palettes = <List<Color>>[
     <Color>[Color(0xFF2563EB), Color(0xFF8B5CF6)],
     <Color>[Color(0xFF0EA5E9), Color(0xFF14B8A6)],
-    <Color>[Color(0xFFF43F5E), Color(0xFFF59E0B)],
+    <Color>[Color(0xFFEF4444), Color(0xFFF59E0B)],
     <Color>[Color(0xFF8B5CF6), Color(0xFFEC4899)],
     <Color>[Color(0xFF10B981), Color(0xFF2563EB)],
     <Color>[Color(0xFFF59E0B), Color(0xFFEF4444)],

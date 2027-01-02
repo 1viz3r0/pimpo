@@ -36,8 +36,8 @@ class PimpoLogo extends StatelessWidget {
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: const Color(0xFF0A0A0A),
-            borderRadius: BorderRadius.circular(iconSize * 0.24),
-            border: Border.all(color: const Color(0xFF232326), width: 1),
+            borderRadius: BorderRadius.circular(iconSize * 0.28),
+            border: Border.all(color: PimpoColors.borderDark, width: 1),
           ),
           child: Image.asset(
             'assets/images/pimpo_logo.jpg',
@@ -444,17 +444,17 @@ class PimpoOutlineButton extends StatelessWidget {
     required this.label,
     required this.onPressed,
     this.icon,
-    this.color = PimpoColors.coral,
+    this.color,
     this.height = 46,
     this.fontSize = 12.5,
-    this.radius = 14,
+    this.radius = 999,
     this.expand = false,
   });
 
   final String label;
   final VoidCallback? onPressed;
   final IconData? icon;
-  final Color color;
+  final Color? color;
   final double height;
   final double fontSize;
   final double radius;
@@ -463,6 +463,7 @@ class PimpoOutlineButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool enabled = onPressed != null;
+    final Color tone = color ?? context.pInk;
     return MouseRegion(
       cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       child: GestureDetector(
@@ -474,16 +475,16 @@ class PimpoOutlineButton extends StatelessWidget {
             height: height,
             padding: const EdgeInsets.symmetric(horizontal: 16),
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.08),
+              color: Colors.transparent,
               borderRadius: BorderRadius.circular(radius),
-              border: Border.all(color: color.withValues(alpha: 0.85), width: 1.2),
+              border: Border.all(color: tone, width: 1),
             ),
             child: Row(
               mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
               children: <Widget>[
                 if (icon != null) ...<Widget>[
-                  Icon(icon, size: fontSize + 5, color: color),
+                  Icon(icon, size: fontSize + 5, color: tone),
                   const SizedBox(width: 7),
                 ],
                 Flexible(
@@ -494,7 +495,7 @@ class PimpoOutlineButton extends StatelessWidget {
                     style: context.pMono(
                       size: fontSize,
                       weight: FontWeight.w700,
-                      color: color,
+                      color: tone,
                       height: 1.1,
                     ),
                   ),
@@ -899,8 +900,6 @@ class PimpoSegmented extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Gradient gradient = activeGradient ?? PimpoColors.tealGradient;
-    final bool darkText = gradient.colors.first.computeLuminance() > 0.45;
     final List<Widget> tabs = List<Widget>.generate(labels.length, (int index) {
       final bool selected = index == selectedIndex;
       final Widget tab = MouseRegion(
@@ -913,7 +912,7 @@ class PimpoSegmented extends StatelessWidget {
             curve: Curves.easeOut,
             padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 9),
             decoration: BoxDecoration(
-              color: selected ? gradient.colors.first : null,
+              color: selected ? context.pInk : Colors.transparent,
               borderRadius: BorderRadius.circular(999),
             ),
             child: Row(
@@ -924,7 +923,7 @@ class PimpoSegmented extends StatelessWidget {
                   Icon(
                     icons![index],
                     size: 15,
-                    color: selected ? (darkText ? PimpoColors.ink : Colors.white) : context.pMuted,
+                    color: selected ? context.pBg : context.pMuted,
                   ),
                   const SizedBox(width: 5),
                 ],
@@ -936,9 +935,7 @@ class PimpoSegmented extends StatelessWidget {
                     style: context.pStyle(
                       size: 12.5,
                       weight: selected ? FontWeight.w700 : FontWeight.w600,
-                      color: selected
-                          ? (darkText ? PimpoColors.ink : Colors.white)
-                          : context.pMuted,
+                      color: selected ? context.pBg : context.pMuted,
                       height: 1.1,
                     ),
                   ),
@@ -987,9 +984,7 @@ class PimpoChoiceChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color base = accent ?? PimpoColors.teal;
-    final Color selectedFg = base.computeLuminance() > 0.5 ? PimpoColors.bg : Colors.white;
-    final Color fg = selected ? selectedFg : (dark ? PimpoColors.darkMuted : context.pMuted);
+    final Color fg = selected ? context.pBg : (dark ? PimpoColors.darkMuted : context.pMuted);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -1000,10 +995,11 @@ class PimpoChoiceChip extends StatelessWidget {
           curve: Curves.easeOut,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
           decoration: BoxDecoration(
-            color: selected ? base : (dark ? PimpoColors.darkCardAlt : context.pCard),
+            color: selected ? context.pInk : (dark ? PimpoColors.darkCardAlt : context.pCard),
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: selected ? Colors.transparent : (dark ? PimpoColors.darkBorder : context.pLine),
+              color: selected ? context.pInk : (dark ? PimpoColors.darkBorder : context.pLine),
+              width: 1,
             ),
           ),
           child: Row(

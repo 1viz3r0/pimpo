@@ -258,7 +258,7 @@ class _AdminConsoleState extends State<AdminConsole> {
             surfaceTintColor: Colors.transparent,
             title: Row(
               children: <Widget>[
-                Text('PIMPO // ADMIN', style: context.pMono(size: 13, weight: FontWeight.w900, color: PimpoColors.violet, letterSpacing: 1.0)),
+                Text('ADMIN', style: context.pMono(size: 13, weight: FontWeight.w900, color: PimpoColors.violet, letterSpacing: 1.0)),
                 const SizedBox(width: 7),
                 const ZineStamp(label: 'ADMIN', color: PimpoColors.violet, filled: true, fontSize: 8),
               ],
@@ -304,6 +304,8 @@ class _AdminConsoleState extends State<AdminConsole> {
                 const _TurnSetupCard(),
                 const SizedBox(height: 12),
                 const _JamendoSetupCard(),
+                const SizedBox(height: 12),
+                const _MusicSearchKeyCard(),
                 const SizedBox(height: 12),
                 _approvalsCard(context, c),
                 const SizedBox(height: 12),
@@ -1406,7 +1408,7 @@ class _JamendoSetupCardState extends State<_JamendoSetupCard> {
               const SizedBox(width: 7),
               Expanded(
                 child: Text(
-                  'FULL-TRACK SOURCE (OPTIONAL)',
+                  'EXTRA FULL-TRACK CATALOG (OPTIONAL)',
                   style: context.pMono(
                     size: 10,
                     weight: FontWeight.w900,
@@ -1419,7 +1421,7 @@ class _JamendoSetupCardState extends State<_JamendoSetupCard> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Optional client ID for an extra full-length catalog. Other full-track sources stay enabled when left blank.',
+            'Optional catalog client ID for extra full-length tracks. Other full-track sources stay enabled when left blank.',
             style: context.pStyle(size: 9.5, color: context.pMuted, height: 1.3),
           ),
           const SizedBox(height: 10),
@@ -1432,7 +1434,7 @@ class _JamendoSetupCardState extends State<_JamendoSetupCard> {
             TextField(
               controller: _clientId,
               decoration: const InputDecoration(
-                labelText: 'Jamendo Client ID',
+                labelText: 'Catalog Client ID',
                 hintText: 'Optional — leave blank to disable',
                 isDense: true,
               ),
@@ -1443,6 +1445,143 @@ class _JamendoSetupCardState extends State<_JamendoSetupCard> {
               icon: Icons.save_rounded,
               color: PimpoColors.violet,
               filled: true,
+              height: 34,
+              fontSize: 10,
+              expand: true,
+              onTap: _saving ? null : _save,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _MusicSearchKeyCard extends StatefulWidget {
+  const _MusicSearchKeyCard();
+
+  @override
+  State<_MusicSearchKeyCard> createState() => _MusicSearchKeyCardState();
+}
+
+class _MusicSearchKeyCardState extends State<_MusicSearchKeyCard> {
+  final TextEditingController _key = TextEditingController();
+  bool _loading = true;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    _key.dispose();
+    super.dispose();
+  }
+
+  static String _extract(Object? raw) {
+    if (raw == null) return '';
+    if (raw is Map) {
+      return (raw['key'] ??
+              raw['api_key'] ??
+              raw['value'] ??
+              raw['yt_api_key'] ??
+              '')
+          .toString()
+          .trim();
+    }
+    final String text = raw.toString().trim();
+    if (text.startsWith('{')) {
+      try {
+        final Object? parsed = jsonDecode(text);
+        if (parsed is Map) return _extract(parsed);
+      } catch (_) {}
+    }
+    return text;
+  }
+
+  Future<void> _load() async {
+    final Map<String, dynamic>? cfg =
+        await SupabaseService.fetchAppConfig('yt_api_key');
+    if (!mounted) return;
+    if (cfg != null) _key.text = _extract(cfg);
+    setState(() => _loading = false);
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final String value = _key.text.trim();
+    final bool ok = await SupabaseService.upsertAppConfig(
+      'yt_api_key',
+      <String, dynamic>{'key': value},
+    );
+    if (!mounted) return;
+    setState(() => _saving = false);
+    showPimpoToast(
+      context,
+      ok
+          ? (value.isEmpty
+                ? 'Music search key cleared.'
+                : 'Music search key saved.')
+          : 'Could not save music search key.',
+      coral: !ok,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 11, 12, 12),
+      decoration: context.pZineCard(radius: 20, shadow: false),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.key_outlined, size: 17, color: context.pMuted),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  'MUSIC SEARCH',
+                  style: context.pMono(
+                    size: 10,
+                    weight: FontWeight.w800,
+                    color: context.pInk,
+                    letterSpacing: 0.8,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Optional key for full-song search. Results are cached for instant repeat playback.',
+            style: context.pStyle(size: 9.5, color: context.pMuted, height: 1.3),
+          ),
+          const SizedBox(height: 10),
+          if (_loading)
+            Text(
+              'Loading music search config…',
+              style: context.pMono(size: 9, color: context.pMuted),
+            )
+          else ...<Widget>[
+            TextField(
+              controller: _key,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Music Search API Key',
+                hintText: 'Optional — leave blank to disable',
+                isDense: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            V8PillButton(
+              label: _saving ? 'Saving…' : 'Save Music Search Key',
+              icon: Icons.save_outlined,
+              color: context.pMuted,
               height: 34,
               fontSize: 10,
               expand: true,

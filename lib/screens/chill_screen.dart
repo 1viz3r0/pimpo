@@ -1,7 +1,10 @@
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show File, Platform;
+import 'dart:math' as math;
+import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 
 import '../core/app_state.dart';
@@ -14,14 +17,14 @@ import '../core/v8_widgets.dart';
 import '../core/widgets.dart';
 import '../features/v1_pack/chill_player_pro.dart';
 import '../features/v1_pack/chill_social_pack.dart';
+import '../features/v1_pack/indian_music_engine.dart';
 import '../features/v1_pack/motion_kit.dart';
 
-/// Pimpo Chill v1.0.5: clean 4-tab full-length music hub.
+/// Pimpo Chill v1.2.0: Obsidian/Paper studio music hub.
 ///
-/// Tabs: Discover | Search | Downloads & Device | Rooms. Every visible list
-/// plays through [ChillQueueController] so Prev/Next/±10s/Seek/Shuffle/Repeat
-/// and auto-advance work across the whole queue. Zero third-party API names
-/// are shown in UI; badges use only FULL, LIVE, SAVED, ON DEVICE and 30s.
+/// Tabs: Discover | Search | Downloads | Rooms. Indian/global chips, native
+/// embedded full-song player card, 24/7 Indian live radio and Shared Pimpo
+/// MP3 Vault. White-label badges: FULL, LIVE, VAULT, SAVED, ON DEVICE, 30s.
 class ChillScreen extends StatefulWidget {
   const ChillScreen({super.key, required this.controller});
 
@@ -35,28 +38,35 @@ class _ChillScreenState extends State<ChillScreen> {
   static const List<String> _tabs = <String>[
     'Discover',
     'Search',
-    'Downloads & Device',
+    'Downloads',
     'Rooms',
   ];
 
   static const List<String> _filters = <String>[
     'All',
-    'Hindi',
     'Punjabi',
     'Bollywood',
+    'Hindi',
+    '90s Hindi',
+    'Sufi',
+    'Hindi Lo-Fi',
     'English',
-    'Lo-Fi',
-    'Radio',
+    'Global',
   ];
 
   static const Set<String> _genreFilters = <String>{
     'All',
-    'Hindi',
     'Punjabi',
     'Bollywood',
+    'Hindi',
+    '90s Hindi',
+    'Sufi',
+    'Hindi Lo-Fi',
     'English',
-    'Lo-Fi',
+    'Global',
   };
+
+  static const MethodChannel _mp3Picker = MethodChannel('com.pimpo.app/mp3_picker');
 
   final TextEditingController _search = TextEditingController();
   int _tab = 0;
@@ -117,17 +127,10 @@ class _ChillScreenState extends State<ChillScreen> {
       _discoverError = null;
     });
     try {
-      final List<MusicTrack> tracks;
-      if (_filter == 'Radio') {
-        tracks = await ChillPlayerService.instance.radioStations(
-          _radioChipForFilter,
-        );
-      } else {
-        tracks = await ChillPlayerService.instance.discover(
-          _activeChip,
-          includePreviews: _includePreviews,
-        );
-      }
+      final List<MusicTrack> tracks = await ChillPlayerService.instance.discover(
+        _activeChip,
+        includePreviews: _includePreviews,
+      );
       if (!mounted) return;
       setState(() {
         _discover = tracks;
@@ -160,25 +163,9 @@ class _ChillScreenState extends State<ChillScreen> {
   }
 
   String get _activeChip {
-    if (_filter == 'All' || !_genreFilters.contains(_filter)) return 'Chill';
+    if (_filter == 'Global') return 'All';
+    if (!_genreFilters.contains(_filter)) return 'All';
     return _filter;
-  }
-
-  String get _radioChipForFilter {
-    switch (_filter) {
-      case 'Hindi':
-        return 'Hindi';
-      case 'Punjabi':
-        return 'Punjabi';
-      case 'English':
-        return 'English';
-      case 'Bollywood':
-        return 'Bollywood';
-      case 'Lo-Fi':
-        return 'Lo-Fi';
-      default:
-        return 'Chill';
-    }
   }
 
   Future<void> _runSearch(String raw) async {
@@ -422,6 +409,67 @@ class _ChillScreenState extends State<ChillScreen> {
     );
   }
 
+  Future<void> _uploadVaultMp3() async {
+    if (Platform.isAndroid == false) {
+      showPimpoToast(context, 'Upload MP3 is available on Android.', coral: true);
+      return;
+    }
+    try {
+      final dynamic picked = await _mp3Picker.invokeMethod<dynamic>('pickMp3');
+      if (picked is! Map) return;
+      final String path = (picked['path'] ?? '').toString().trim();
+      final String name = (picked['name'] ?? 'track.mp3').toString().trim();
+      if (path.isEmpty) return;
+      final Uint8List bytes = await File(path).readAsBytes();
+      final String base = name
+          .replaceAll(RegExp(r'\.(mp3|m4a|wav|aac|flac|ogg)$', caseSensitive: false), '')
+          .trim();
+      final List<String> parts = base.split(' - ');
+      final String title = parts.length > 1 ? parts.sublist(1).join(' - ').trim() : (base.isEmpty ? 'Untitled' : base);
+      final String artist = parts.length > 1 ? parts.first.trim() : 'Pimpo Vault';
+      if (!mounted) return;
+      showPimpoToast(context, 'Uploading to Pimpo Vault...');
+      final MusicTrack? uploaded = await IndianMusicEngine.instance.uploadVaultMp3(
+        title: title,
+        artist: artist,
+        bytes: bytes,
+      );
+      if (!mounted) return;
+      if (uploaded == null) {
+        showPimpoToast(context, 'Upload failed. Check your connection and try again.', coral: true);
+        return;
+      }
+      setState(() {
+        _discover = <MusicTrack>[uploaded, ..._discover.where((MusicTrack t) => t.id != uploaded.id)];
+      });
+      showPimpoToast(context, 'Uploaded to Pimpo Vault');
+    } catch (_) {
+      if (mounted) {
+        showPimpoToast(context, 'Could not upload that MP3.', coral: true);
+      }
+    }
+  }
+
+  Future<void> _saveCurrentTrack(MusicTrack track) async {
+    if (ChillPlayerService.isSavedTrack(track) ||
+        DownloadService.instance.isDownloaded(track.id)) {
+      showPimpoToast(context, 'Saved to Music/Pimpo');
+      return;
+    }
+    if (track.audioUrl.trim().isEmpty) {
+      showPimpoToast(context, 'This track is already on your device.');
+      return;
+    }
+    showPimpoToast(context, 'Saving to Music/Pimpo...');
+    final MusicTrack? saved = await DownloadService.instance.download(track);
+    if (!mounted) return;
+    if (saved == null) {
+      showPimpoToast(context, 'Could not save this track.', coral: true);
+      return;
+    }
+    showPimpoToast(context, 'Saved to Music/Pimpo');
+  }
+
   Future<void> _showTrackMenu(MusicTrack track) async {
     await showModalBottomSheet<void>(
       context: context,
@@ -604,18 +652,14 @@ class _ChillScreenState extends State<ChillScreen> {
 
   BoxDecoration _chillCard(
     BuildContext context, {
-    double radius = 16,
+    double radius = 20,
     bool active = false,
   }) {
     return BoxDecoration(
-      color: active
-          ? (context.pDark ? const Color(0xFF1C1C26) : const Color(0xFFFFFFFF))
-          : (context.pDark ? const Color(0xFF13131A) : context.pCard),
-      borderRadius: BorderRadius.circular(radius),
+      color: active ? context.pCardAlt : context.pCard,
+      borderRadius: BorderRadius.circular(radius < 20 ? 20 : radius),
       border: Border.all(
-        color: active
-            ? (context.pDark ? PimpoColors.mint : PimpoColors.cobalt)
-            : (context.pDark ? const Color(0xFF272733) : context.pLine),
+        color: active ? context.pInk : context.pLine,
         width: 1,
       ),
     );
@@ -658,6 +702,215 @@ class _ChillScreenState extends State<ChillScreen> {
     }).toList();
   }
 
+  Widget _nowPlayingCard(BuildContext context, MusicPlayerService player) {
+    final MusicTrack? track = player.current;
+    if (track == null) return const SizedBox.shrink();
+    final bool live = ChillPlayerService.isLiveTrack(track);
+    final bool embed = track.isEmbedFullSong;
+    final bool playing = player.playing;
+    final bool saved = ChillPlayerService.isSavedTrack(track) ||
+        DownloadService.instance.isDownloaded(track.id);
+    final double durMs = player.duration.inMilliseconds > 0
+        ? player.duration.inMilliseconds.toDouble()
+        : math.max(1.0, track.durationMs.toDouble());
+    final double sliderMax = durMs <= 0 ? 1.0 : durMs;
+    final double posMs = player.position.inMilliseconds
+        .toDouble()
+        .clamp(0.0, sliderMax)
+        .toDouble();
+    final String badge = ChillPlayerService.badgeLabel(track);
+    final Widget art = (embed && Platform.isAndroid)
+        ? ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: SizedBox(
+              width: 56,
+              height: 56,
+              child: AndroidView(
+                viewType: 'pimpo/embed_player',
+                creationParams: const <String, dynamic>{},
+                creationParamsCodec: const StandardMessageCodec(),
+                onPlatformViewCreated: (int id) {
+                  Future<void>.delayed(const Duration(milliseconds: 250), () {
+                    unawaited(player.syncEmbed());
+                  });
+                },
+              ),
+            ),
+          )
+        : GestureDetector(
+            onTap: _openNowPlaying,
+            child: TrackCoverArt(
+              url: track.artworkUrl,
+              title: track.title,
+              size: 56,
+              radius: 14,
+              isRadio: live,
+            ),
+          );
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
+      decoration: context.pZineCard(radius: 20, shadow: false),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              art,
+              const SizedBox(width: 10),
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _openNowPlaying,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        track.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.pStyle(size: 13, weight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        track.artist,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: context.pMono(size: 9, color: context.pMuted),
+                      ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: <Widget>[
+                          if (badge.isNotEmpty) _MusicBadge(label: badge, color: PimpoColors.cobalt),
+                          if (live) ...<Widget>[
+                            const SizedBox(width: 6),
+                            Text('LIVE', style: context.pMono(size: 7.5, weight: FontWeight.w800, color: PimpoColors.vermilion)),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Now Playing',
+                onPressed: _openNowPlaying,
+                icon: Icon(Icons.open_in_full_rounded, size: 18, color: context.pMuted),
+              ),
+            ],
+          ),
+          SliderTheme(
+            data: SliderTheme.of(context).copyWith(
+              trackHeight: 3,
+              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
+              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+              activeTrackColor: context.pInk,
+              inactiveTrackColor: context.pLine,
+              thumbColor: context.pInk,
+              overlayColor: context.pInk.withValues(alpha: 0.10),
+            ),
+            child: Slider(
+              value: posMs,
+              min: 0,
+              max: sliderMax,
+              onChanged: live
+                  ? null
+                  : (double value) => unawaited(
+                      player.seek(Duration(milliseconds: value.round())),
+                    ),
+            ),
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              IconButton(
+                tooltip: 'Shuffle',
+                constraints: const BoxConstraints.tightFor(width: 32, height: 34),
+                padding: EdgeInsets.zero,
+                onPressed: player.toggleShuffle,
+                icon: Icon(
+                  Icons.shuffle_rounded,
+                  size: 18,
+                  color: player.shuffle ? context.pInk : context.pMuted,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Back 10 seconds',
+                constraints: const BoxConstraints.tightFor(width: 32, height: 34),
+                padding: EdgeInsets.zero,
+                onPressed: live ? null : () => unawaited(player.skipBy(-10)),
+                icon: Icon(
+                  Icons.replay_10_rounded,
+                  size: 20,
+                  color: live ? context.pLine : context.pInk,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Previous',
+                constraints: const BoxConstraints.tightFor(width: 32, height: 34),
+                padding: EdgeInsets.zero,
+                onPressed: () => unawaited(player.previous()),
+                icon: Icon(Icons.skip_previous_rounded, size: 23, color: context.pInk),
+              ),
+              IconButton(
+                tooltip: playing ? 'Pause' : 'Play',
+                constraints: const BoxConstraints.tightFor(width: 40, height: 38),
+                padding: EdgeInsets.zero,
+                onPressed: () => unawaited(player.togglePlayPause()),
+                icon: Icon(
+                  playing ? Icons.pause_circle_filled_rounded : Icons.play_circle_fill_rounded,
+                  size: 38,
+                  color: context.pInk,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Next',
+                constraints: const BoxConstraints.tightFor(width: 32, height: 34),
+                padding: EdgeInsets.zero,
+                onPressed: () => unawaited(player.next()),
+                icon: Icon(Icons.skip_next_rounded, size: 23, color: context.pInk),
+              ),
+              IconButton(
+                tooltip: 'Forward 10 seconds',
+                constraints: const BoxConstraints.tightFor(width: 32, height: 34),
+                padding: EdgeInsets.zero,
+                onPressed: live ? null : () => unawaited(player.skipBy(10)),
+                icon: Icon(
+                  Icons.forward_10_rounded,
+                  size: 20,
+                  color: live ? context.pLine : context.pInk,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Repeat',
+                constraints: const BoxConstraints.tightFor(width: 32, height: 34),
+                padding: EdgeInsets.zero,
+                onPressed: player.toggleRepeat,
+                icon: Icon(
+                  player.repeatMode == RepeatMode.one
+                      ? Icons.repeat_one_rounded
+                      : Icons.repeat_rounded,
+                  size: 18,
+                  color: player.repeatMode == RepeatMode.off ? context.pMuted : context.pInk,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          V8PillButton(
+            label: 'Save to Music/Pimpo',
+            icon: Icons.download_outlined,
+            color: context.pMuted,
+            filled: saved,
+            height: 30,
+            fontSize: 9.5,
+            expand: true,
+            onTap: () => unawaited(_saveCurrentTrack(track)),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _tabSwitcher(BuildContext context) {
     return Row(
       children: <Widget>[
@@ -673,19 +926,9 @@ class _ChillScreenState extends State<ChillScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 4),
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
-                  color: _tab == i
-                      ? PimpoColors.cobalt
-                      : (context.pDark
-                            ? const Color(0xFF13131A)
-                            : context.pCard),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                    color: _tab == i
-                        ? PimpoColors.cobalt
-                        : (context.pDark
-                              ? const Color(0xFF272733)
-                              : context.pLine),
-                  ),
+                  color: _tab == i ? context.pInk : Colors.transparent,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: context.pLine, width: 1),
                 ),
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
@@ -694,8 +937,8 @@ class _ChillScreenState extends State<ChillScreen> {
                     maxLines: 1,
                     style: context.pMono(
                       size: 9.5,
-                      weight: FontWeight.w900,
-                      color: _tab == i ? Colors.white : context.pMuted,
+                      weight: FontWeight.w800,
+                      color: _tab == i ? context.pBg : context.pMuted,
                       letterSpacing: 0.2,
                     ),
                   ),
@@ -716,15 +959,28 @@ class _ChillScreenState extends State<ChillScreen> {
       child: Row(
         children: <Widget>[
           for (int i = 0; i < _filters.length; i++) ...<Widget>[
-            V8PillButton(
-              label: _filters[i],
-              color: _filter == _filters[i]
-                  ? PimpoColors.cobalt
-                  : context.pMuted,
-              filled: _filter == _filters[i],
-              height: 30,
-              fontSize: 9.5,
+            GestureDetector(
               onTap: () => _selectFilter(_filters[i]),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                decoration: BoxDecoration(
+                  color: _filter == _filters[i] ? context.pInk : context.pCard,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: _filter == _filters[i] ? context.pInk : context.pLine,
+                    width: 1,
+                  ),
+                ),
+                child: Text(
+                  _filters[i],
+                  style: context.pMono(
+                    size: 9.5,
+                    weight: FontWeight.w800,
+                    color: _filter == _filters[i] ? context.pBg : context.pMuted,
+                  ),
+                ),
+              ),
             ),
             const SizedBox(width: 6),
           ],
@@ -1029,6 +1285,15 @@ class _ChillScreenState extends State<ChillScreen> {
               ),
               const SizedBox(width: 6),
               V8PillButton(
+                label: 'Upload MP3',
+                icon: Icons.upload_file_rounded,
+                color: PimpoColors.cobalt,
+                height: 30,
+                fontSize: 9.5,
+                onTap: () => unawaited(_uploadVaultMp3()),
+              ),
+              const SizedBox(width: 6),
+              V8PillButton(
                 label: 'Add File',
                 icon: Icons.add_rounded,
                 color: PimpoColors.violet,
@@ -1326,7 +1591,7 @@ class _ChillScreenState extends State<ChillScreen> {
         backgroundColor: context.pBg,
         surfaceTintColor: Colors.transparent,
         title: Text(
-          'PIMPO // CHILL',
+          'CHILL',
           style: context.pMono(
             size: 13,
             weight: FontWeight.w900,
@@ -1368,6 +1633,11 @@ class _ChillScreenState extends State<ChillScreen> {
                 child: _tabSwitcher(context),
               ),
               const SizedBox(height: 4),
+              if (player.current != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                  child: _nowPlayingCard(context, player),
+                ),
               Expanded(
                 child: AnimatedSwitcher(
                   duration: const Duration(milliseconds: 240),
@@ -1464,7 +1734,7 @@ class _OnlineListenerCard extends StatelessWidget {
                           shape: BoxShape.circle,
                           border: Border.all(
                             color: context.pDark
-                                ? const Color(0xFF13131A)
+                                ? const Color(0xFF14161A)
                                 : context.pCard,
                             width: 2,
                           ),
@@ -1517,16 +1787,16 @@ class _MusicBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(4),
-        border: Border.all(color: color.withValues(alpha: 0.45)),
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.75), width: 1),
       ),
       child: Text(
         label,
         maxLines: 1,
-        style: context.pMono(size: 7.5, weight: FontWeight.w900, color: color),
+        style: context.pMono(size: 7.2, weight: FontWeight.w800, color: color),
       ),
     );
   }
@@ -1576,9 +1846,13 @@ class _ChillTrackTile extends StatelessWidget {
         case '30s Preview':
           return '30s';
         case 'Full Track':
+        case 'Full Song':
           return 'FULL';
         case 'Live Radio':
           return 'LIVE';
+        case 'VAULT':
+        case 'Vault':
+          return 'VAULT';
         default:
           return override;
       }
@@ -1594,6 +1868,8 @@ class _ChillTrackTile extends StatelessWidget {
         return PimpoColors.vermilion;
       case '30s':
         return PimpoColors.marigold;
+      case 'VAULT':
+        return PimpoColors.violet;
       case 'ON DEVICE':
       case 'SAVED':
         return PimpoColors.mint;

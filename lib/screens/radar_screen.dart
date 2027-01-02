@@ -219,20 +219,22 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                 ],
               ),
               const SizedBox(height: 8),
+              V8PillButton(
+                label: 'Walk Me Home',
+                icon: Icons.directions_walk_outlined,
+                color: PimpoColors.alertDark,
+                height: 38,
+                fontSize: 11,
+                expand: true,
+                onTap: () => unawaited(showWalkMeHomeSheet(context, controller)),
+              ),
+              const SizedBox(height: 8),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: <Widget>[
                     V1LocationChip(controller: controller),
                     const SizedBox(width: 8),
-                    V8PillButton(
-                      label: 'Walk Me Home',
-                      icon: Icons.directions_walk_rounded,
-                      color: PimpoColors.violet,
-                      height: 34,
-                      fontSize: 10,
-                      onTap: () => unawaited(showWalkMeHomeSheet(context, controller)),
-                    ),
                     ListenableBuilder(
                       listenable: V1WalkService.instance,
                       builder: (BuildContext context, Widget? _) {
@@ -376,34 +378,11 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                 ),
               ],
               const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                decoration: context.pZineCard(radius: 16),
-                child: Column(
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text('Show on Radar', style: context.pStyle(size: 11.5, weight: FontWeight.w700)),
-                              Text(
-                                controller.showOnRadar ? 'Visible' : 'Hidden',
-                                style: context.pMono(size: 8.5, color: context.pMuted),
-                              ),
-                            ],
-                          ),
-                        ),
-                        PimpoToggle(
-                          value: controller.showOnRadar,
-                          activeColor: PimpoColors.mint,
-                          onChanged: (bool value) => controller.setShowOnRadar(value),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+              PimpoSegmented(
+                labels: const <String>['Visible', 'Hidden'],
+                selectedIndex: controller.showOnRadar ? 0 : 1,
+                expand: true,
+                onChanged: (int index) => controller.setShowOnRadar(index == 0),
               ),
               const SizedBox(height: 10),
               Row(
@@ -413,7 +392,6 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                       label: 'My QR Pass',
                       icon: Icons.qr_code_2_rounded,
                       color: PimpoColors.cobalt,
-                      filled: true,
                       height: 40,
                       fontSize: 11,
                       expand: true,
@@ -427,7 +405,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                     child: V8PillButton(
                       label: 'Scan QR',
                       icon: Icons.qr_code_scanner_rounded,
-                      color: PimpoColors.jade,
+                      color: PimpoColors.muted,
                       height: 40,
                       fontSize: 11,
                       expand: true,
@@ -524,9 +502,9 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
       decoration: BoxDecoration(
-        color: const Color(0xFF13131A),
+        color: const Color(0xFF14161A),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFF272733)),
+        border: Border.all(color: const Color(0xFF23262D)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -547,7 +525,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          color: Color(0xFFEDEAE2),
+                          color: Color(0xFFF4F4F6),
                           fontSize: 10.5,
                           fontWeight: FontWeight.w900,
                           letterSpacing: 0.8,
@@ -562,7 +540,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                               style: context.pMono(
                                 size: 8.5,
                                 weight: FontWeight.w800,
-                                color: const Color(0xFFA1A1AA),
+                                color: const Color(0xFF9CA3AF),
                               ),
                             ),
                             const SizedBox(width: 4),
@@ -573,7 +551,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                color: Color(0xFFA1A1AA),
+                                color: Color(0xFF9CA3AF),
                                 fontSize: 8.5,
                                 fontWeight: FontWeight.w700,
                               ),
@@ -588,7 +566,7 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
                   Icon(
                     collapsed ? Icons.expand_more_rounded : Icons.expand_less_rounded,
                     size: 18,
-                    color: const Color(0xFFA1A1AA),
+                    color: const Color(0xFF9CA3AF),
                   ),
               ],
             ),
@@ -600,14 +578,14 @@ class _RadarScreenState extends State<RadarScreen> with TickerProviderStateMixin
               width: double.infinity,
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: const Color(0xFF1C1C26),
+                color: const Color(0xFF1B1E24),
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFF272733)),
+                border: Border.all(color: const Color(0xFF23262D)),
               ),
               child: Text(
                 emptyText,
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 10.5, height: 1.35),
+                style: const TextStyle(color: Color(0xFF9CA3AF), fontSize: 10.5, height: 1.35),
               ),
             )
           else
@@ -850,16 +828,16 @@ class _RadarDot extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
             decoration: BoxDecoration(
-              color: const Color(0xFF09090D).withValues(alpha: 0.82),
+              color: const Color(0xFF0B0C0E).withValues(alpha: 0.82),
               borderRadius: BorderRadius.circular(5),
-              border: Border.all(color: const Color(0xFF272733)),
+              border: Border.all(color: const Color(0xFF23262D)),
             ),
             child: Text(
               pimpoFormatExactMeters(distanceMeters),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                color: Color(0xFFEDEAE2),
+                color: Color(0xFFF4F4F6),
                 fontSize: 7.5,
                 fontWeight: FontWeight.w800,
               ),
@@ -906,11 +884,7 @@ class _RadarPersonTile extends StatelessWidget {
       onTap: onOpen,
       child: Container(
         padding: const EdgeInsets.fromLTRB(9, 8, 9, 8),
-        decoration: BoxDecoration(
-          color: const Color(0xFF1C1C26),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: const Color(0xFF272733)),
-        ),
+        decoration: context.pZineCard(radius: 20, shadow: false),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -930,7 +904,7 @@ class _RadarPersonTile extends StatelessWidget {
                       bottom: -1,
                       child: Container(
                         padding: const EdgeInsets.all(2),
-                        decoration: const BoxDecoration(color: Color(0xFF1C1C26), shape: BoxShape.circle),
+                        decoration: BoxDecoration(color: context.pCardAlt, shape: BoxShape.circle),
                         child: PresenceDot(state: pimpoPresenceInfo(profile).state, size: 8),
                       ),
                     ),
@@ -948,7 +922,7 @@ class _RadarPersonTile extends StatelessWidget {
                               profile.displayName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Color(0xFFEDEAE2), fontSize: 12, fontWeight: FontWeight.w800),
+                              style: context.pStyle(size: 12, weight: FontWeight.w800),
                             ),
                           ),
                           if (profile.isAdmin) ...<Widget>[
@@ -962,14 +936,14 @@ class _RadarPersonTile extends StatelessWidget {
                         '@${profile.handle.isEmpty ? profile.id : profile.handle}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 8.5, fontWeight: FontWeight.w700),
+                        style: context.pMono(size: 8.5, color: context.pMuted),
                       ),
                       const SizedBox(height: 1),
                       Text(
                         subtitle,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 8.2, fontWeight: FontWeight.w600),
+                        style: context.pMono(size: 8.2, color: context.pMuted),
                       ),
                     ],
                   ),
@@ -980,7 +954,7 @@ class _RadarPersonTile extends StatelessWidget {
                   children: <Widget>[
                     Text(
                       distanceLabel,
-                      style: const TextStyle(color: Color(0xFFF43F5E), fontSize: 9.5, fontWeight: FontWeight.w900),
+                      style: context.pMono(size: 9.5, weight: FontWeight.w800, color: PimpoColors.alertDark),
                     ),
                     const SizedBox(height: 2),
                     Text(state, style: TextStyle(color: tone, fontSize: 7.5, fontWeight: FontWeight.w800)),
@@ -1044,43 +1018,28 @@ class _RadarPainter extends CustomPainter {
     final Offset center = Offset(size.width / 2, size.height / 2);
     final double radius = math.min(size.width, size.height) / 2 - 2;
     final Rect circle = Rect.fromCircle(center: center, radius: radius);
-    final Paint border = Paint()
+    final Paint hairline = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1
       ..color = line;
-    final Paint ringPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1
-      ..color = ring;
-    final Paint axisPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1
-      ..color = line.withValues(alpha: 0.55);
-
-    // Range bands: <250 m (inner), 250 m – 2 km (middle), >2 km (outer).
-    canvas.drawCircle(
-      center,
-      radius,
-      Paint()..color = PimpoColors.cobalt.withValues(alpha: 0.05),
-    );
-    canvas.drawCircle(center, radius, border);
-    for (final double factor in <double>[0.33, 0.66]) {
-      canvas.drawCircle(center, radius * factor, ringPaint);
+    canvas.drawCircle(center, radius, hairline);
+    for (final double factor in <double>[0.2, 0.4, 0.6, 0.8]) {
+      canvas.drawCircle(center, radius * factor, hairline);
     }
-    // Crosshair axes.
-    canvas.drawLine(Offset(center.dx - radius, center.dy), Offset(center.dx + radius, center.dy), axisPaint);
-    canvas.drawLine(Offset(center.dx, center.dy - radius), Offset(center.dx, center.dy + radius), axisPaint);
-
-    // Rotating 360-degree radar sweep beam.
+    final Paint axis = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.7
+      ..color = line.withValues(alpha: 0.5);
+    canvas.drawLine(Offset(center.dx - radius, center.dy), Offset(center.dx + radius, center.dy), axis);
+    canvas.drawLine(Offset(center.dx, center.dy - radius), Offset(center.dx, center.dy + radius), axis);
     final Paint beam = Paint()
       ..shader = SweepGradient(
         colors: <Color>[
-          PimpoColors.mint.withValues(alpha: 0.0),
-          PimpoColors.cobalt.withValues(alpha: 0.18),
-          PimpoColors.cobalt.withValues(alpha: 0.42),
-          PimpoColors.mint.withValues(alpha: 0.62),
+          PimpoColors.cobalt.withValues(alpha: 0.0),
+          PimpoColors.cobalt.withValues(alpha: 0.0),
+          PimpoColors.cobalt.withValues(alpha: 0.16),
         ],
-        stops: const <double>[0.55, 0.78, 0.94, 1.0],
+        stops: const <double>[0.0, 0.88, 1.0],
         transform: GradientRotation(sweepAngle),
       ).createShader(circle);
     canvas.drawCircle(center, radius, beam);
@@ -1089,38 +1048,8 @@ class _RadarPainter extends CustomPainter {
       center,
       edge,
       Paint()
-        ..color = PimpoColors.mint.withValues(alpha: 0.7)
-        ..strokeWidth = 1.6,
-    );
-
-    // Glowing outer rim synced to the sweep.
-    canvas.drawCircle(
-      center,
-      radius,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2
-        ..shader = SweepGradient(
-          colors: <Color>[
-            PimpoColors.cobalt.withValues(alpha: 0.0),
-            PimpoColors.cobalt.withValues(alpha: 0.65),
-            PimpoColors.mint.withValues(alpha: 0.85),
-          ],
-          stops: const <double>[0.6, 0.95, 1.0],
-          transform: GradientRotation(sweepAngle),
-        ).createShader(circle),
-    );
-
-    // Pulsing center beacon for your live GPS pin.
-    canvas.drawCircle(
-      center,
-      radius * (0.07 + pulse * 0.05),
-      Paint()..color = PimpoColors.mint.withValues(alpha: 0.12 + pulse * 0.14),
-    );
-    canvas.drawCircle(
-      center,
-      5 + pulse * 2,
-      Paint()..color = PimpoColors.cobalt.withValues(alpha: 0.85),
+        ..color = PimpoColors.cobalt
+        ..strokeWidth = 1.2,
     );
   }
 

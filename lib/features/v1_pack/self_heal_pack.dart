@@ -14,7 +14,7 @@ import 'motion_kit.dart';
 import 'security_ux_pack.dart';
 
 /// Released build label shown in Settings diagnostics.
-const String pimpoBuildVersionLabel = 'v1.1.0+32';
+const String pimpoBuildVersionLabel = 'v1.2.0+33';
 
 // -----------------------------------------------------------------------------
 // Zero-Crash Tab Guard
@@ -69,7 +69,7 @@ class _ZeroCrashFallback extends StatelessWidget {
     return Directionality(
       textDirection: TextDirection.ltr,
       child: ColoredBox(
-        color: const Color(0xFF09090D),
+        color: const Color(0xFF0B0C0E),
         child: Center(
           child: Padding(
             padding: const EdgeInsets.all(18),
@@ -86,7 +86,7 @@ class _ZeroCrashFallback extends StatelessWidget {
                   'This section recovered safely.',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: Color(0xFFEDEAE2),
+                    color: Color(0xFFF4F4F6),
                     fontSize: 13,
                     fontWeight: FontWeight.w800,
                   ),
@@ -96,7 +96,7 @@ class _ZeroCrashFallback extends StatelessWidget {
                   'Switch tabs or pull to refresh to reload. No data was lost.',
                   textAlign: TextAlign.center,
                   style: const TextStyle(
-                    color: Color(0xFFA1A1AA),
+                    color: Color(0xFF9CA3AF),
                     fontSize: 10.5,
                     height: 1.35,
                   ),
@@ -173,7 +173,7 @@ class _SelfHealDiagnosticsCardState extends State<SelfHealDiagnosticsCard> {
     final int plus = base.indexOf('+');
     if (plus >= 0) base = base.substring(0, plus);
     if (!base.startsWith('v')) base = 'v$base';
-    return '$base+32';
+    return '$base+33';
   }
 
   String _formatBytes(int bytes) {

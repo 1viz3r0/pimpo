@@ -1,53 +1,56 @@
 import 'package:flutter/material.dart';
 
-/// Pimpo v0.9.0 palette — Zine Ink & Paper.
+/// Pimpo v1.2.0 — Obsidian Studio (Dark) & Paper Studio (White).
 ///
-/// Light: Newsprint #F2EFE9 bg / #FFFFFF cards / #111111 2px ink borders.
-/// Dark:  Charcoal Ink #0D0D0F bg / #16161A cards / #EDEAE2 chalk text.
-/// Accents: Cobalt CTAs, Vermilion live/waves/alerts, Highlighter Vibe Notes,
-/// Mint Online & Seen, Violet admin mode only. Hard offset shadows, zero blur.
+/// Dark: canvas #0B0C0E, surface #14161A, elevated #1B1E24, hairline #23262D,
+/// ink #F4F4F6, muted #9CA3AF, accent #3B82F6, online #22C55E, alert #EF4444.
+/// Light: canvas #F7F7F8, surface #FFFFFF, elevated #F1F2F4, hairline #E4E4E7,
+/// ink #111318, muted #52525B, accent #2563EB, online #16A34A, alert #DC2626.
 class PimpoColors {
   PimpoColors._();
 
-  // Zine accents.
   static const Color cobalt = Color(0xFF2563EB);
-  static const Color vermilion = Color(0xFFF43F5E);
-  static const Color highlighter = Color(0xFFFDE047);
+  static const Color cobaltDark = Color(0xFF3B82F6);
+  static const Color vermilion = Color(0xFFEF4444);
+  static const Color alertDark = Color(0xFFEF4444);
+  static const Color alertLight = Color(0xFFDC2626);
+  static const Color highlighter = cobalt;
   static const Color mint = Color(0xFF22C55E);
-  static const Color violet = Color(0xFF8B5CF6);
+  static const Color onlineDark = Color(0xFF22C55E);
+  static const Color onlineLight = Color(0xFF16A34A);
+  static const Color violet = cobalt;
 
-  // Legacy accent names mapped onto Zine semantics.
   static const Color persimmon = cobalt;
   static const Color jade = mint;
-  static const Color marigold = Color(0xFFEAB308);
+  static const Color marigold = Color(0xFF9CA3AF);
 
-  // Dark tokens (Obsidian Dark, v1.1).
-  static const Color bgDark = Color(0xFF09090D);
-  static const Color cardDark = Color(0xFF13131A);
-  static const Color cardAltDark = Color(0xFF1C1C26);
-  static const Color borderDark = Color(0xFF272733);
-  static const Color fieldDark = Color(0xFF101014);
-  static const Color textDark = Color(0xFFEDEAE2);
-  static const Color mutedDark = Color(0xFFA1A1AA);
+  // Dark tokens (Obsidian Studio).
+  static const Color bgDark = Color(0xFF0B0C0E);
+  static const Color cardDark = Color(0xFF14161A);
+  static const Color cardAltDark = Color(0xFF1B1E24);
+  static const Color borderDark = Color(0xFF23262D);
+  static const Color fieldDark = Color(0xFF14161A);
+  static const Color textDark = Color(0xFFF4F4F6);
+  static const Color mutedDark = Color(0xFF9CA3AF);
 
-  // Light tokens (Newsprint).
-  static const Color bgLight = Color(0xFFF2EFE9);
+  // Light tokens (Paper Studio).
+  static const Color bgLight = Color(0xFFF7F7F8);
   static const Color cardLight = Color(0xFFFFFFFF);
-  static const Color cardAltLight = Color(0xFFE9E5DC);
-  static const Color borderLight = Color(0xFF111111);
+  static const Color cardAltLight = Color(0xFFF1F2F4);
+  static const Color borderLight = Color(0xFFE4E4E7);
   static const Color fieldLightColor = Color(0xFFFFFFFF);
-  static const Color textLight = Color(0xFF111111);
-  static const Color mutedLight = Color(0xFF4B5563);
+  static const Color textLight = Color(0xFF111318);
+  static const Color mutedLight = Color(0xFF52525B);
   static const Color darkCard = cardDark;
   static const Color darkCardAlt = cardAltDark;
 
-  // Hard ink shadow tokens.
-  static const Color inkShadow = Color(0xFF111111);
-  static const double borderLightWidth = 1.5;
+  // Hairline tokens.
+  static const Color inkShadow = Color(0x14000000);
+  static const double borderLightWidth = 1.0;
   static const double borderDarkWidth = 1.0;
-  static const Offset shadowOffset = Offset(2, 2);
+  static const Offset shadowOffset = Offset(0, 4);
 
-  // Legacy aliases mapped onto the v0.8.1 tokens.
+  // Legacy aliases mapped onto the v1.2 tokens.
   static const Color bg = bgDark;
   static const Color card = cardDark;
   static const Color cardAlt = cardAltDark;
@@ -68,7 +71,7 @@ class PimpoColors {
   static const Color darkBorder = border;
   static const Color fieldLight = field;
   static const Color amber = marigold;
-  static const Color sky = violet;
+  static const Color sky = cobalt;
   static const Color deepMintInk = bg;
 
   // Solid flat tokens (no gradients, no blur).
@@ -126,13 +129,13 @@ ThemeData _buildTheme({
   final double bw = dark ? PimpoColors.borderDarkWidth : PimpoColors.borderLightWidth;
   final ColorScheme scheme = ColorScheme(
     brightness: brightness,
-    primary: PimpoColors.persimmon,
+    primary: dark ? PimpoColors.cobaltDark : PimpoColors.cobalt,
     onPrimary: Colors.white,
-    secondary: PimpoColors.mint,
+    secondary: dark ? PimpoColors.onlineDark : PimpoColors.onlineLight,
     onSecondary: Colors.white,
-    tertiary: PimpoColors.marigold,
+    tertiary: PimpoColors.cobalt,
     onTertiary: PimpoColors.textLight,
-    error: PimpoColors.vermilion,
+    error: dark ? PimpoColors.alertDark : PimpoColors.alertLight,
     onError: Colors.white,
     surface: bg,
     onSurface: ink,
@@ -208,7 +211,7 @@ ThemeData _buildTheme({
     dialogTheme: DialogThemeData(
       backgroundColor: card,
       surfaceTintColor: Colors.transparent,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       titleTextStyle: TextStyle(
         fontFamily: 'BricolageGrotesque',
         fontSize: 16,
@@ -231,7 +234,7 @@ ThemeData _buildTheme({
         fontWeight: FontWeight.w600,
         color: Colors.white,
       ),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(dark ? 16 : 6)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       elevation: 0,
     ),
     inputDecorationTheme: InputDecorationTheme(
@@ -244,23 +247,23 @@ ThemeData _buildTheme({
       ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(dark ? 16 : 6),
+        borderRadius: BorderRadius.circular(14),
         borderSide: BorderSide(color: border, width: bw),
       ),
       enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(dark ? 16 : 6),
+        borderRadius: BorderRadius.circular(14),
         borderSide: BorderSide(color: border, width: bw),
       ),
       focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(4),
-        borderSide: const BorderSide(color: PimpoColors.cobalt, width: 2.5),
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: PimpoColors.cobaltDark, width: 1.2),
       ),
     ),
     sliderTheme: SliderThemeData(
-      activeTrackColor: PimpoColors.vermilion,
+      activeTrackColor: PimpoColors.cobalt,
       inactiveTrackColor: border,
-      thumbColor: PimpoColors.vermilion,
-      overlayColor: PimpoColors.vermilion.withValues(alpha: 0.12),
+      thumbColor: PimpoColors.cobalt,
+      overlayColor: PimpoColors.cobalt.withValues(alpha: 0.12),
       trackHeight: 4,
     ),
     switchTheme: SwitchThemeData(
@@ -268,7 +271,7 @@ ThemeData _buildTheme({
         return states.contains(WidgetState.selected) ? Colors.white : (dark ? PimpoColors.mutedDark : PimpoColors.mutedLight);
       }),
       trackColor: WidgetStateProperty.resolveWith((Set<WidgetState> states) {
-        return states.contains(WidgetState.selected) ? PimpoColors.cobalt : border;
+        return states.contains(WidgetState.selected) ? (dark ? PimpoColors.cobaltDark : PimpoColors.cobalt) : border;
       }),
       trackOutlineColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
     ),
@@ -287,30 +290,32 @@ extension PimpoContext on BuildContext {
   Color get pMuted => pDark ? PimpoColors.mutedDark : PimpoColors.mutedLight;
   Color get pLine => pDark ? PimpoColors.borderDark : PimpoColors.borderLight;
   Color get pField => pDark ? PimpoColors.fieldDark : PimpoColors.fieldLightColor;
-  Color get pAccent => PimpoColors.cobalt;
-  Color get pPersimmon => PimpoColors.cobalt;
-  Color get pJade => PimpoColors.mint;
+  Color get pAccent => pDark ? PimpoColors.cobaltDark : PimpoColors.cobalt;
+  Color get pOnline => pDark ? PimpoColors.onlineDark : PimpoColors.onlineLight;
+  Color get pAlert => pDark ? PimpoColors.alertDark : PimpoColors.alertLight;
+  Color get pPersimmon => pAccent;
+  Color get pJade => pOnline;
   Color get pMarigold => PimpoColors.marigold;
-  Color get pViolet => PimpoColors.violet;
-  Color get pCobalt => PimpoColors.cobalt;
+  Color get pViolet => pAccent;
+  Color get pCobalt => pAccent;
   Color get pVermilion => PimpoColors.vermilion;
   Color get pHighlighter => PimpoColors.highlighter;
-  Color get pMint => PimpoColors.mint;
-  double get pBorderWidth => pDark ? PimpoColors.borderDarkWidth : PimpoColors.borderLightWidth;
+  Color get pMint => pOnline;
+  double get pBorderWidth => 1.0;
   List<BoxShadow> get pShadow => pDark
       ? const <BoxShadow>[]
-      : <BoxShadow>[
-          const BoxShadow(
-            color: PimpoColors.inkShadow,
-            offset: PimpoColors.shadowOffset,
-            blurRadius: 0,
+      : const <BoxShadow>[
+          BoxShadow(
+            color: Color(0x14000000),
+            offset: Offset(0, 4),
+            blurRadius: 16,
           ),
         ];
-  BoxDecoration pZineCard({Color? color, double radius = 6, bool shadow = true, Color? borderColor}) {
+  BoxDecoration pZineCard({Color? color, double radius = 20, bool shadow = true, Color? borderColor}) {
     return BoxDecoration(
       color: color ?? pCard,
-      borderRadius: BorderRadius.circular(pDark ? 16 : radius),
-      border: Border.all(color: borderColor ?? pLine, width: pBorderWidth),
+      borderRadius: BorderRadius.circular(radius < 20 ? 20 : radius),
+      border: Border.all(color: borderColor ?? pLine, width: 1),
       boxShadow: shadow ? pShadow : null,
     );
   }
@@ -402,11 +407,11 @@ String pimpoPresenceLongLabel(String? raw) {
 Color pimpoPresenceColor(String? raw) {
   switch (pimpoPresenceTag(raw)) {
     case 'DND':
-      return PimpoColors.marigold;
+      return PimpoColors.alertDark;
     case 'OFFLINE':
-      return PimpoColors.mutedDark;
+      return PimpoColors.textMuted;
     default:
-      return PimpoColors.jade;
+      return PimpoColors.onlineDark;
   }
 }
 

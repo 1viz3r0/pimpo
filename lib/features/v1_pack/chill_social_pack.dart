@@ -948,7 +948,7 @@ class _DriveModeScreenState extends State<_DriveModeScreen> {
                   ),
                 ),
                 const Spacer(),
-                const Icon(Icons.directions_car_filled_rounded, color: Color(0xFFFDE047), size: 48),
+                const Icon(Icons.directions_car_filled_rounded, color: Color(0xFF2563EB), size: 48),
                 const SizedBox(height: 18),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 22),
@@ -1020,7 +1020,7 @@ class _DriveButton extends StatelessWidget {
         height: size,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: primary ? const Color(0xFFFDE047) : Colors.white,
+          color: primary ? const Color(0xFF2563EB) : Colors.white,
           border: Border.all(color: Colors.white24, width: 3),
         ),
         child: Icon(icon, size: primary ? 62 : 44, color: Colors.black),

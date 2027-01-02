@@ -19,6 +19,7 @@ import '../../core/theme.dart';
 import '../../core/track_cover_art.dart';
 import '../../core/v8_widgets.dart';
 import '../../core/widgets.dart';
+import 'indian_music_engine.dart';
 import 'motion_kit.dart';
 
 export '../../core/music_player_service.dart' show RepeatMode;
@@ -45,7 +46,7 @@ class ChillPlayerService {
   );
 
   static const Map<String, String> _headers = <String, String>{
-    'User-Agent': 'Pimpo/1.1.0',
+    'User-Agent': 'Pimpo/1.2.0',
     'Accept': 'application/json',
   };
 
@@ -89,6 +90,7 @@ class ChillPlayerService {
   static const Set<String> allowedBadges = <String>{
     'FULL',
     'LIVE',
+    'VAULT',
     'SAVED',
     'ON DEVICE',
     '30s',
@@ -127,6 +129,8 @@ class ChillPlayerService {
     if (isPreviewTrack(track)) return '30s';
     if (isLiveTrack(track)) return 'LIVE';
     if (isSavedTrack(track)) return 'SAVED';
+    if (track.isEmbedFullSong) return 'FULL';
+    if (track.isVault) return 'VAULT';
     if (track.isLocal) return 'ON DEVICE';
     return 'FULL';
   }
@@ -234,6 +238,8 @@ class ChillPlayerService {
       _safe(_radioSearch(query: q, chip: cleanChip)),
       _safe(_deviceTracks(q)),
       _safe(_downloadedTracks(q)),
+      _safe(IndianMusicEngine.instance.searchAll(q, chip: cleanChip)),
+      _safe(IndianMusicEngine.instance.searchFullSongs(q)),
     ];
     if (includePreviews) {
       jobs.add(_safe(_previewSearch(q)));
@@ -249,7 +255,9 @@ class ChillPlayerService {
   }) async {
     final String clean = chip.trim().isEmpty ? 'Chill' : chip.trim();
     final String q = clean == 'All' ? 'Chill' : clean;
-    return search(q, chip: clean, includePreviews: includePreviews);
+    final List<MusicTrack> base = await search(q, chip: clean, includePreviews: includePreviews);
+    final List<MusicTrack> packed = await _safe(IndianMusicEngine.instance.discover(clean));
+    return sortAndDedupe(<MusicTrack>[...base, ...packed]);
   }
 
   Future<List<MusicTrack>> trending() async {
@@ -267,7 +275,9 @@ class ChillPlayerService {
         : 'Chill';
     final List<MusicTrack> stations =
         await _safe(_radioByTag(cleanChip));
-    final List<MusicTrack> out = <MusicTrack>[...stations];
+    final List<MusicTrack> packed =
+        await _safe(IndianMusicEngine.instance.radioStations(cleanChip));
+    final List<MusicTrack> out = <MusicTrack>[...packed, ...stations];
     final Set<String> seenUrls =
         out.map((MusicTrack t) => t.audioUrl).toSet();
     for (final MusicTrack fallback in fallbackStations) {
@@ -1107,7 +1117,7 @@ class NowPlayingSheet extends StatelessWidget {
             height: sheetHeight,
             clipBehavior: Clip.antiAlias,
             decoration: const BoxDecoration(
-              color: Color(0xFF0B0B10),
+              color: Color(0xFF0B0C0E),
               borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
             ),
             child: ListenableBuilder(
@@ -1180,8 +1190,8 @@ class NowPlayingSheet extends StatelessWidget {
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
                             colors: <Color>[
-                              const Color(0xFF0B0B10).withValues(alpha: 0.48),
-                              const Color(0xFF0B0B10).withValues(alpha: 0.9),
+                              const Color(0xFF0B0C0E).withValues(alpha: 0.48),
+                              const Color(0xFF0B0C0E).withValues(alpha: 0.9),
                             ],
                           ),
                         ),
@@ -1296,11 +1306,11 @@ class NowPlayingSheet extends StatelessWidget {
                                       ),
                                       decoration: BoxDecoration(
                                         color: const Color(
-                                          0xFFF43F5E,
+                                          0xFFEF4444,
                                         ).withValues(alpha: 0.18),
                                         borderRadius: BorderRadius.circular(20),
                                         border: Border.all(
-                                          color: const Color(0xFFF43F5E),
+                                          color: const Color(0xFFEF4444),
                                         ),
                                       ),
                                       child: Row(
@@ -1309,7 +1319,7 @@ class NowPlayingSheet extends StatelessWidget {
                                           const Icon(
                                             Icons.radio_rounded,
                                             size: 14,
-                                            color: Color(0xFFF43F5E),
+                                            color: Color(0xFFEF4444),
                                           ),
                                           const SizedBox(width: 6),
                                           Text(
@@ -1317,7 +1327,7 @@ class NowPlayingSheet extends StatelessWidget {
                                             style: context.pMono(
                                               size: 10,
                                               weight: FontWeight.w900,
-                                              color: const Color(0xFFF43F5E),
+                                              color: const Color(0xFFEF4444),
                                             ),
                                           ),
                                         ],
@@ -1855,7 +1865,7 @@ class _NowPlayingBadge extends StatelessWidget {
   Color get _color {
     switch (label) {
       case 'LIVE':
-        return const Color(0xFFF43F5E);
+        return const Color(0xFFEF4444);
       case 'SAVED':
         return PimpoColors.mint;
       case '30s':

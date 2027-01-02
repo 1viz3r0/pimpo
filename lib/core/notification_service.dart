@@ -113,7 +113,7 @@ class NotificationService {
           playSound: true,
           enableVibration: true,
           enableLights: true,
-          ledColor: Color(0xFFF43F5E),
+          ledColor: Color(0xFFEF4444),
         ),
       );
       await android.createNotificationChannel(
@@ -257,7 +257,7 @@ class NotificationService {
         playSound: playSound,
         enableVibration: enableVibration,
         enableLights: enableLights,
-        ledColor: const Color(0xFFF43F5E),
+        ledColor: const Color(0xFFEF4444),
         ongoing: ongoing,
         autoCancel: autoCancel,
         onlyAlertOnce: onlyAlertOnce,

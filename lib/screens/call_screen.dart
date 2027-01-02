@@ -965,9 +965,9 @@ class _AudioBackdrop extends StatelessWidget {
                     height: 190 + v * 34,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: const Color(0xFFF43F5E).withValues(alpha: 0.10 - v * 0.05),
+                      color: const Color(0xFFEF4444).withValues(alpha: 0.10 - v * 0.05),
                       border: Border.all(
-                        color: const Color(0xFFF43F5E).withValues(alpha: 0.28 - v * 0.12),
+                        color: const Color(0xFFEF4444).withValues(alpha: 0.28 - v * 0.12),
                         width: 1.4,
                       ),
                     ),
@@ -981,12 +981,12 @@ class _AudioBackdrop extends StatelessWidget {
                       gradient: const LinearGradient(
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
-                        colors: <Color>[Color(0xFF2A2A34), Color(0xFF121218)],
+                        colors: <Color>[Color(0xFF23262D), Color(0xFF121218)],
                       ),
                       border: Border.all(color: Colors.white24, width: 2),
                       boxShadow: <BoxShadow>[
                         BoxShadow(
-                          color: const Color(0xFFF43F5E).withValues(alpha: 0.25 + v * 0.18),
+                          color: const Color(0xFFEF4444).withValues(alpha: 0.25 + v * 0.18),
                           blurRadius: 34 + v * 20,
                           spreadRadius: 2,
                         ),
@@ -1027,7 +1027,7 @@ class _CallControl extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final Color bg = danger
-        ? const Color(0xFFF43F5E)
+        ? const Color(0xFFEF4444)
         : (active ? Colors.white : const Color(0xFF1D1D25));
     final Color fg = danger
         ? Colors.white
@@ -1048,12 +1048,12 @@ class _CallControl extends StatelessWidget {
                 color: bg,
                 shape: BoxShape.circle,
                 border: Border.all(
-                  color: danger ? Colors.white24 : const Color(0xFF2A2A34),
+                  color: danger ? Colors.white24 : const Color(0xFF23262D),
                 ),
                 boxShadow: danger
                     ? <BoxShadow>[
                         BoxShadow(
-                          color: const Color(0xFFF43F5E).withValues(alpha: 0.35),
+                          color: const Color(0xFFEF4444).withValues(alpha: 0.35),
                           blurRadius: 18,
                           spreadRadius: 1,
                         ),

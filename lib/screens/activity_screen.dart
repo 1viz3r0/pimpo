@@ -27,11 +27,11 @@ class _ActivityScreenState extends State<ActivityScreen> {
 
   static const List<_ActivityChip> _filters = <_ActivityChip>[
     _ActivityChip('All', Icons.all_inclusive_rounded, PimpoColors.cobalt),
-    _ActivityChip('Stories', Icons.auto_awesome_rounded, PimpoColors.marigold),
-    _ActivityChip('Music', Icons.music_note_rounded, PimpoColors.violet),
-    _ActivityChip('Social', Icons.forum_rounded, PimpoColors.jade),
-    _ActivityChip('Hangouts', Icons.local_fire_department_rounded, PimpoColors.vermilion),
-    _ActivityChip('Calls', Icons.phone_in_talk_rounded, PimpoColors.mint),
+    _ActivityChip('Stories', Icons.auto_awesome_outlined, PimpoColors.marigold),
+    _ActivityChip('Music', Icons.music_note_outlined, PimpoColors.violet),
+    _ActivityChip('Social', Icons.forum_outlined, PimpoColors.jade),
+    _ActivityChip('Hangouts', Icons.local_fire_department_outlined, PimpoColors.vermilion),
+    _ActivityChip('Calls', Icons.phone_in_talk_outlined, PimpoColors.mint),
   ];
 
   void _openItem(ActivityItem item) {
@@ -112,7 +112,7 @@ class _ActivityScreenState extends State<ActivityScreen> {
                               const SizedBox(width: 7),
                               Flexible(
                                 child: Text(
-                                  'PIMPO // ACTIVITY',
+                                  'ACTIVITY',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: context.pMono(
@@ -126,12 +126,30 @@ class _ActivityScreenState extends State<ActivityScreen> {
                             ],
                           ),
                         ),
-                        PimpoBadge(
-                          label: c.notificationsMuted ? 'DND' : 'LIVE',
-                          color: c.notificationsMuted ? PimpoColors.marigold : PimpoColors.vermilion,
-                          icon: c.notificationsMuted
-                              ? Icons.do_not_disturb_on_rounded
-                              : Icons.notifications_active_rounded,
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: context.pCard,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: context.pLine, width: 1),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Text(
+                                c.notificationsMuted ? 'DND' : 'LIVE',
+                                style: context.pMono(size: 8.5, weight: FontWeight.w800, color: context.pMuted),
+                              ),
+                              const SizedBox(width: 6),
+                              PimpoToggle(
+                                value: c.notificationsMuted,
+                                width: 34,
+                                height: 20,
+                                activeColor: context.pInk,
+                                onChanged: (bool value) => c.setPresenceMode(value ? 'dnd' : 'online'),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ),
@@ -263,7 +281,8 @@ class _CategoryChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color fg = selected ? Colors.white : context.pInk;
+    final Color fg = selected ? context.pBg : context.pInk;
+    final Color iconTone = selected ? context.pBg : context.pMuted;
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -274,23 +293,20 @@ class _CategoryChip extends StatelessWidget {
           curve: Curves.easeOutCubic,
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
-            color: selected ? chip.color : context.pCardAlt,
+            color: selected ? context.pInk : context.pCardAlt,
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: selected ? chip.color : context.pLine,
-              width: 1,
-            ),
+            border: Border.all(color: context.pLine, width: 1),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(chip.icon, size: 14, color: selected ? Colors.white : chip.color),
+              Icon(chip.icon, size: 14, color: iconTone),
               const SizedBox(width: 5),
               Text(
                 chip.label,
                 style: context.pStyle(
                   size: 11.5,
-                  weight: FontWeight.w800,
+                  weight: FontWeight.w700,
                   color: fg,
                 ),
               ),
@@ -439,6 +455,17 @@ class _ActivityTile extends StatefulWidget {
 class _ActivityTileState extends State<_ActivityTile> {
   bool _collapsing = false;
 
+  bool get _isHangout {
+    final String t = widget.item.type.toLowerCase();
+    final String c = widget.item.category.toLowerCase();
+    return t == 'hangout' || t == 'hangout_join' || t == 'hangout_chat' || t == 'drop' || c == 'hangouts';
+  }
+
+  bool get _isCall {
+    final String t = widget.item.type.toLowerCase();
+    return t == 'call' || t.startsWith('call') || widget.item.category.toLowerCase() == 'calls';
+  }
+
   (IconData, Color) get _visual {
     switch (widget.item.type) {
       case 'message':
@@ -532,9 +559,8 @@ class _ActivityTileState extends State<_ActivityTile> {
                       const SizedBox(height: 7),
                       V8PillButton(
                         label: 'Wave back',
-                        icon: Icons.waving_hand_rounded,
-                        color: PimpoColors.vermilion,
-                        filled: true,
+                        icon: Icons.waving_hand_outlined,
+                        color: context.pMuted,
                         height: 27,
                         fontSize: 9,
                         onTap: () async {
@@ -547,6 +573,26 @@ class _ActivityTileState extends State<_ActivityTile> {
                             );
                           }
                         },
+                      ),
+                    ] else if (_isHangout && !item.resolved) ...<Widget>[
+                      const SizedBox(height: 7),
+                      V8PillButton(
+                        label: 'Join',
+                        icon: Icons.group_outlined,
+                        color: context.pMuted,
+                        height: 27,
+                        fontSize: 9,
+                        onTap: widget.onOpen,
+                      ),
+                    ] else if (_isCall) ...<Widget>[
+                      const SizedBox(height: 7),
+                      V8PillButton(
+                        label: 'Call back',
+                        icon: Icons.phone_outlined,
+                        color: context.pMuted,
+                        height: 27,
+                        fontSize: 9,
+                        onTap: widget.onOpen,
                       ),
                     ],
                   ],

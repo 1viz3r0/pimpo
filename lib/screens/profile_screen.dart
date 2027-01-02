@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show FontFeature;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -204,7 +205,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
                         Container(width: 5, height: 20, color: PimpoColors.cobalt),
                         const SizedBox(width: 7),
                         Text(
-                          'PIMPO // ME',
+                          'PROFILE',
                           style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
                         ),
                       ],
@@ -230,120 +231,95 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
               ),
               child: Column(
                 children: <Widget>[
+                  Semantics(
+                    button: true,
+                    label: 'Change profile photo',
+                    child: GestureDetector(
+                      onTap: _uploadingAvatar ? null : _pickAvatar,
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: <Widget>[
+                          Opacity(
+                            opacity: _uploadingAvatar ? 0.55 : 1,
+                            child: AvatarCircle(
+                              name: own?.displayName ?? c.displayName,
+                              size: 78,
+                              imageUrl: own?.avatarUrl ?? '',
+                              cacheKey: c.selfId,
+                            ),
+                          ),
+                          if (_uploadingAvatar)
+                            Positioned.fill(
+                              child: Center(
+                                child: SizedBox(
+                                  width: 24,
+                                  height: 24,
+                                  child: CircularProgressIndicator(strokeWidth: 2.4, color: PimpoColors.cobalt),
+                                ),
+                              ),
+                            ),
+                          Positioned(
+                            right: -2,
+                            bottom: -2,
+                            child: Container(
+                              padding: const EdgeInsets.all(4),
+                              decoration: BoxDecoration(
+                                color: context.pInk,
+                                shape: BoxShape.circle,
+                                border: Border.all(color: context.pCard, width: 2),
+                              ),
+                              child: Icon(Icons.photo_camera_outlined, size: 11, color: context.pBg),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
                   Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: <Widget>[
-                      Semantics(
-                        button: true,
-                        label: 'Change profile photo',
-                        child: GestureDetector(
-                        onTap: _uploadingAvatar ? null : _pickAvatar,
-                        child: Stack(
-                          clipBehavior: Clip.none,
-                          children: <Widget>[
-                            Opacity(
-                              opacity: _uploadingAvatar ? 0.55 : 1,
-                              child: AvatarCircle(
-                                name: own?.displayName ?? c.displayName,
-                                size: 64,
-                                imageUrl: own?.avatarUrl ?? '',
-                                cacheKey: c.selfId,
-                              ),
-                            ),
-                            if (_uploadingAvatar)
-                              Positioned.fill(
-                                child: Center(
-                                  child: SizedBox(
-                                    width: 24,
-                                    height: 24,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2.4,
-                                      color: PimpoColors.cobalt,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            Positioned(
-                              right: -2,
-                              bottom: -2,
-                              child: Container(
-                                padding: const EdgeInsets.all(4),
-                                decoration: BoxDecoration(
-                                  color: PimpoColors.cobalt,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(color: context.pCard, width: 2),
-                                ),
-                                child: const Icon(Icons.photo_camera_rounded, size: 11, color: Colors.white),
-                              ),
-                            ),
-                          ],
+                      Flexible(
+                        child: Text(
+                          own?.displayName ?? c.displayName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: context.pStyle(size: 19, weight: FontWeight.w800, letterSpacing: -0.3),
                         ),
                       ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Row(
-                              children: <Widget>[
-                                Flexible(
-                                  child: Text(
-                                    own?.displayName ?? c.displayName,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: context.pStyle(size: 18, weight: FontWeight.w800, letterSpacing: -0.3),
-                                  ),
-                                ),
-                                if (c.isAdmin) ...<Widget>[
-                                  const SizedBox(width: 5),
-                                  const PimpoBadge(label: 'ADMIN', color: PimpoColors.violet, filled: true, fontSize: 8),
-                                ],
-                              ],
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              c.handle.isEmpty ? '@pimpo' : '@${c.handle}',
-                              style: context.pMono(size: 10.5, color: context.pMuted),
-                            ),
-                            const SizedBox(height: 6),
-                            PresenceBadge(profile: own),
-                          ],
-                        ),
-                      ),
+                      if (c.isAdmin) ...<Widget>[
+                        const SizedBox(width: 5),
+                        const PimpoBadge(label: 'ADMIN', color: PimpoColors.violet, filled: true, fontSize: 8),
+                      ],
                     ],
                   ),
+                  const SizedBox(height: 2),
+                  Text(
+                    c.handle.isEmpty ? '@pimpo' : '@${c.handle}',
+                    style: context.pMono(size: 10.5, color: context.pMuted),
+                  ),
+                  const SizedBox(height: 6),
+                  PresenceBadge(profile: own),
                   if ((own?.bio ?? '').trim().isNotEmpty) ...<Widget>[
                     const SizedBox(height: 10),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: ExpandableText(
-                        own!.bio,
-                        maxLines: 3,
-                        style: context.pStyle(size: 11.5, color: context.pMuted, height: 1.4),
-                      ),
+                    ExpandableText(
+                      own!.bio,
+                      maxLines: 3,
+                      style: context.pStyle(size: 11.5, color: context.pMuted, height: 1.4),
                     ),
                   ],
                   const SizedBox(height: 11),
                   Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: <Widget>[
-                      Expanded(
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(
-                            children: <Widget>[
-                              if ((own?.area ?? c.myArea).trim().isNotEmpty)
-                                PimpoBadge(label: (own?.area ?? c.myArea).toUpperCase(), color: PimpoColors.mint, icon: Icons.place_rounded)
-                              else
-                                const PimpoBadge(label: 'AREA NOT SET', color: PimpoColors.marigold, icon: Icons.place_outlined),
-                            ],
-                          ),
-                        ),
-                      ),
+                      if ((own?.area ?? c.myArea).trim().isNotEmpty)
+                        PimpoBadge(label: (own?.area ?? c.myArea).toUpperCase(), color: PimpoColors.mint, icon: Icons.place_outlined)
+                      else
+                        const PimpoBadge(label: 'AREA NOT SET', color: PimpoColors.marigold, icon: Icons.place_outlined),
                       const SizedBox(width: 8),
                       V8PillButton(
                         label: 'Edit',
-                        icon: Icons.edit_rounded,
+                        icon: Icons.edit_outlined,
                         color: PimpoColors.cobalt,
                         filled: true,
                         height: 32,
@@ -414,14 +390,14 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
             const V8SectionHeader(title: 'SYSTEM & SYNC', accent: PimpoColors.cobalt, icon: Icons.tune_rounded),
             const SizedBox(height: 7),
             Container(
-              decoration: context.pZineCard(radius: 4),
+              decoration: context.pZineCard(radius: 20, shadow: false),
               clipBehavior: Clip.antiAlias,
               child: Column(
                 children: <Widget>[
                   _SettingRow(
                     icon: Icons.dark_mode_rounded,
-                    title: 'Dark mode',
-                    subtitle: c.isDarkMode ? 'Obsidian · #0B0B0E' : 'Newsprint · #F2EFE9',
+                    title: 'Dark Mode',
+                    subtitle: c.isDarkMode ? 'Obsidian Studio · #0B0C0E' : 'Paper Studio · #F7F7F8',
                     trailing: PimpoToggle(
                       value: c.isDarkMode,
                       activeColor: PimpoColors.cobalt,
@@ -434,7 +410,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
                       children: <Widget>[
                         const Icon(Icons.text_fields_rounded, size: 18, color: PimpoColors.cobalt),
                         const SizedBox(width: 8),
-                        Text('Text size', style: context.pStyle(size: 11.5, weight: FontWeight.w700)),
+                        Text('Text Size', style: context.pStyle(size: 11.5, weight: FontWeight.w700)),
                         Expanded(
                           child: Slider(
                             value: c.fontScale,
@@ -664,7 +640,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
             ),
             const SizedBox(height: 14),
             PimpoOutlineButton(
-              label: 'SIGN OUT',
+              label: 'Sign Out',
               icon: Icons.logout_rounded,
               color: PimpoColors.cobalt,
               expand: true,
@@ -673,7 +649,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
             const SizedBox(height: 10),
             Center(
               child: Text(
-                'PIMPO v${c.installedVersion}+32',
+                'PIMPO v${c.installedVersion}+33',
                 style: context.pMono(size: 8.5, color: context.pMuted),
               ),
             ),
@@ -685,7 +661,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
 }
 
 Future<void> _showAboutPimpoSheet(BuildContext context, String version) async {
-  final String cleanVersion = version.trim().isEmpty ? '1.1.0' : version.trim();
+  final String cleanVersion = version.trim().isEmpty ? '1.2.0' : version.trim();
   await showModalBottomSheet<void>(
     context: context,
     backgroundColor: Colors.transparent,
@@ -874,11 +850,11 @@ class _Stat extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-      decoration: context.pZineCard(radius: 4),
+      decoration: context.pZineCard(radius: 20, shadow: false),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(value, style: context.pMono(size: 17, weight: FontWeight.w800, color: tone)),
+          Text(value, style: context.pMono(size: 17, weight: FontWeight.w800, color: context.pInk).copyWith(fontFeatures: const <FontFeature>[FontFeature.tabularFigures()])),
           const SizedBox(height: 1),
           Text(label, style: context.pStyle(size: 9.5, color: context.pMuted)),
         ],
@@ -940,7 +916,7 @@ class _SettingRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color tone = accent ?? PimpoColors.cobalt;
+    final Color tone = context.pMuted;
     return InkWell(
       onTap: onTap,
       child: Padding(
@@ -951,10 +927,10 @@ class _SettingRow extends StatelessWidget {
               width: 32,
               height: 32,
               decoration: BoxDecoration(
-                color: tone.withValues(alpha: context.pDark ? 0.15 : 0.10),
-                borderRadius: BorderRadius.circular(10),
+                color: context.pCardAlt,
+                borderRadius: BorderRadius.circular(999),
               ),
-              child: Icon(icon, size: 16, color: tone),
+              child: Icon(icon, size: 17, color: tone),
             ),
             const SizedBox(width: 9),
             Expanded(

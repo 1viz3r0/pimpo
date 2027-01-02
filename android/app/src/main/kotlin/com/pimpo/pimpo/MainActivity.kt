@@ -1,5 +1,6 @@
 package com.pimpo.pimpo
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.ContentValues
@@ -9,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -29,11 +31,19 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.View
 import android.view.WindowManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.StandardMessageCodec
+import io.flutter.plugin.platform.PlatformView
+import io.flutter.plugin.platform.PlatformViewFactory
 import java.io.File
 import java.io.FileOutputStream
 
@@ -62,6 +72,7 @@ class MainActivity : FlutterActivity() {
     private var mediaProjectionCallback: MediaProjection.Callback? = null
     private var mediaProjectionServiceActive: Boolean = false
     private var mediaProjectionStopHandled: Boolean = false
+    private var embedView: EmbedWebView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -108,6 +119,7 @@ class MainActivity : FlutterActivity() {
         keepAliveChannel = null
         nativeChannel = null
         shakeChannel = null
+        embedView = null
         try {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } catch (_: Exception) {
@@ -515,6 +527,51 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        val embedChannel = MethodChannel(messenger, "pimpo/embed_ctrl")
+        embedChannel.setMethodCallHandler { call, result ->
+            val view = embedView
+            try {
+                when (call.method) {
+                    "loadVideo" -> {
+                        val videoId = call.argument<String>("videoId") ?: ""
+                        view?.loadVideo(videoId)
+                        result.success(true)
+                    }
+                    "play" -> {
+                        view?.play()
+                        result.success(true)
+                    }
+                    "pause" -> {
+                        view?.pause()
+                        result.success(true)
+                    }
+                    "seekTo" -> {
+                        val seconds = call.argument<Number>("seconds")?.toDouble() ?: 0.0
+                        view?.seekTo(seconds)
+                        result.success(true)
+                    }
+                    "skipBy" -> {
+                        val delta = call.argument<Number>("delta")?.toDouble() ?: 0.0
+                        view?.skipBy(delta)
+                        result.success(true)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (error: Exception) {
+                result.error("EMBED_FAILED", error.message, null)
+            }
+        }
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "pimpo/embed_player",
+            object : PlatformViewFactory(StandardMessageCodec.INSTANCE) {
+                override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
+                    val created = EmbedWebView(context, embedChannel)
+                    embedView = created
+                    return created
+                }
+            }
+        )
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "pimpo/open_url")
             .setMethodCallHandler { call, result ->
                 if (call.method != "openUrl") {
@@ -1028,5 +1085,132 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {
         }
         return uri.lastPathSegment
+    }
+}
+
+
+@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+class EmbedWebView(context: Context, private val channel: MethodChannel?) : PlatformView {
+    private val web: WebView = WebView(context)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var queuedVideo: String = ""
+    private var wantPlaying: Boolean = false
+
+    init {
+        web.setBackgroundColor(Color.BLACK)
+        web.settings.javaScriptEnabled = true
+        web.settings.mediaPlaybackRequiresUserGesture = false
+        web.settings.domStorageEnabled = true
+        web.settings.loadWithOverviewMode = true
+        web.settings.useWideViewPort = true
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (queuedVideo.isNotEmpty()) {
+                    eval("pimpoLoad('${safeId(queuedVideo)}');")
+                    if (wantPlaying) eval("pimpoPlay();") else eval("pimpoPause();")
+                }
+            }
+        }
+        web.webChromeClient = WebChromeClient()
+        web.addJavascriptInterface(Bridge(), "PimpoBridge")
+        web.loadDataWithBaseURL(
+            "https://www.youtube.com",
+            EMBED_HTML,
+            "text/html",
+            "utf-8",
+            null
+        )
+    }
+
+    inner class Bridge {
+        @JavascriptInterface
+        fun onState(playing: Boolean, posSec: Double, durSec: Double) {
+            mainHandler.post {
+                channel?.invokeMethod(
+                    "onState",
+                    mapOf(
+                        "playing" to playing,
+                        "posSec" to posSec,
+                        "durSec" to durSec
+                    )
+                )
+            }
+        }
+
+        @JavascriptInterface
+        fun onEnded() {
+            mainHandler.post {
+                channel?.invokeMethod("onEnded", null)
+            }
+        }
+    }
+
+    private fun eval(script: String) {
+        mainHandler.post {
+            try {
+                web.evaluateJavascript(script, null)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun safeId(value: String): String =
+        value.replace(Regex("[^A-Za-z0-9_-]"), "")
+
+    fun loadVideo(videoId: String) {
+        queuedVideo = safeId(videoId)
+        wantPlaying = true
+        eval("pimpoLoad('${safeId(videoId)}');")
+    }
+
+    fun play() {
+        wantPlaying = true
+        eval("pimpoPlay();")
+    }
+
+    fun pause() {
+        wantPlaying = false
+        eval("pimpoPause();")
+    }
+
+    fun seekTo(seconds: Double) {
+        eval("pimpoSeek(${seconds});")
+    }
+
+    fun skipBy(delta: Double) {
+        eval("pimpoSkip(${delta});")
+    }
+
+    override fun getView(): View = web
+
+    override fun dispose() {
+        try {
+            web.removeJavascriptInterface("PimpoBridge")
+            web.loadUrl("about:blank")
+            web.destroy()
+        } catch (_: Exception) {
+        }
+    }
+
+    companion object {
+        private const val EMBED_HTML = """
+<!DOCTYPE html>
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;padding:0;background:#000;overflow:hidden;height:100%;width:100%}#player{width:100%;height:100%}iframe{width:100%;height:100%;border:0}</style>
+</head><body><div id="player"></div>
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+var player=null; var pendingVideo=''; var endedSent=false;
+function tick(){ try{ if(player && player.getCurrentTime){ var st=player.getPlayerState(); var p=player.getCurrentTime()||0; var d=player.getDuration()||0; var playing=(st==1); if(playing){endedSent=false;} PimpoBridge.onState(playing, p, d); if(st==0 && pendingVideo && !endedSent){ endedSent=true; PimpoBridge.onEnded(); } } }catch(e){} }
+setInterval(tick, 500);
+function onYouTubeIframeAPIReady(){ player=new YT.Player('player',{width:'100%',height:'100%',videoId:pendingVideo,playerVars:{autoplay:1,controls:0,playsinline:1,rel:0,modestbranding:1,iv_load_policy:3,fs:0},events:{onReady:function(e){ if(pendingVideo){ e.target.loadVideoById(pendingVideo); } },onStateChange:function(e){ if(e.data==1){ endedSent=false; } if(e.data==0 && pendingVideo && !endedSent){ endedSent=true; PimpoBridge.onEnded(); } tick(); }}}); }
+function pimpoLoad(id){ pendingVideo=id; endedSent=false; if(player && player.loadVideoById){ player.loadVideoById(id); } }
+function pimpoPlay(){ if(player && player.playVideo){ player.playVideo(); } }
+function pimpoPause(){ if(player && player.pauseVideo){ player.pauseVideo(); } }
+function pimpoSeek(s){ if(player && player.seekTo){ player.seekTo(s, true); } }
+function pimpoSkip(d){ if(player && player.getCurrentTime && player.seekTo){ player.seekTo((player.getCurrentTime()||0)+d, true); } }
+</script></body></html>
+"""
     }
 }

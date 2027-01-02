@@ -26,6 +26,7 @@ class MusicPlayerService extends ChangeNotifier {
   static final MusicPlayerService instance = MusicPlayerService._();
   static const MethodChannel _picker = MethodChannel('com.pimpo.app/mp3_picker');
   static const MethodChannel _keepAlive = MethodChannel('com.pimpo.app/keepalive');
+  static const MethodChannel _embed = MethodChannel('pimpo/embed_ctrl');
 
   final AudioPlayer _player = AudioPlayer();
   PimpoController? _controller;
@@ -125,6 +126,67 @@ class MusicPlayerService extends ChangeNotifier {
     try {
       _keepAlive.setMethodCallHandler(_onNativeMediaCall);
     } catch (_) {}
+    try {
+      _embed.setMethodCallHandler(_onEmbedCall);
+    } catch (_) {}
+  }
+
+  bool get isEmbedCurrent => current?.isEmbedFullSong ?? false;
+
+  /// Re-attaches the native WebView after its PlatformView is (re)created.
+  Future<void> syncEmbed() async {
+    final MusicTrack? track = current;
+    if (track == null || !track.isEmbedFullSong || track.videoId.trim().isEmpty) {
+      return;
+    }
+    await _safeEmbed('loadVideo', <String, dynamic>{'videoId': track.videoId.trim()});
+    if (playing) {
+      await _safeEmbed('play', null);
+    } else {
+      await _safeEmbed('pause', null);
+    }
+  }
+
+  Future<void> _safeEmbed(String method, Object? args) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    try {
+      await _embed.invokeMethod<dynamic>(method, args);
+    } catch (_) {}
+  }
+
+  Future<dynamic> _onEmbedCall(MethodCall call) async {
+    if (call.method == 'onState') {
+      final Object? raw = call.arguments;
+      if (raw is Map && (current?.isEmbedFullSong ?? false)) {
+        final bool p = raw['playing'] == true;
+        final double posSec = raw['posSec'] is num ? (raw['posSec'] as num).toDouble() : 0;
+        final double durSec = raw['durSec'] is num ? (raw['durSec'] as num).toDouble() : 0;
+        if (durSec > 0) {
+          duration = Duration(milliseconds: (durSec * 1000).round());
+          final MusicTrack? track = current;
+          if (track != null && track.durationMs <= 0) {
+            track.durationMs = duration.inMilliseconds;
+          }
+        }
+        if (posSec >= 0) {
+          position = Duration(milliseconds: (posSec * 1000).round());
+        }
+        if (playing != p) {
+          playing = p;
+          _controller?.setChillAudioPlaying(playing);
+          _publishNowPlaying();
+        }
+        notifyListeners();
+      }
+      return null;
+    }
+    if (call.method == 'onEnded') {
+      if (current?.isEmbedFullSong ?? false) {
+        await _handleComplete();
+      }
+      return null;
+    }
+    return null;
   }
 
   Future<dynamic> _onNativeMediaCall(MethodCall call) async {
@@ -304,6 +366,36 @@ class MusicPlayerService extends ChangeNotifier {
     position = Duration.zero;
     duration = track.isLiveStream ? Duration.zero : Duration(milliseconds: track.durationMs);
     notifyListeners();
+    if (track.isEmbedFullSong && track.videoId.trim().isNotEmpty) {
+      try {
+        await _player.stop();
+        await _safeEmbed('loadVideo', <String, dynamic>{'videoId': track.videoId.trim()});
+        if (start) {
+          await _safeEmbed('play', null);
+          playing = true;
+          final PimpoController? controller = _controller;
+          if (controller != null) {
+            final bool changed = _lastLoggedTrackId != null && _lastLoggedTrackId != track.id;
+            _lastLoggedTrackId = track.id;
+            controller.recordMusicPlayed(track, changed: changed);
+          }
+        } else {
+          await _safeEmbed('pause', null);
+          playing = false;
+        }
+        _updateNativeMedia();
+        _publishNowPlaying();
+      } catch (_) {
+        playing = false;
+        error = 'Could not play this track.';
+      } finally {
+        loading = false;
+        _controller?.setChillAudioPlaying(playing);
+        notifyListeners();
+      }
+      return;
+    }
+    await _safeEmbed('pause', null);
     try {
       await _player.stop();
       String localPath = track.localPath.trim();
@@ -429,6 +521,24 @@ class MusicPlayerService extends ChangeNotifier {
       if (queue.isNotEmpty) await playTrack(queue.first);
       return;
     }
+    if (current!.isEmbedFullSong) {
+      try {
+        if (playing) {
+          await _safeEmbed('pause', null);
+          playing = false;
+        } else {
+          await _safeEmbed('play', null);
+          playing = true;
+        }
+        _updateNativeMedia();
+        _publishNowPlaying();
+      } catch (_) {
+        error = 'Playback control failed.';
+      }
+      _controller?.setChillAudioPlaying(playing);
+      notifyListeners();
+      return;
+    }
     try {
       if (playing) {
         await _player.pause();
@@ -487,6 +597,10 @@ class MusicPlayerService extends ChangeNotifier {
     if (duration > Duration.zero && clamped > duration) clamped = duration;
     position = clamped;
     notifyListeners();
+    if (current?.isEmbedFullSong ?? false) {
+      await _safeEmbed('seekTo', <String, dynamic>{'seconds': clamped.inMilliseconds / 1000.0});
+      return;
+    }
     try {
       await _player.seek(clamped);
     } catch (_) {}
@@ -507,6 +621,37 @@ class MusicPlayerService extends ChangeNotifier {
   }
 
   Future<void> _handleComplete() async {
+    final bool embed = current?.isEmbedFullSong ?? false;
+    if (embed) {
+      if (repeatMode == RepeatMode.one) {
+        await _safeEmbed('seekTo', <String, dynamic>{'seconds': 0.0});
+        await _safeEmbed('play', null);
+        playing = true;
+        position = Duration.zero;
+        _updateNativeMedia();
+        _controller?.setChillAudioPlaying(playing);
+        notifyListeners();
+        return;
+      }
+      if (queue.isEmpty) return;
+      final List<int> order = _playbackOrder();
+      final int index = currentIndex;
+      final int pos = order.indexOf(index);
+      if (pos >= 0 && pos + 1 < order.length) {
+        await playTrack(queue[order[pos + 1]]);
+        return;
+      }
+      if (repeatMode == RepeatMode.all && order.isNotEmpty) {
+        await playTrack(queue[order[0]]);
+        return;
+      }
+      playing = false;
+      position = duration;
+      _updateNativeMedia();
+      _publishNowPlaying();
+      notifyListeners();
+      return;
+    }
     if (current?.isLiveStream == true) {
       try {
         await _player.resume();
@@ -636,6 +781,7 @@ class MusicPlayerService extends ChangeNotifier {
   }
 
   Future<void> close() async {
+    await _safeEmbed('pause', null);
     try {
       await _player.stop();
     } catch (_) {}

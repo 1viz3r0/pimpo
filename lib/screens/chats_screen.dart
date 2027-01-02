@@ -418,7 +418,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
                           Container(width: 5, height: 20, color: PimpoColors.cobalt),
                           const SizedBox(width: 7),
                           Text(
-                            'PIMPO // CHAT',
+                            'CHAT',
                             style: context.pMono(size: 13, weight: FontWeight.w900, color: context.pInk, letterSpacing: 1.1),
                           ),
                         ],
@@ -426,39 +426,39 @@ class _ChatsScreenState extends State<ChatsScreen> {
                     ],
                   ),
                 ),
-                PimpoIconButton(
-                  icon: safety.hiddenChats.isEmpty ? Icons.lock_outline_rounded : Icons.lock_rounded,
-                  tooltip: 'Hidden Chats',
-                  size: 38,
+                GestureDetector(
                   onTap: () => unawaited(_openHiddenChats(context)),
-                ),
-                const SizedBox(width: 6),
-                PimpoIconButton(
-                  icon: Icons.history_rounded,
-                  tooltip: 'Call History',
-                  size: 38,
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => CallHistoryScreen(controller: c),
-                    ),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    decoration: BoxDecoration(borderRadius: BorderRadius.circular(999), border: Border.all(color: context.pLine)),
+                    child: Text('Hidden', style: context.pMono(size: 8.5, color: context.pMuted)),
                   ),
                 ),
-                const SizedBox(width: 6),
-                PimpoIconButton(
-                  icon: Icons.group_add_rounded,
-                  tooltip: 'Group Call',
-                  size: 38,
-                  onTap: () => unawaited(openGroupCallPicker(context, c)),
+                const SizedBox(width: 4),
+                GestureDetector(
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => CallHistoryScreen(controller: c))),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    decoration: BoxDecoration(borderRadius: BorderRadius.circular(999), border: Border.all(color: context.pLine)),
+                    child: Text('Call History', style: context.pMono(size: 8.5, color: context.pMuted)),
+                  ),
                 ),
-                const SizedBox(width: 6),
-                PimpoIconButton(
-                  icon: Icons.contacts_rounded,
-                  tooltip: 'Contacts',
-                  size: 38,
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => ContactsScreen(controller: c),
-                    ),
+                const SizedBox(width: 4),
+                GestureDetector(
+                  onTap: () => unawaited(openGroupCallPicker(context, c)),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    decoration: BoxDecoration(borderRadius: BorderRadius.circular(999), border: Border.all(color: context.pLine)),
+                    child: Text('Group Call', style: context.pMono(size: 8.5, color: context.pMuted)),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                GestureDetector(
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ContactsScreen(controller: c))),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                    decoration: BoxDecoration(borderRadius: BorderRadius.circular(999), border: Border.all(color: context.pLine)),
+                    child: Text('Contacts', style: context.pMono(size: 8.5, color: context.pMuted)),
                   ),
                 ),
               ],
@@ -466,7 +466,7 @@ class _ChatsScreenState extends State<ChatsScreen> {
             if (_tab == 0) ...<Widget>[
               const SizedBox(height: 10),
               const V8SectionHeader(
-                title: 'VIBES, STORIES & LISTENING',
+                title: 'VIBES & LISTENING',
                 accent: PimpoColors.vermilion,
                 icon: Icons.auto_awesome_rounded,
               ),
@@ -725,7 +725,7 @@ class _ThreadTileState extends State<_ThreadTile> {
                         Container(
                           margin: const EdgeInsets.only(left: 6),
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(color: PimpoColors.vermilion, borderRadius: BorderRadius.circular(2)),
+                          decoration: BoxDecoration(color: PimpoColors.vermilion, borderRadius: BorderRadius.circular(999)),
                           child: Text(
                             '${thread.unread}',
                             style: context.pMono(size: 8, weight: FontWeight.w800, color: Colors.white),
@@ -747,6 +747,23 @@ class _ThreadTileState extends State<_ThreadTile> {
                         ),
                     ],
                   ),
+                  if (direct && (peer?.nowPlaying.trim() ?? '').isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 3),
+                    Row(
+                      children: <Widget>[
+                        Icon(Icons.music_note_outlined, size: 11, color: context.pMuted),
+                        const SizedBox(width: 3),
+                        Expanded(
+                          child: Text(
+                            peer!.nowPlaying.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: context.pMono(size: 8, color: context.pMuted),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -2389,7 +2406,7 @@ class _ChillRailTile extends StatelessWidget {
               width: 102,
               padding: const EdgeInsets.fromLTRB(8, 8, 8, 7),
               decoration: BoxDecoration(
-                color: const Color(0xFF13131A),
+                color: const Color(0xFF14161A),
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: PimpoColors.cobalt.withValues(alpha: 0.75)),
               ),
@@ -2412,15 +2429,15 @@ class _ChillRailTile extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: Color(0xFFEDEAE2), fontSize: 9.5, fontWeight: FontWeight.w800),
+                    style: TextStyle(color: Color(0xFFF4F4F6), fontSize: 9.5, fontWeight: FontWeight.w800),
                   ),
                   const SizedBox(height: 4),
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                     decoration: BoxDecoration(
-                      color: const Color(0xFF09090D),
+                      color: const Color(0xFF0B0C0E),
                       borderRadius: BorderRadius.circular(5),
-                      border: Border.all(color: const Color(0xFF272733)),
+                      border: Border.all(color: const Color(0xFF23262D)),
                     ),
                     child: const Text(
                       'AD-FREE MP3',
@@ -2577,8 +2594,8 @@ class _VibeSpeechBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool dark = context.pDark;
-    final Color bubble = dark ? const Color(0xFF1C1C26) : Colors.white;
-    final Color line = dark ? const Color(0xFFFDE047) : PimpoColors.inkShadow;
+    final Color bubble = dark ? const Color(0xFF1B1E24) : Colors.white;
+    final Color line = dark ? const Color(0xFF2563EB) : PimpoColors.inkShadow;
     return GestureDetector(
       onTap: onTap,
       child: Column(
@@ -2605,7 +2622,7 @@ class _VibeSpeechBubble extends StatelessWidget {
               style: context.pStyle(
                 size: 8.4,
                 weight: FontWeight.w700,
-                color: dark ? const Color(0xFFEDEAE2) : PimpoColors.inkShadow,
+                color: dark ? const Color(0xFFF4F4F6) : PimpoColors.inkShadow,
                 height: 1.15,
               ),
             ),
